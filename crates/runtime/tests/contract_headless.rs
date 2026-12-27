@@ -246,6 +246,56 @@ fn t_api_145_topic_safety_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_073_alerts_inbox_headless() -> Result<(), Failure> {
+    contract_suite::t_api_073_alerts_inbox::<Headless>()
+}
+
+#[test]
+fn t_api_074_alerts_ack_headless() -> Result<(), Failure> {
+    contract_suite::t_api_074_alerts_ack::<Headless>()
+}
+
+#[test]
+fn t_api_162_topic_alerts_headless() -> Result<(), Failure> {
+    contract_suite::t_api_162_topic_alerts::<Headless>()
+}
+
+#[test]
+fn t_api_079_health_summary_headless() -> Result<(), Failure> {
+    contract_suite::t_api_079_health_summary::<Headless>()
+}
+
+#[test]
+fn t_api_080_health_invariants_headless() -> Result<(), Failure> {
+    contract_suite::t_api_080_health_invariants::<Headless>()
+}
+
+#[test]
+fn t_api_081_health_latency_headless() -> Result<(), Failure> {
+    contract_suite::t_api_081_health_latency::<Headless>()
+}
+
+#[test]
+fn t_api_082_doctor_run_headless() -> Result<(), Failure> {
+    contract_suite::t_api_082_doctor_run::<Headless>()
+}
+
+#[test]
+fn t_api_083_doctor_report_headless() -> Result<(), Failure> {
+    contract_suite::t_api_083_doctor_report::<Headless>()
+}
+
+#[test]
+fn t_api_163_topic_health_headless() -> Result<(), Failure> {
+    contract_suite::t_api_163_topic_health::<Headless>()
+}
+
+#[test]
+fn t_api_164_topic_latency_headless() -> Result<(), Failure> {
+    contract_suite::t_api_164_topic_latency::<Headless>()
+}
+
+#[test]
 fn t_api_007_system_restart_headless() -> Result<(), Failure> {
     contract_suite::stop::t_api_007_system_restart::<Headless>()
 }
@@ -336,6 +386,126 @@ fn t_api_149_topic_bars_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_037_positions_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<Headless>()
+}
+
+#[test]
+fn t_api_038_positions_limit_exit_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_038_positions_limit_exit::<Headless>()
+}
+
+#[test]
+fn t_api_039_positions_flatten_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_039_positions_flatten::<Headless>()
+}
+
+#[test]
+fn t_api_040_positions_flatten_all_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_040_positions_flatten_all::<Headless>()
+}
+
+#[test]
+fn t_api_041_positions_set_policy_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_041_positions_set_policy::<Headless>()
+}
+
+#[test]
+fn t_api_168_positions_assign_execution_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_168_positions_assign_execution::<Headless>()
+}
+
+#[test]
+fn t_api_029_orders_preflight_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_029_orders_preflight::<Headless>()
+}
+
+#[test]
+fn t_api_030_orders_place_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_030_orders_place::<Headless>()
+}
+
+#[test]
+fn t_api_031_orders_modify_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_031_orders_modify::<Headless>()
+}
+
+#[test]
+fn t_api_032_orders_cancel_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_032_orders_cancel::<Headless>()
+}
+
+#[test]
+fn t_api_033_orders_cancel_all_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_033_orders_cancel_all::<Headless>()
+}
+
+#[test]
+fn t_api_095_orders_trace_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_095_orders_trace::<Headless>()
+}
+
+#[test]
+fn t_api_094_orders_owner_resolution_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_094_orders_owner_resolution::<Headless>()
+}
+
+#[test]
+fn t_api_042_trades_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<Headless>()
+}
+
+#[test]
+fn t_api_043_trades_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<Headless>()
+}
+
+#[test]
+fn t_api_044_trades_timeline_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<Headless>()
+}
+
+#[test]
+fn t_api_115_trades_study_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<Headless>()
+}
+
+#[test]
+fn t_api_045_receipts_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<Headless>()
+}
+
+#[test]
+fn t_api_046_portfolio_summary_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<Headless>()
+}
+
+#[test]
+fn t_api_150_topic_orders_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<Headless>()
+}
+
+#[test]
+fn t_api_151_topic_positions_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<Headless>()
+}
+
+#[test]
+fn t_api_153_topic_protection_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<Headless>()
+}
+
+#[test]
+fn t_api_154_topic_trades_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<Headless>()
+}
+
+#[test]
+fn t_api_155_topic_receipts_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<Headless>()
+}
+
+#[test]
 fn t_api_098_studio_catalogue_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<Headless>()
 }
@@ -383,6 +553,16 @@ fn t_api_119_studio_discard_draft_headless() -> Result<(), Failure> {
 #[test]
 fn t_api_105_studio_validate_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Headless>()
+}
+
+#[test]
+fn t_api_106_studio_preview_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_106_studio_preview::<Headless>()
+}
+
+#[test]
+fn t_api_107_studio_apply_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_107_studio_apply::<Headless>()
 }
 
 #[test]
@@ -443,4 +623,64 @@ fn t_apireq_010_every_operation_headless() -> Result<(), Failure> {
 #[test]
 fn t_a_018_refusals_headless() -> Result<(), Failure> {
     contract_suite::t_a_018_refusals::<Headless>()
+}
+
+#[test]
+fn t_api_054_scanners_list_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<Headless>()
+}
+
+#[test]
+fn t_api_129_signals_tape_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<Headless>()
+}
+
+#[test]
+fn t_api_055_decisions_list_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<Headless>()
+}
+
+#[test]
+fn t_api_056_decisions_get_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<Headless>()
+}
+
+#[test]
+fn t_api_158_topic_decisions_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<Headless>()
+}
+
+#[test]
+fn t_api_159_topic_scanners_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<Headless>()
+}
+
+#[test]
+fn t_api_057_stats_single_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<Headless>()
+}
+
+#[test]
+fn t_api_047_portfolio_growth_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<Headless>()
+}
+
+#[test]
+fn t_api_061_dashboard_summary_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<Headless>()
+}
+
+#[test]
+fn t_api_130_risk_settings_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<Headless>()
+}
+
+#[test]
+fn t_api_013_venues_list_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<Headless>()
+}
+
+#[test]
+fn t_api_185_topic_risk_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<Headless>()
 }

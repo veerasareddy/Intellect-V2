@@ -20,7 +20,7 @@ use super::trade::{StandingExit, Trades};
 use super::{Refusal, Turn, Why};
 use intellect_core::contract::{ContractId, Holding, TickGrid, TickTier};
 use intellect_core::enums::{Side, WealthPlan};
-use intellect_core::event::{Event, Record};
+use intellect_core::event::{Event, OrderCancelRequested, Record};
 use intellect_core::id::{EventId, IdError, OrderId, TradeId};
 use intellect_core::market_types::{Quote, QuoteSide, Timed};
 use intellect_core::num::{Money, Px};
@@ -117,6 +117,9 @@ pub struct Exit {
     is_unconfirmed: bool,
     /// The owner's flatten stands.
     flatten: bool,
+    /// The owner has confirmed it knowing that it may sell what is not held any more (13 §5c, point
+    /// 9). Only a restart forgets that.
+    is_confirmed: bool,
     /// Whose rounds these are.
     mark: OrderMark,
     /// The owner's own limit exit, while the step is the owner's.
@@ -135,6 +138,10 @@ pub struct Exit {
     step: Step,
     /// When the time of the present rung is over.
     due: MonoNs,
+    /// Which round this is, or the last one before the owner's own order, which is of none.
+    round: NonZeroU32,
+    /// An order of this round went out before the owner's own one came, so the next is another.
+    was_a_round: bool,
     /// The last order of the round.
     order: Option<OrderId>,
     /// The lowest limit that it has asked for in the round. No later one is above it, also when a
@@ -278,7 +285,13 @@ impl Ladder {
 
     /// The owner orders an exit through the ladder. One that runs goes on, and the flatten stands
     /// beside what has started it.
-    pub(super) fn flattens(&mut self, trade_id: TradeId, new: Exit, trades: &mut Trades) {
+    pub(super) fn flattens(
+        &mut self,
+        trade_id: TradeId,
+        new: Exit,
+        is_confirmed: bool,
+        trades: &mut Trades,
+    ) {
         let is_new = self.running(trade_id).is_none();
         let exit = self.running_or(trade_id, new);
         let pauses = matches!(exit.stage, Stage::At) && exit.step == Step::Pause;
@@ -287,6 +300,8 @@ impl Ladder {
             exit.mark = OrderMark::OwnerFlatten;
             exit.note = None;
         }
+        // The confirmation of an earlier flatten that still stands holds on.
+        exit.is_confirmed = is_confirmed || exit.flatten && exit.is_confirmed;
         exit.flatten = true;
         exit.tells(trade_id, trades);
     }
@@ -330,9 +345,7 @@ impl Ladder {
         let can_end = own.is_some_and(|(_, _, can_end)| can_end);
         let told = Some(NotClosed::TakenOver { can_end });
         if let Some((order_id, price, _)) = own {
-            exit.waits_with(price);
-            exit.stage = Stage::At;
-            exit.order = Some(order_id);
+            exit.stands_at_the_owners(order_id, price);
             exit.note = told;
         } else {
             exit.stage = Stage::Done(told);
@@ -340,10 +353,50 @@ impl Ladder {
         exit.tells(trade_id, trades);
     }
 
+    /// The owner cancels their own order while the next one waits for its end. The next one goes
+    /// with it, and what follows is what follows every end of it (13 §5c, point 3).
+    pub(super) fn withdraws_the_next(
+        &mut self,
+        trade_id: TradeId,
+        (order_id, price): (OrderId, Px),
+        trades: &mut Trades,
+    ) {
+        let Some(exit) = self.running(trade_id) else {
+            return;
+        };
+        if !exit.waits_for_the_owners() {
+            return;
+        }
+        if exit.flatten {
+            // It was ordered after the order that ends, so that one does not replace it.
+            exit.goes_back_to_the_rounds();
+        } else {
+            exit.stands_at_the_owners(order_id, price);
+        }
+        exit.tells(trade_id, trades);
+    }
+
     /// Takes over a record of the journal, in the order of the journal. Of an exit only what the
     /// owner has ordered is taken up again; the rules are judged anew (T-FSM-298).
-    pub(super) fn replay(&mut self, record: &Record) {
+    pub(super) fn replay(&mut self, record: &Record, orders: &Orders) {
         match &record.event {
+            // A takeover ends a flatten before it, also when `emergency.log` has no other record of
+            // that end (10 §2, "The later word wins").
+            Event::AllocationChanged(changed)
+                if changed.execution.is_none()
+                    && matches!(changed.management, Management::UserManaged { .. }) =>
+            {
+                self.took_over(changed.allocation.trade_id);
+            }
+            Event::OrderCancelRequested(OrderCancelRequested {
+                order_id,
+                cause: CancelCause::OwnerTakesOver { .. },
+                ..
+            }) => {
+                if let Some(order) = orders.get(*order_id) {
+                    self.took_over(order.created().trade_id);
+                }
+            }
             Event::ProtectionChanged(said) => {
                 let before = self.before.get(&said.allocation.trade_id);
                 // An order from before the last flatten or stop is not the one that is named.
@@ -358,7 +411,10 @@ impl Ladder {
                 };
                 self.before.insert(said.allocation.trade_id, now);
             }
-            Event::OrderCreated(created) if is_the_owners(created.purpose) => {
+            // The owner's buy of a short is no step of it (13 §5c).
+            Event::OrderCreated(created)
+                if is_the_owners(created.purpose) && created.terms.side == Side::Sell =>
+            {
                 let before = self.before.entry(created.trade_id).or_insert(Before {
                     exits: StandingExits::default(),
                     at: record.ts_ns,
@@ -368,6 +424,12 @@ impl Ladder {
                 before.own = Some(created.order_id);
             }
             _ => {}
+        }
+    }
+
+    fn took_over(&mut self, trade_id: TradeId) {
+        if let Some(before) = self.before.get_mut(&trade_id) {
+            before.exits.flatten = false;
         }
     }
 
@@ -483,6 +545,7 @@ impl Exit {
             known: Vec::new(),
             is_unconfirmed: false,
             flatten: false,
+            is_confirmed: false,
             mark: OrderMark::OwnerFlatten,
             own: None,
             note: None,
@@ -493,6 +556,8 @@ impl Exit {
             stage: Stage::Clearing(None),
             step: Step::Rung(0),
             due: turn.mono_ns,
+            round: NonZeroU32::MIN,
+            was_a_round: false,
             order: None,
             lowest: None,
             is_last_round: false,
@@ -568,8 +633,28 @@ impl Exit {
         });
     }
 
+    /// The owner's own order is this one, and none waits for its end.
+    fn stands_at_the_owners(&mut self, order_id: OrderId, price: Px) {
+        self.waits_with(price);
+        self.stage = Stage::At;
+        self.order = Some(order_id);
+    }
+
+    /// The owner's own order is over, and a stop or a flatten stands.
+    fn goes_back_to_the_rounds(&mut self) {
+        self.begins(Step::Rung(0));
+        self.note = None;
+        if let Some(stop) = self.stop.filter(|_| !self.flatten) {
+            self.mark = mark_of(stop);
+        }
+    }
+
     /// Clears for this step, with nothing left of the round before it.
     fn begins(&mut self, step: Step) {
+        self.was_a_round |= self.order.is_some() && self.step != Step::Owner;
+        if step != Step::Owner && mem::take(&mut self.was_a_round) {
+            self.round = self.round.saturating_add(1);
+        }
         self.stage = Stage::Clearing(None);
         self.step = step;
         self.own = None;
@@ -624,7 +709,7 @@ impl Exit {
             // It was ordered after the flatten, so it has replaced it (T-FSM-291).
             self.flatten = false;
         }
-        let can_fill = order.open_qty() > 0;
+        let can_fill = order.can_fill();
         let above = view.share.held() - i64::from(order.open_qty());
         let uncovered = u32::try_from(above).unwrap_or(0);
         if let Some(own) = self.own.as_mut() {
@@ -640,11 +725,7 @@ impl Exit {
             self.hears_of_more(view.share);
             return false;
         }
-        self.begins(Step::Rung(0));
-        self.note = None;
-        if let Some(stop) = self.stop.filter(|_| !self.flatten) {
-            self.mark = mark_of(stop);
-        }
+        self.goes_back_to_the_rounds();
         true
     }
 }
@@ -673,6 +754,19 @@ impl Exit {
     /// without one counts as newer than every order of the owner.
     pub const fn decided_by(&self) -> Option<EventId> {
         self.decided_by
+    }
+
+    /// Why the step that stands was decided.
+    pub const fn mark(&self) -> OrderMark {
+        match self.step {
+            Step::Owner => OrderMark::OwnerLimitExit,
+            _ => self.mark,
+        }
+    }
+
+    /// Counts from 1. The owner's own order is of no round.
+    pub const fn round(&self) -> NonZeroU32 {
+        self.round
     }
 
     /// Why it went to the market order without a limit (13 §5).
@@ -716,7 +810,11 @@ impl Exit {
             limit_exit: self.own_price(),
         };
         let sells_on = !matches!(self.stage, Stage::Ended);
-        let standing = StandingExit { exits, sells_on };
+        let standing = StandingExit {
+            exits,
+            sells_on,
+            is_confirmed: self.flatten && self.is_confirmed,
+        };
         trades.exits.insert(trade_id, standing);
     }
 
@@ -1046,6 +1144,7 @@ impl Exit {
             },
             wealth_plan: self.wealth_plan,
             reservation: Money::from_micros(0, view.share.series.currency),
+            without_list: view.trades.lacks_the_list(),
             expires_at: None,
         };
         match view.orders.would_refuse(&new, view.turn) {
@@ -1088,7 +1187,7 @@ impl Exit {
     }
 }
 
-const fn mark_of(stop: StopExit) -> OrderMark {
+pub(super) const fn mark_of(stop: StopExit) -> OrderMark {
     match stop {
         StopExit::HardStop => OrderMark::HardStop,
         StopExit::MaxHold => OrderMark::MaxHold,
@@ -1169,9 +1268,23 @@ impl<'a> View<'a, '_, '_> {
     }
 
     /// What such an order is for: all that is held, or the room when that is smaller. The room is
-    /// never more than what is held.
+    /// never more than what is held. While new sells wait, it is no more than what it takes the
+    /// place of.
     fn quantity(&self, purpose: OrderPurpose) -> Option<NonZeroU32> {
-        NonZeroU32::new(u32::try_from(self.room(purpose)).ok()?)
+        let mut room = self.room(purpose);
+        if self.waits() {
+            room = room.min(self.freed() + executable_sell_qty(self.sells()));
+        }
+        NonZeroU32::new(u32::try_from(room).ok()?)
+    }
+
+    /// Whether a new sell has to wait for what the venue says after a start or a return.
+    fn waits(&self) -> bool {
+        self.trades.exit_waits(&self.share.id, self.turn).is_some()
+    }
+
+    fn freed(&self) -> i64 {
+        self.trades.freed(self.share.id.trade_id).into()
     }
 
     fn no_room(&self, purpose: OrderPurpose) -> Reason {
@@ -1214,6 +1327,10 @@ impl<'a> View<'a, '_, '_> {
     fn cannot_send(&self) -> Option<Reason> {
         if self.trades.is_cut_off() {
             return Some(self.turn.not_ready("not connected"));
+        }
+        let waits = self.trades.exit_waits(&self.share.id, self.turn);
+        if let Some(waits) = waits.filter(|_| self.freed() == 0) {
+            return Some(self.turn.not_ready(waits));
         }
         let reason = || Reason::new(ReasonCode::NoDurableRecord, [("contract", self.contract())]);
         (!self.turn.wiring.can_record).then(reason)

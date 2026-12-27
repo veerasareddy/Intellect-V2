@@ -210,8 +210,8 @@ impl Refusal {
 pub struct ShownReason {
     #[serde(with = "code_text")]
     #[ts(type = "string")]
-    reason_code: ReasonCode,
-    message: String,
+    pub(crate) reason_code: ReasonCode,
+    pub(crate) message: String,
 }
 
 impl ShownReason {
@@ -234,6 +234,15 @@ impl fmt::Display for Refusal {
 impl From<Reason> for Refusal {
     fn from(reason: Reason) -> Self {
         Self::new(reason.code, in_json(reason.evidence))
+    }
+}
+
+impl From<Refusal> for ShownReason {
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            reason_code: refusal.reason_code,
+            message: refusal.message,
+        }
     }
 }
 
@@ -516,8 +525,8 @@ mod tests {
         assert_eq!(list, "not an object");
         let unknown = problem::<ConfigSectionRequest>(json!({"section": "x", "at": 1}));
         assert!(unknown.starts_with("unknown field `at`"), "{unknown}");
-        let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "orders"}));
-        assert_eq!(topic, "there is no topic `orders`");
+        let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "spreads"}));
+        assert_eq!(topic, "there is no topic `spreads`");
         let call = problem::<TopicCall>(json!({"op": "publish", "topic": "config"}));
         assert!(call.starts_with("unknown variant `publish`"), "{call}");
     }

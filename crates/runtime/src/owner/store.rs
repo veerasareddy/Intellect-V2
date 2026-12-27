@@ -14,6 +14,9 @@ use std::time::Duration;
 /// The one item without an install id. It says that an owner was once created on this computer.
 pub const MARKER: &str = "com.intellect.v2.marker";
 
+/// The item that Doctor writes, reads and deletes. It holds no secret.
+const TEST_ITEM: &str = "com.intellect.v2.doctor";
+
 /// The secret store of the computer. A call can last as long as a person takes to answer a question
 /// of the system, so it is never made on the core thread.
 pub trait SecretStore: Send + Sync {
@@ -22,6 +25,11 @@ pub trait SecretStore: Send + Sync {
 
     /// Puts the whole item in the place of the one before.
     fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError>;
+
+    /// Only Doctor deletes, and only its own test item. A store that cannot has failed its check.
+    fn delete(&self, _name: &str) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
 
     /// How long the start waits for a read, and a change of the sign-in for its write.
     fn patience(&self) -> Duration {
@@ -115,6 +123,21 @@ impl Calls {
         self.begin(move |store| match store.write(&name, &item) {
             Ok(()) => Written::Stored,
             Err(error) => after(error, store, &name, &item),
+        })
+    }
+
+    /// Writes, reads and deletes the test item of Doctor (25 §9). It is deleted also when it did not
+    /// come back.
+    pub fn check(&self) -> Result<Receiver<Result<(), StoreError>>, StoreError> {
+        self.begin(|store| {
+            let item = Secret::new("A test of Doctor".to_owned());
+            store.write(TEST_ITEM, &item)?;
+            let found = store.read(TEST_ITEM);
+            store.delete(TEST_ITEM)?;
+            match (found?, store.read(TEST_ITEM)?) {
+                (Some(found), None) if found.text() == item.text() => Ok(()),
+                _ => Err(StoreError::Refused),
+            }
         })
     }
 
@@ -340,6 +363,56 @@ mod tests {
             read.map(|item| item.is_some()),
             wallet.writes.load(Ordering::SeqCst),
         )
+    }
+
+    /// A store in which one of the calls does nothing, or gives back something else.
+    struct Broken {
+        items: Mutex<BTreeMap<String, String>>,
+        keeps: Option<&'static str>,
+        deletes: bool,
+    }
+
+    impl SecretStore for Broken {
+        fn read(&self, name: &str) -> Read {
+            let item = self.items.lock().unwrap().get(name).cloned();
+            Ok(item.map(Secret::new))
+        }
+
+        fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError> {
+            let item = self.keeps.unwrap_or(item.text()).to_owned();
+            self.items.lock().unwrap().insert(name.to_owned(), item);
+            Ok(())
+        }
+
+        fn delete(&self, name: &str) -> Result<(), StoreError> {
+            if self.deletes {
+                self.items.lock().unwrap().remove(name);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn t_rel_009_the_check_of_the_store_passes_only_when_all_three_calls_work() {
+        let check = |keeps, deletes| {
+            let store = Arc::new(Broken {
+                items: Mutex::default(),
+                keeps,
+                deletes,
+            });
+            let found = calls(store.clone()).check().unwrap().recv().unwrap();
+            let left = store.items.lock().unwrap().len();
+            (found, left)
+        };
+        assert_eq!(check(None, true), (Ok(()), 0));
+        // It says that it did it, and it did not.
+        assert_eq!(check(None, false), (Err(StoreError::Refused), 1));
+        assert_eq!(check(Some("another"), true), (Err(StoreError::Refused), 0));
+        // One that cannot write, and one that cannot delete.
+        let refuses = calls(Arc::new(Wallet::locked(&[], false))).check();
+        assert_eq!(refuses.unwrap().recv().unwrap(), Err(StoreError::Locked));
+        let keeps = calls(Arc::new(Wallet::locked(&[], true))).check();
+        assert_eq!(keeps.unwrap().recv().unwrap(), Err(StoreError::Refused));
     }
 
     #[test]

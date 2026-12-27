@@ -1,4 +1,4 @@
-import type { StoryStep } from '@/data/decisions'
+import type { Step as StoryStep } from '../story/view'
 export type DetailMode = 'all' | 'key'
 export interface ShownStep { readonly step: StoryStep; readonly gapMs: number; readonly startsPhase: boolean }
 const ms = (step: StoryStep): number => Date.parse(step.ts)

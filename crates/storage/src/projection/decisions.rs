@@ -307,7 +307,7 @@ pub mod tests {
             wealth_plan: None,
             market: EntryMarket {
                 at: TsNs(110),
-                underlying: None,
+                underlying: Some(Px::from_micros(610_250_000)),
                 atm_strike: None,
                 quote: Quote::default(),
                 greeks: None,

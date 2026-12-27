@@ -2,16 +2,17 @@
 
 use crate::envelope::Refusal;
 use crate::types::studio::{
-    ConditionGroup, ConditionNode, DefinitionBody, DefinitionCause, DefinitionKind,
-    DefinitionProblem, DefinitionStanding, ScannerBody, StrategyBody, StrategyDirection,
-    StudioOutcome,
+    ConditionGroup, ConditionNode, ConditionOutcome, ConditionResult, DefinitionBody,
+    DefinitionCause, DefinitionKind, DefinitionProblem, DefinitionStanding, ScannerBody,
+    StrategyBody, StrategyDirection, StudioOutcome,
 };
-use crate::types::text::{OptionSide, Text};
+use crate::types::text::{OptionSide, Text, Word};
 use intellect_core::enums::DefinitionState;
 use intellect_core::event;
 use intellect_core::num::Pct;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::rule::LookAt;
+use intellect_core::signal_types::{Node, NodeResult, SkipReason, Verdict};
 
 /// What a definition does, in one line. Each condition has a sentence of its own in the editor.
 pub fn sentence(body: &DefinitionBody) -> String {
@@ -134,6 +135,51 @@ pub fn stands(state: DefinitionState, standing: DefinitionStanding) -> StudioOut
         DefinitionState::Active => StudioOutcome::Active(standing),
         DefinitionState::Paused => StudioOutcome::Paused(standing),
         DefinitionState::Archived => StudioOutcome::Archived(standing),
+    }
+}
+
+/// The results of the conditions of one tree, without those of its groups.
+pub fn condition_results(tree: &[NodeResult]) -> Vec<ConditionResult> {
+    let shown = tree.iter().filter_map(|one| match &one.node {
+        Node::Group(_) => None,
+        Node::Condition {
+            look_at,
+            time_frame,
+            rule_type,
+            ..
+        } => {
+            let (result, reason) = match one.verdict {
+                None => (ConditionOutcome::NotEvaluated, None),
+                Some(Verdict::Pass) => (ConditionOutcome::Pass, None),
+                Some(Verdict::Fail) => (ConditionOutcome::Fail, None),
+                Some(Verdict::Skip(why)) => {
+                    let reason = format!("{why}: {}", skip_text(why));
+                    (ConditionOutcome::Skip, Some(reason))
+                }
+            };
+            Some(ConditionResult {
+                path: one.path.clone(),
+                on: *look_at,
+                frame: Word(*time_frame),
+                rule_type: rule_type.clone(),
+                result,
+                reason,
+            })
+        }
+    });
+    shown.collect()
+}
+
+fn skip_text(why: SkipReason) -> &'static str {
+    match why {
+        SkipReason::InsufficientBars => "not enough completed bars yet",
+        SkipReason::Stale => "the newest bar was too old to use",
+        SkipReason::NoBars => "no completed bar yet",
+        SkipReason::NoValue => "the indicator had no value on that bar",
+        SkipReason::NoVolume => "the feed supplies no volume",
+        SkipReason::FrameNotBuilt => "no bars of this time frame are built",
+        SkipReason::NotBuilt => "this build does not have it yet",
+        SkipReason::RuleUnsupported => "this build cannot judge this condition",
     }
 }
 
@@ -296,6 +342,37 @@ mod tests {
             (shown.reason_code.0, shown.message),
             (reason.code, expected)
         );
+    }
+
+    #[test]
+    fn t_api_106_a_condition_is_shown_with_its_place_and_what_it_gave_and_a_group_is_not() {
+        let condition = |path: &[u16], verdict| {
+            json!({"path": path, "verdict": verdict, "node": {"Condition": {
+                "look_at": "OPTION_STRIKE", "time_frame": "5m", "rule_type": "adx", "values": {},
+            }}})
+        };
+        let group = json!({"path": [], "verdict": "PASS", "node": {"Group": "ALL"}});
+        let tree = json!([
+            group,
+            condition(&[0], json!("PASS")),
+            condition(&[1, 0], json!("FAIL")),
+            condition(&[1, 1], json!({"SKIP": "STALE"})),
+            condition(&[2], Value::Null),
+        ]);
+        let tree: Vec<NodeResult> = from_value(tree).unwrap();
+        let shown = to_value(condition_results(&tree)).unwrap();
+        let one = |path: &[u16], result: &str, reason: Value| {
+            json!({"path": path, "on": "OPTION_STRIKE", "frame": "5m", "type": "adx",
+                   "result": result, "reason": reason})
+        };
+        let stale = json!("STALE: the newest bar was too old to use");
+        let expected = json!([
+            one(&[0], "PASS", Value::Null),
+            one(&[1, 0], "FAIL", Value::Null),
+            one(&[1, 1], "SKIP", stale),
+            one(&[2], "NOT_EVALUATED", Value::Null),
+        ]);
+        assert_eq!(shown, expected);
     }
 
     #[test]

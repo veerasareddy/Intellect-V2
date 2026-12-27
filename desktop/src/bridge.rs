@@ -13,7 +13,7 @@
 //!
 //! The calls of the planned stop wait behind nothing, each on a thread of its own. A call before
 //! them can wait for a journal that hangs, and "Quit anyway" ends the app all the same (08 §Platform
-//! mode).
+//! mode). A preview has such a thread too, because it replays whole days before it answers.
 
 mod pages;
 
@@ -116,7 +116,7 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 /// The operations that can check a password or a code, or write to the secret store: those whose
 /// body has a field for one, which a test compares. Signing out does neither.
-const ENTRIES: [&str; 10] = [
+const ENTRIES: [&str; 11] = [
     "owner.create",
     "owner.confirm_recovery_code",
     "owner.set_password",
@@ -127,10 +127,17 @@ const ENTRIES: [&str; 10] = [
     "config.rollback",
     "safety.resume",
     "studio.restore",
+    "orders.owner_resolution",
 ];
 
-/// The operations of the planned stop.
-const STOPS: [&str; 3] = ["system.shutdown", "system.restart", "system.answer_stop"];
+/// The operations that are answered each on a thread of its own: those of the planned stop, and the
+/// preview, which replays whole days. The kill switch waits for none of them.
+const ASIDE: [&str; 4] = [
+    "system.shutdown",
+    "system.restart",
+    "system.answer_stop",
+    "studio.preview",
+];
 
 /// Those of `ENTRIES` that write to the secret store. The rest is judged by what is in memory.
 const CHANGES: &str = "owner.";
@@ -258,7 +265,7 @@ impl Bridge {
             return true;
         }
         let running = self.running.get().and_then(Weak::upgrade);
-        if let Some(engine) = running.clone().filter(|_| STOPS.contains(&command.name())) {
+        if let Some(engine) = running.clone().filter(|_| ASIDE.contains(&command.name())) {
             let mut one = Worker::new(Ok(engine), &self.pages);
             // Nobody waits for its end. A call that gets no thread is rejected.
             let answer = move || reply.send(one.answer(command, &message));

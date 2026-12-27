@@ -14,6 +14,8 @@ pub use replay::{Difference, Lent};
 use super::ladder::LadderSettings;
 use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
+use super::owner_target::OwnerTargets;
+use super::reconcile::Sync;
 use super::settlement::{self, Ending, Judged, Outcome, Part};
 use super::shield::ShieldSettings;
 use super::window::Held;
@@ -27,7 +29,8 @@ use intellect_core::event::{
 };
 use intellect_core::id::{IdError, OrderId, ReceiptId, TradeId};
 use intellect_core::num::{Pct, Px};
-use intellect_core::scope::AccountRef;
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::{AccountRef, ExecKey};
 use intellect_core::signal_types::StrategyRef;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
@@ -44,15 +47,19 @@ use std::num::NonZeroU32;
 pub(super) struct Trades {
     pub(super) ledger: Ledger,
     trades: Vec<Trade>,
-    positions: Positions,
+    pub(super) positions: Positions,
     /// The exits that stand. Only the ladder writes them, and a restart forgets them (07 §6).
     pub(super) exits: BTreeMap<TradeId, StandingExit>,
     /// The targets that a rule of a shield has moved. Only the shields write them, and after a
     /// restart they do so in the first step.
     pub(super) moved: BTreeMap<TradeId, MovedTarget>,
+    /// The targets that the owner has set. They count before those.
+    pub(super) owner_targets: OwnerTargets,
     /// The trades whose stop rules could not all be judged in this step. The shields write it anew
     /// in each.
     pub(super) unjudged: BTreeSet<TradeId>,
+    /// What the venue still owes since the start or its last return.
+    pub(super) sync: Sync,
 }
 
 /// Where a target is now: so much above the entry price, or below it, and which rule says so.
@@ -70,6 +77,9 @@ pub(super) struct StandingExit {
     pub(super) exits: StandingExits,
     /// It still sells, or will. One that the venue has rejected for good does not.
     pub(super) sells_on: bool,
+    /// The owner's flatten stands, and the owner knows that the broker may not have said yet what
+    /// is held.
+    pub(super) is_confirmed: bool,
 }
 
 #[derive(Debug)]
@@ -289,7 +299,7 @@ impl Trades {
         turn: &mut Turn,
     ) -> Result<Option<Booked>, IdError> {
         let newest = self.newest(trade_id);
-        if !self.ledger.has(&report.key)
+        if self.ledger.can_be_taken(&report.key)
             && let Some(newest) = newest
             && self.ledger.needs_another(&newest.chain, report)
         {
@@ -306,16 +316,132 @@ impl Trades {
         report: &ExecutionReport,
         now: TsNs,
     ) -> Option<Booked> {
-        if self.ledger.has(&report.key) {
+        if !self.ledger.can_be_taken(&report.key) {
             return None;
         }
         let newest = self.newest(trade_id)?;
         let (chain, exposure) = (newest.chain.clone(), newest.exposure.clone());
-        let booked = self.ledger.book(&chain, order_id, report, now)?;
+        let long = self.ledger.long(&exposure);
+        let mut follows = self.ledger.give_back(&report.key, order_id);
+        let mut booked = self.ledger.book(&chain, order_id, report, now)?;
+        follows.append(&mut booked.follows);
+        booked.follows = follows;
         if booked.moves {
-            self.positions.moved(&exposure);
+            let by = self.ledger.long(&exposure) - long;
+            let id = report.key.native_exec_id();
+            self.positions.executed(&exposure, id, by);
         }
         Some(booked)
+    }
+
+    /// Keeps an execution of which nobody knows whose it is. Gives what follows from it for the
+    /// trades, and `None` when it is known. A sale lowers what is held of its contract at once.
+    pub(super) fn keep_unmatched(
+        &mut self,
+        report: &ExecutionReport,
+        now: TsNs,
+    ) -> Option<Vec<(TradeId, Event)>> {
+        let exposure = report.contract.holding.clone().map(|holding| ExposureKey {
+            account: report.key.account().clone(),
+            holding,
+        });
+        let long = exposure.as_ref().map(|it| self.ledger.long(it));
+        let follows = self.ledger.keep_unmatched(report, now)?;
+        if let Some((exposure, long)) = exposure.zip(long) {
+            let by = self.ledger.long(&exposure) - long;
+            let id = report.key.native_exec_id();
+            self.positions.executed(&exposure, id, by);
+        }
+        Some(follows)
+    }
+
+    /// Gives each sale that no order of the engine can have made to the trade that it was of, as
+    /// soon as arithmetic says which. Until then the contract is set apart, and the owner is asked
+    /// (13 §1).
+    pub(super) fn assign_sales(&mut self, orders: &Orders, turn: &mut Turn) -> Result<(), IdError> {
+        for exposure in self.ledger.sold_by_nobody(&turn.account) {
+            let can_be_ours =
+                |(sale, _): (&ExecutionReport, i64)| orders.can_have_sold(&exposure, &sale.ids);
+            if self.ledger.sales_of_nobody(&exposure).any(can_be_ours) {
+                continue;
+            }
+            while let Some((key, trade_id, qty)) = self.ledger.whose(&exposure) {
+                self.assign(&key, trade_id, qty, turn)?;
+            }
+            self.positions.reopened(&exposure, &self.ledger, turn)?;
+        }
+        Ok(())
+    }
+
+    /// The owner says that this sale, or this outcome at expiry, was of this trade. It takes no more
+    /// than the trade holds. The rest stays open.
+    pub(super) fn assign_sale(
+        &mut self,
+        key: &ExecKey,
+        trade_id: TradeId,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        if let Some((exposure, part)) = self.part_named(key, trade_id, turn) {
+            self.positions.moved(&exposure);
+            // What is left for the others follows by arithmetic, in the same step.
+            return self.ends(&part, turn);
+        }
+        let unknown = |kind: &str, id: String| {
+            let evidence = [("kind", kind.to_owned()), ("id", id)];
+            let evidence = evidence.map(|(name, text)| (name, EvidenceValue::Text(text)));
+            Reason::new(ReasonCode::UnknownId, evidence)
+        };
+        let of_a_trade = || {
+            let (exposure, _, qty) = self.ledger.oversold(key)?;
+            Some((exposure, qty))
+        };
+        let Some((exposure, open)) = self.ledger.unassigned(key).or_else(of_a_trade) else {
+            turn.refuse(unknown("sale", key.native_exec_id().to_owned()));
+            return Ok(());
+        };
+        // Neither one that is over nor the one that has sold it holds anything.
+        let share = self.ledger.get(trade_id);
+        let share = share.filter(|it| it.id.exposure == exposure);
+        let Some(held) = share.map(Allocation::held).filter(|held| *held > 0) else {
+            turn.refuse(unknown("position", trade_id.to_string()));
+            return Ok(());
+        };
+        self.assign(key, trade_id, open.min(held), turn)?;
+        self.positions.reopened(&exposure, &self.ledger, turn)
+    }
+
+    /// The part of an outcome at expiry that this trade gets when the owner says so.
+    fn part_named(
+        &self,
+        key: &ExecKey,
+        trade_id: TradeId,
+        turn: &Turn,
+    ) -> Option<(ExposureKey, Part)> {
+        let share = self.ledger.get(trade_id).filter(|it| !it.is_over())?;
+        let (exposure, series) = (&share.id.exposure, &share.series);
+        if turn.ts_ns.0 < series.times.last_trade().0 {
+            return None;
+        }
+        let close = official_close(series, turn);
+        let part = settlement::named((key, trade_id), exposure, &self.ledger, series, close)?;
+        Some((exposure.clone(), part))
+    }
+
+    fn assign(
+        &mut self,
+        key: &ExecKey,
+        trade_id: TradeId,
+        qty: i64,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let mut events = self.ledger.assign(key, trade_id, qty).into_iter();
+        if let Some((_, assigned)) = events.next() {
+            let record = turn.record(Some(trade_id), assigned)?;
+            for (trade_id, entry) in events.chain(self.ledger.charge_what_waited()) {
+                turn.record_after(record, Some(trade_id), [entry])?;
+            }
+        }
+        Ok(())
     }
 
     /// Opens a trade that continues one that has ended, with the same source and the same policy
@@ -387,6 +513,11 @@ impl Trades {
         self.positions.connection(is_lost);
     }
 
+    /// The broker says what it holds, and nobody has asked for it on this connection.
+    pub(super) fn sent(&mut self, positions: &[PositionReport]) {
+        self.positions.sent(positions, &self.ledger);
+    }
+
     /// The broker has answered what it holds.
     pub(super) fn answered(
         &mut self,
@@ -456,12 +587,7 @@ impl Trades {
             settlement::judge(exposure, &self.ledger, series, official_close(series, turn));
         let holders = self.ledger.holders(exposure);
         for part in &parts {
-            let follows = self.ledger.end(part);
-            turn.record_after(part.outcome.record, Some(part.trade_id), follows)?;
-            for (trade_id, entry) in self.ledger.charge_what_waited() {
-                turn.record_after(part.outcome.record, Some(trade_id), [entry])?;
-            }
-            self.deliver(part, turn)?;
+            self.ends(part, turn)?;
         }
         let left = self.ledger.holders(exposure);
         if left != holders {
@@ -476,6 +602,15 @@ impl Trades {
         self.positions
             .expired(exposure, unsettled, &self.ledger, turn)?;
         Ok(!parts.is_empty())
+    }
+
+    fn ends(&mut self, part: &Part, turn: &mut Turn) -> Result<(), IdError> {
+        let follows = self.ledger.end(part);
+        turn.record_after(part.outcome.record, Some(part.trade_id), follows)?;
+        for (trade_id, entry) in self.ledger.charge_what_waited() {
+            turn.record_after(part.outcome.record, Some(trade_id), [entry])?;
+        }
+        self.deliver(part, turn)
     }
 
     /// The stock that an end of this trade delivers.
@@ -503,14 +638,7 @@ impl Trades {
             Some(trade_id) => trade_id,
             None => {
                 let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
-                let planned = TradePlanned {
-                    trade_id,
-                    continuation_of: None,
-                    source: TradeSource::External,
-                    management: Management::Unresolved,
-                    vix_at_entry: None,
-                    ..trade.planned.clone()
-                };
+                let planned = of_nobody(trade_id, &trade.planned);
                 let state = TradeState::Open;
                 let opened = TradeStateChanged { trade_id, state };
                 let events = [
@@ -526,6 +654,18 @@ impl Trades {
         let changed = delivered(id, lot, part);
         self.ledger.keep_delivered(changed.clone());
         turn.record_after(cause, Some(trade_id), [Event::AllocationChanged(changed)])
+    }
+}
+
+/// A trade that nobody planned, on the account of this one.
+pub(super) fn of_nobody(trade_id: TradeId, beside: &TradePlanned) -> TradePlanned {
+    TradePlanned {
+        trade_id,
+        continuation_of: None,
+        source: TradeSource::External,
+        management: Management::Unresolved,
+        vix_at_entry: None,
+        ..beside.clone()
     }
 }
 

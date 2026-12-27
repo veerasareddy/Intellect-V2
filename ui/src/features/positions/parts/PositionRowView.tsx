@@ -1,4 +1,5 @@
 import type { ManagementPolicy, PositionRow } from '@/data/positions'
+import { useCommandLock } from '@/shared/locks'
 import { formatMoney } from '@/shared/money'
 import { TradeLink } from '@/shared/TradeLink'
 import { pnlTone } from '@/shared/tone'
@@ -22,8 +23,9 @@ function Shield({ row }: { row: PositionRow }) {
   return <span title={`Hard stop ${formatMoney(s.hard_stop_px, row.currency)}${s.profit_locked ? ', profit locked' : ''}`}>{s.name}<span className={styles.dim}> · {s.next_rule}{eta}</span></span>
 }
 function Policy({ row, busy, onPolicy }: Pick<PositionRowViewProps, 'row' | 'busy' | 'onPolicy'>) {
+  const lock = useCommandLock()
   return (
-    <select className={styles.policy} aria-label={`Management of ${row.trade_id}`} value={row.policy} disabled={busy} title={POLICIES[row.policy].detail}
+    <select className={styles.policy} aria-label={`Management of ${row.trade_id}`} value={row.policy} {...lock(busy, POLICIES[row.policy].detail)}
       onChange={(e) => { const to = CHOICES.find((c) => c === e.target.value); if (to) onPolicy(row, to) }}>
       {CHOICES.includes(row.policy) ? null : <option value={row.policy} disabled>{POLICIES[row.policy].label}</option>}
       {CHOICES.map((c) => <option key={c} value={c}>{POLICIES[c].label}</option>)}
@@ -39,6 +41,7 @@ export function PositionRowView({ row, busy, onLimit, onMarket, onPolicy }: Posi
   const badge = protectionBadge(row)
   const tone = pnlTone(row.pnl)
   const targetPct = row.target && row.avg_cost > 0 ? ((row.target.px - row.avg_cost) / row.avg_cost) * 100 : null
+  const lock = useCommandLock()
   return (
     <tr className={styles.row} data-tone={tone}>
       <td><TradeLink id={row.trade_id} /><div className={styles.route} data-live={row.route.environment.toLowerCase().startsWith('live')}>{row.route.venue} {row.route.account} · {row.route.environment.toUpperCase()}</div></td>
@@ -53,8 +56,8 @@ export function PositionRowView({ row, busy, onLimit, onMarket, onPolicy }: Posi
       <td className={styles.shield}><Shield row={row} /></td>
       <td><Policy row={row} busy={busy} onPolicy={onPolicy} /></td>
       <td className={styles.actions}>
-        <button type="button" disabled={busy} onClick={() => { onLimit(row) }}>Limit</button>
-        <button type="button" data-danger="true" disabled={busy} onClick={() => { onMarket(row) }}>Sell</button>
+        <button type="button" {...lock(busy)} onClick={() => { onLimit(row) }}>Limit</button>
+        <button type="button" data-danger="true" {...lock(busy)}onClick={() => { onMarket(row) }}>Sell</button>
       </td>
     </tr>
   )

@@ -2,9 +2,10 @@ import { useMemo } from 'react'
 import type { BarsRequest } from '@/contract/types'
 import { CandleChart } from '@/shared/chart/CandleChart'
 import { ChartToolbar } from '@/shared/chart/ChartToolbar'
+import { chartOf } from '@/shared/chart/engineBars'
 import type { Indicators } from '@/shared/chart/indicators'
 import { Stale } from '@/shared/Stale'
-import { chartOf, shadedNote, sourceLine } from '../logic/market'
+import { shadedNote, sourceLine } from '../logic/market'
 import { CHAIN_MS, useChartBars, type Market } from '../useMarket'
 import styles from './EngineChart.module.css'
 
@@ -21,7 +22,6 @@ interface Props {
   readonly frame: Timeframe
   readonly on: Indicators
   readonly currency: string
-  readonly zone: string
   readonly height: number
   readonly moxyHeight: number
   readonly onFrame: (frame: Timeframe) => void
@@ -40,7 +40,7 @@ function Candles({ p, asked }: { readonly p: Props; readonly asked: ReturnType<t
     <>
       <Stale asked={asked} everyMs={CHAIN_MS} className={styles.stale} />
       {data.bars.length === 0 ? <p className={styles.empty} role="status">There are no bars of {p.symbol} yet.</p> : (
-        <CandleChart bars={chart} currency={p.currency} zone={p.zone} on={p.on} height={p.height} moxyHeight={p.moxyHeight} shadeHistory note={shadedNote(data.origins)} />
+        <CandleChart bars={chart} currency={p.currency} on={p.on} height={p.height} moxyHeight={p.moxyHeight} shadeHistory note={shadedNote(data.origins)} />
       )}
     </>
   )

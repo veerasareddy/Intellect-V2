@@ -1,14 +1,14 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"72c4ebd5d090a270e86645801bb38a60ebdc0a7592ede77c8c6c576f2b767c09"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"34e72a42afa345e7fbdb0065ee7870ce29d42ccc82fda1db7c1b3d72d7a8dd88"},
  "events":[]},
 {"line":{"op":"system.status","request":{}},
- "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false},"session":{"session":"sample-day","kind":"SYNTHETIC"}},
+ "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false},"alerts_waiting":0,"session":{"session":"sample-day","kind":"SYNTHETIC"},"sessions":{"now":"2027-03-10T09:29:00-05:00","instruments":[{"id":"SPX","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"SPY","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"QQQ","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"VIX","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"}]}},
  "events":[]},
 {"line":{"op":"player.control","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001","body":{"action":"LEAVE","token":null}}},
- "answer":{"reason_code":"STOP_NEEDS_CONFIRMATION","message":"When Intellect closes, it no longer watches your positions, and only what rests at the broker stays. Check the list of what is open, then confirm, or let Intellect run on","evidence":{"fees_not_final":0,"halt":null,"in_session_window":true,"orders":[],"positions":[],"state_known":true,"token":"st_d1d2230d5fa9f7cc58fc022fb9e934d9b797a2ac5a63919c7a7198e4c0c22960","venues_not_ready":[]}},
+ "answer":{"reason_code":"STOP_NEEDS_CONFIRMATION","message":"When Intellect closes, it no longer watches your positions, and only what rests at the broker stays. Check the list of what is open, then confirm, or let Intellect run on","evidence":{"fees_not_final":0,"halt":null,"in_session_window":true,"orders":[],"positions":[],"state_known":true,"token":"st_abee9aa34b94ed5657509a3f183a7656db7d7f5accdbbb651fdf11b7ea1b822c","venues_not_ready":[]}},
  "events":[]},
-{"line":{"op":"player.control","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000002","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000002","body":{"action":"LEAVE","token":"st_d1d2230d5fa9f7cc58fc022fb9e934d9b797a2ac5a63919c7a7198e4c0c22960"}}},
+{"line":{"op":"player.control","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000002","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000002","body":{"action":"LEAVE","token":"st_abee9aa34b94ed5657509a3f183a7656db7d7f5accdbbb651fdf11b7ea1b822c"}}},
  "answer":{"command_id":"019b76da-a87b-7f5a-875c-000000000002"},
  "events":[]}
 ]}

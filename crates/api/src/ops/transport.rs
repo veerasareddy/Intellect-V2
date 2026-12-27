@@ -38,7 +38,7 @@ pub struct OneTopic {
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[ts(
-    type = r#""system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+    type = r#""system" | "config" | "mode" | "safety" | "alerts" | "health" | "latency" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
 )]
 pub enum Topic {
     /// The platform mode, the sessions of today and the planned stop.
@@ -46,11 +46,33 @@ pub enum Topic {
     Config,
     Mode,
     Safety,
+    /// Those that wait for the owner.
+    Alerts,
+    /// The invariants, the ages of the feeds and Doctor.
+    Health,
+    /// How long the orders take from stage to stage.
+    Latency,
     Studio,
     /// The newest records of the journal.
     Events,
     /// The session that is played.
     Player,
+    /// Those of the single-leg trades that work, and the recent ones.
+    Orders,
+    /// What the single-leg trades hold.
+    Positions,
+    /// What protects it.
+    Protection,
+    /// The single-leg trades that are open, and those of today.
+    Trades,
+    /// Theirs of today.
+    Receipts,
+    /// What became of the last signals and orders.
+    Decisions,
+    /// Those that were applied, and each signal.
+    Scanners,
+    /// The loss counted today with its limits.
+    Risk,
     /// Of the instrument with this symbol.
     Quotes(String),
     /// Of the options on this symbol that expire on this date.
@@ -74,9 +96,20 @@ impl Topic {
             "config" => Self::Config,
             "mode" => Self::Mode,
             "safety" => Self::Safety,
+            "alerts" => Self::Alerts,
+            "health" => Self::Health,
+            "latency" => Self::Latency,
             "studio" => Self::Studio,
             "events" => Self::Events,
             "player" => Self::Player,
+            "orders" => Self::Orders,
+            "positions" => Self::Positions,
+            "protection" => Self::Protection,
+            "trades" => Self::Trades,
+            "receipts" => Self::Receipts,
+            "decisions" => Self::Decisions,
+            "scanners" => Self::Scanners,
+            "risk" => Self::Risk,
             "quotes" => Self::Quotes(parts.next()?.to_owned()),
             "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
             _ => return None,
@@ -92,9 +125,20 @@ impl fmt::Display for Topic {
             Self::Config => f.write_str("config"),
             Self::Mode => f.write_str("mode"),
             Self::Safety => f.write_str("safety"),
+            Self::Alerts => f.write_str("alerts"),
+            Self::Health => f.write_str("health"),
+            Self::Latency => f.write_str("latency"),
             Self::Studio => f.write_str("studio"),
             Self::Events => f.write_str("events"),
             Self::Player => f.write_str("player"),
+            Self::Orders => f.write_str("orders"),
+            Self::Positions => f.write_str("positions"),
+            Self::Protection => f.write_str("protection"),
+            Self::Trades => f.write_str("trades"),
+            Self::Receipts => f.write_str("receipts"),
+            Self::Decisions => f.write_str("decisions"),
+            Self::Scanners => f.write_str("scanners"),
+            Self::Risk => f.write_str("risk"),
             Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
             Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
             Self::Bars(of, time_frame) => {
@@ -137,23 +181,16 @@ mod tests {
     fn the_calls_are_read_as_19_writes_them() {
         let (_, after) = SPEC.split_once("three transport calls").unwrap();
         let (_, block) = after.split_once("```json\n").unwrap();
-        // The example names topics that this build does not have. `config` stands for them.
-        let not_yet = ["positions", "orders"];
-        let written = block.split_once("```").unwrap().0.lines().map(|line| {
-            let known = not_yet.iter().fold(line.to_owned(), |line, topic| {
-                line.replace(&format!("\"{topic}\""), "\"config\"")
-            });
-            serde_json::from_str::<TopicCall>(&known).unwrap()
-        });
-        let config = || Topic::Config;
+        let written = block.split_once("```").unwrap().0.lines();
+        let written = written.map(|line| serde_json::from_str::<TopicCall>(line).unwrap());
         let quotes = Topic::Quotes("SPX".to_owned());
         let expected = [
             TopicCall::Subscribe(TopicList {
                 topics: vec![
                     Topic::Mode,
                     Topic::Safety,
-                    config(),
-                    config(),
+                    Topic::Positions,
+                    Topic::Orders,
                     quotes,
                     chain(),
                 ],
@@ -161,7 +198,9 @@ mod tests {
             TopicCall::Unsubscribe(TopicList {
                 topics: vec![chain()],
             }),
-            TopicCall::Resync(OneTopic { topic: config() }),
+            TopicCall::Resync(OneTopic {
+                topic: Topic::Orders,
+            }),
         ];
         assert_eq!(written.collect::<Vec<_>>(), expected);
         // The fourth one stands in the rule of the heartbeat.
@@ -180,9 +219,20 @@ mod tests {
             ("config", Topic::Config),
             ("mode", Topic::Mode),
             ("safety", Topic::Safety),
+            ("alerts", Topic::Alerts),
+            ("health", Topic::Health),
+            ("latency", Topic::Latency),
             ("studio", Topic::Studio),
             ("events", Topic::Events),
             ("player", Topic::Player),
+            ("orders", Topic::Orders),
+            ("positions", Topic::Positions),
+            ("protection", Topic::Protection),
+            ("trades", Topic::Trades),
+            ("receipts", Topic::Receipts),
+            ("decisions", Topic::Decisions),
+            ("scanners", Topic::Scanners),
+            ("risk", Topic::Risk),
             // Whether it is traded is for the engine to say.
             ("quotes:ES", Topic::Quotes("ES".to_owned())),
             ("chain:SPX:20261112", chain()),
@@ -204,9 +254,14 @@ mod tests {
             "config:SPX",
             "mode:paper",
             "safety:",
+            "alerts:SPX",
+            "health:SPX",
+            "latency:",
             "studio:sc_a",
             "events:SPX",
             "player:sample",
+            "orders:SPX",
+            "positions:",
             "quotes",
             "quotes:SPX:20261112",
             "chain",
@@ -235,8 +290,8 @@ mod tests {
              `heartbeat`"
         );
         assert_eq!(
-            refused(json!({"op": "resync", "topic": "orders"})),
-            "there is no topic `orders`"
+            refused(json!({"op": "resync", "topic": "spreads"})),
+            "there is no topic `spreads`"
         );
         for call in [
             json!({"op": "subscribe", "topics": ["config"], "from": 1}),
@@ -253,8 +308,10 @@ mod tests {
         let cfg = &typescript_config();
         assert_eq!(
             Topic::decl(cfg),
-            "type Topic = \"system\" | \"config\" | \"mode\" | \"safety\" | \"studio\" | \
-             \"events\" | \"player\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
+            "type Topic = \"system\" | \"config\" | \"mode\" | \"safety\" | \"alerts\" | \
+             \"health\" | \"latency\" | \"studio\" | \"events\" | \"player\" | \"orders\" | \
+             \"positions\" | \"protection\" | \"trades\" | \"receipts\" | \"decisions\" | \
+             \"scanners\" | \"risk\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(
             TopicCall::decl(cfg),

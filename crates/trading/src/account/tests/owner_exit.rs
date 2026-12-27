@@ -7,7 +7,7 @@
 use super::create::of_a_strategy;
 use super::ladder::{Leaving, MINUTE};
 use super::ledger::{SECOND, charged, fees};
-use super::shield::{bids_at, day, guarded, is_at, night_begins, over_night};
+use super::shield::{Settings, bids_at, day, guarded, is_at, night_begins, over_night, shipped};
 use super::trade::NOTHING;
 use super::unknown::settled_with_the_broker;
 use super::*;
@@ -31,7 +31,15 @@ pub(super) fn limits(trade: &mut Leaving, cents: i64) -> Vec<String> {
 }
 
 pub(super) fn flattens(trade: &mut Leaving) -> Vec<String> {
-    trade.does(What::Flatten(trade.trade()))
+    trade.does(flatten_of(trade.trade()))
+}
+
+/// Without the word that it may go before the broker has said what is held.
+pub(super) const fn flatten_of(trade_id: TradeId) -> What {
+    What::Flatten {
+        trade_id,
+        is_confirmed: false,
+    }
 }
 
 pub(super) fn sets(trade: &mut Leaving, policy: Policy) -> Vec<String> {
@@ -56,7 +64,7 @@ fn changes(trade: &mut Leaving, number: usize, price: OrderPrice) -> Step {
     })
 }
 
-fn refused(trade: &mut Leaving, what: What) -> Reason {
+pub(super) fn refused(trade: &mut Leaving, what: What) -> Reason {
     let step = trade.desk.step(what);
     let Some(Refusal::Because(reason)) = &step.refused else {
         panic!("{step:?}");
@@ -109,7 +117,7 @@ pub(super) fn flattening() -> Leaving {
 }
 
 /// The hard stop has fired, and its first rung works at 0.46. It is order number 3.
-fn stopping() -> Leaving {
+pub(super) fn stopping() -> Leaving {
     let mut trade = guarded(day);
     let clears = ["cancel 2 STOP_LADDER", "CLEARING RUNG0"];
     assert_eq!(trade.bids(48), clears);
@@ -120,7 +128,7 @@ fn stopping() -> Leaving {
 }
 
 /// The owner's own order has taken the place of that rung. It works at 0.60 and is order number 4.
-fn over_a_stop() -> Leaving {
+pub(super) fn over_a_stop() -> Leaving {
     let mut trade = stopping();
     let clears = ["cancel 3 STOP_LADDER", CLEARS_FOR_THE_OWNER];
     assert_eq!(limits(&mut trade, 60), clears);
@@ -250,7 +258,7 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
     let at = LimitAt::Price(px(60));
     let policy = SYSTEM;
     for what in [
-        What::Flatten(of_none),
+        flatten_of(of_none),
         What::LimitExit {
             trade_id: of_none,
             at,
@@ -266,7 +274,7 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
 
     // Outside its session.
     let trade_id = trade.trade();
-    let exits = || [What::Flatten(trade_id), What::LimitExit { trade_id, at }];
+    let exits = || [flatten_of(trade_id), What::LimitExit { trade_id, at }];
     let mut closed = trade.copy();
     night_begins(&mut closed);
     for what in exits() {
@@ -302,18 +310,12 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
         let refusal = trade.desk.step(what).refused;
         assert_eq!(refusal, Some(Refusal::NoTrade(trade_id)));
     }
-
-    // The engine buys nothing back (13 §5c, "A flatten only sells").
-    let mut short = Leaving::short();
-    let trade_id = short.trade();
-    for what in [What::Flatten(trade_id), What::LimitExit { trade_id, at }] {
-        assert_eq!(refused(&mut short, what).code, too_much);
-    }
 }
 
 #[test]
 fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
     let mut trade = flattening();
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     let rung = trade.order(3).created();
     assert_eq!(rung.purpose, OrderPurpose::Exit(OrderMark::OwnerFlatten));
     assert_eq!((trade.exit().stop(), told(&trade)), (None, None));
@@ -334,6 +336,7 @@ fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
 #[test]
 fn t_fsm_290_a_flatten_that_is_sent_again_changes_nothing() {
     let mut trade = guarded(day);
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     trade.bids(100);
     flattens(&mut trade);
     let mut steps = 0;
@@ -355,7 +358,7 @@ fn t_fsm_290_a_flatten_that_is_sent_again_changes_nothing() {
     }
     assert_eq!(trade.stood(), "RUNG1");
     assert_eq!(trade.fills(3, "R", 6), ["DONE"]);
-    let refusal = trade.desk.step(What::Flatten(trade.trade())).refused;
+    let refusal = trade.desk.step(flatten_of(trade.trade())).refused;
     assert_eq!(refusal, Some(Refusal::NoTrade(trade.trade())));
 }
 
@@ -736,6 +739,16 @@ fn t_fsm_293_the_owner_is_told_when_nothing_protects_the_position() {
     trade.arrives(2);
     assert_eq!(trade.is_cancelled(2, 0), ["DONE"]);
     assert_eq!(told(&trade), Some(NotClosed::OwnersEnded));
+
+    // The alert ends when the owner gives the position back, although the exit still says it.
+    let named = |trade: &Leaving| {
+        let open = trade.desk.account.open_exits().into_iter();
+        open.map(|exit| exit.why).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&trade), [Some(NotClosed::OwnersEnded)]);
+    sets(&mut trade, SYSTEM);
+    assert_eq!(told(&trade), Some(NotClosed::OwnersEnded));
+    assert_eq!(named(&trade), []);
 }
 
 /// The entry has bought 4 of 10, and their target works.
@@ -1076,6 +1089,96 @@ fn t_fsm_257_a_rule_that_is_breached_at_the_hand_back_acts_at_once() {
     is_at(&mut trade, 61 * MINUTE);
     assert_eq!(sets(&mut trade, SYSTEM), ["sell 10 at the market", "MKT"]);
     assert_eq!(trade.exit().stop(), Some(StopExit::MaxHold));
+}
+
+/// 13 §5c, point 12. What is said before a hand-back is what the hand-back then does, for each rule
+/// and at each age, and nothing is sold by saying it.
+#[test]
+fn t_fsm_257_what_a_hand_back_would_sell_at_once_is_said_before_it() {
+    use OrderMark::*;
+    let due = |trade: &Leaving| {
+        let hand_back = trade.desk.account.hand_back(trade.trade());
+        hand_back.map(|it| it.due)
+    };
+    let mut trade = guarded(day);
+    assert_eq!(due(&trade), None, "the engine has it");
+    cancels(&mut trade, 2);
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    // The target is 1.50 and the hard stop 0.48. After the time stop the target is at 1.26 with a
+    // profit and at 1.23 with a loss, and at 0.90 after the soft stop.
+    let cases = [
+        (1, 120, None),
+        (1, 48, Some(HardStop)),
+        (1, 49, None),
+        (1, 150, Some(FillProtection)),
+        (1, 149, None),
+        (16, 126, Some(TimeStopProfitLock)),
+        (16, 125, None),
+        (16, 119, None),
+        (16, 60, None),
+        (59, 119, None),
+        (60, 119, Some(MaxHold)),
+        (61, 48, Some(HardStop)),
+    ];
+    for (minute, cents, expected) in cases {
+        let mut trade = trade.copy();
+        assert_eq!(bids_at(&mut trade, minute * MINUTE, cents), NOTHING);
+        assert_eq!(due(&trade), Some(expected), "{minute} min at {cents}");
+        sets(&mut trade, SYSTEM);
+        assert_eq!(due(&trade), None);
+        let sells_now = match trade.order(trade.orders.len()).asked_terms().price {
+            OrderPrice::Limit(limit) => limit <= px(cents),
+            OrderPrice::Market => true,
+        };
+        assert_eq!(sells_now, expected.is_some(), "{minute} min at {cents}");
+    }
+    // An old bid rules nothing out, but the longest hold needs none.
+    trade.bids(119);
+    is_at(&mut trade, 30 * MINUTE);
+    trade.does(What::Tick);
+    assert_eq!(due(&trade), None);
+    is_at(&mut trade, 60 * MINUTE);
+    trade.does(What::Tick);
+    assert_eq!(due(&trade), Some(Some(MaxHold)));
+    // Nothing is judged at night, and nothing is said about a position that is being sold.
+    let mut flatten = trade.copy();
+    flattens(&mut flatten);
+    assert_eq!(due(&flatten), None);
+    night_begins(&mut trade);
+    assert_eq!(due(&trade), None);
+}
+
+/// It judges by the shield that the trade was made with, and by the target that rests again after
+/// the hand-back.
+#[test]
+fn t_fsm_257_a_hand_back_is_judged_by_the_shield_and_the_target_of_the_trade() {
+    let day_with_the_rescue: Settings = |_, _| shipped(Kind::Day);
+    let as_shipped: Settings = |_, kind| shipped(kind);
+    for (settings, minute, cents, expected) in [
+        // The target of 1.23 is more than 20 % above it.
+        (day_with_the_rescue, 16, 102, OrderMark::StaleSellRescue),
+        // The Rapid Shield gives up at 0.96, and the Day Shield at 0.48.
+        (as_shipped, 1, 96, OrderMark::HardStop),
+    ] {
+        let mut trade = guarded(settings);
+        cancels(&mut trade, 2);
+        trade.leaves();
+        trade.is_cancelled(2, 0);
+        for (cents, expected) in [(cents, Some(expected)), (cents + 1, None)] {
+            let mut trade = trade.copy();
+            bids_at(&mut trade, minute * MINUTE, cents);
+            let due = trade.desk.account.hand_back(trade.trade());
+            assert_eq!(due, Some(HandBack { due: expected }), "{cents}");
+            // The hand-back does what was said before it. The rescue needs the target to rest.
+            sets(&mut trade, SYSTEM);
+            if trade.desk.account.exit(trade.trade()).is_none() {
+                trade.arrives(3);
+            }
+            let exit = trade.desk.account.exit(trade.trade());
+            assert_eq!(exit.map(Exit::mark), expected, "{cents}");
+        }
+    }
 }
 
 #[test]
@@ -1539,10 +1642,11 @@ fn a_takeover_that_was_given_back_does_not_come_back_after_a_restart() {
     cancels(&mut trade, 2);
     trade.leaves();
     sets(&mut trade, SYSTEM);
-    // The venue refuses the cancel, and it is decided again: it lasts until the order is dead.
+    // The venue refuses the cancel, and it is decided again: it lasts until the order is dead. It no
+    // longer says that the owner takes over, since the hand-back is the newer word (ADR-0058).
     trade.is_said(2, ReportedStatus::CancelRefused, 0);
     trade.is_there(2, 0);
-    assert_eq!(trade.waits(RUNG_INTERVAL), ["cancel 2 OWNER_TAKES_OVER"]);
+    assert_eq!(trade.waits(RUNG_INTERVAL), ["cancel 2 OWNER"]);
     trade.restarts();
     assert_eq!(management(&trade), kept_by(Kind::Rapid));
 }

@@ -3,15 +3,14 @@
 
 use super::Now;
 use super::approve::{Check, Held, Sources, Subject, evidence, money};
-use crate::account::{AtRisk, OpenLot, Realized};
-use intellect_core::calendar::SessionDate;
+use super::today::Counting;
+use crate::account::AtRisk;
 use intellect_core::config::Settings;
 use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::Book;
 use intellect_core::id::TradeId;
-use intellect_core::num::{CurrencyCode, Money, Pct, Px};
+use intellect_core::num::{Money, Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::AccountRef;
 use intellect_core::time::TsNs;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -124,59 +123,10 @@ impl<'a> Rails<'a> {
         }
     }
 
-    /// The loss counted today (30 §4). `None` when nobody can say it.
+    /// `None` when nobody can say it.
     fn counted_today(&self, accounts: impl Iterator<Item = &'a Held<'a>>) -> Option<Money> {
-        let today = (self.sources.day)(self.now.ts_ns)?;
-        let mut counted: i128 = 0;
-        for it in accounts {
-            let account = it.seat.account.named();
-            // The lots of a trade stand together. It holds one thing: delivered shares are a trade
-            // of their own.
-            let lots = it.at_risk.open.chunk_by(|a, b| a.trade_id == b.trade_id);
-            for position in lots {
-                counted = counted.checked_add(self.open_loss(position, account, today)?)?;
-            }
-            for closing in &it.at_risk.realized {
-                if self.day_of(closing)? == today {
-                    counted = counted.checked_sub(closing.result?.micros())?;
-                }
-            }
-        }
-        Some(Money::from_micros(counted.max(0), CurrencyCode::Usd))
-    }
-
-    /// The end at an expiry belongs to that day, whenever it is reported.
-    fn day_of(&self, closing: &Realized) -> Option<SessionDate> {
-        closing.expiry.or_else(|| (self.sources.day)(closing.ts))
-    }
-
-    /// What a position would lose now. A gain is none.
-    fn open_loss(
-        &self,
-        lots: &[OpenLot],
-        account: &AccountRef,
-        today: SessionDate,
-    ) -> Option<i128> {
-        let mut loss: i128 = 0;
-        for lot in lots {
-            let price = (self.sources.price)(account, &lot.holding);
-            let worth = match &lot.holding {
-                // It waits for its settlement and belongs to an earlier day.
-                Holding::Contract(contract) if contract.expiry() < today => return Some(0),
-                // Nobody says what it takes to buy it back.
-                Holding::Contract(_) if lot.qty.get() < 0 => return None,
-                Holding::Contract(_) => {
-                    let has_a_price = lot.last_trade.is_none_or(|end| self.now.ts_ns.0 < end.0);
-                    // Without one the whole cost counts.
-                    let price = price.filter(|_| has_a_price);
-                    lot.worth(price.unwrap_or(Px::from_micros(0)))?
-                }
-                Holding::DeliveredStock(_) => lot.worth(price?)?,
-            };
-            let paid = lot.paid?.checked_add(lot.fees?).ok()?;
-            loss = loss.checked_add(paid.checked_sub(worth).ok()?.micros())?;
-        }
-        Some(loss.max(0))
+        let (now, sources) = (self.now.ts_ns, self.sources);
+        Counting { now, sources }.loss(accounts)
     }
 
     fn open_positions(&self) -> Check {
@@ -266,26 +216,14 @@ impl<'a> Rails<'a> {
         let contract = &self.entry.contract;
         let nbbo = (self.sources.nbbo)(contract);
         let allowed = self.settings.risk_fat_finger_pct;
-        let is_kept = self.limit.zip(nbbo).is_some_and(|it| is_near(it, allowed));
-        let middle = nbbo.map(|(bid, ask)| Px::from_micros(bid.micros().midpoint(ask.micros())));
-        let price = |it: Option<Px>| it.map_or(EvidenceValue::Absent, EvidenceValue::Price);
-        let allowed = EvidenceValue::Percent(allowed);
         Check {
             name: "entry_limit",
             values: evidence([
                 ("entry_limit", price(self.limit)),
-                ("nbbo_middle", price(middle)),
-                ("entry_limit_distance", allowed.clone()),
+                ("nbbo_middle", price(middle(nbbo))),
+                ("entry_limit_distance", EvidenceValue::Percent(allowed)),
             ]),
-            refusal: (!is_kept).then(|| {
-                let evidence = [
-                    ("contract", EvidenceValue::Text(contract.to_string())),
-                    ("limit_price", price(self.limit)),
-                    ("reference", price(middle)),
-                    ("allowed_pct", allowed),
-                ];
-                Reason::new(ReasonCode::RiskFatFinger, evidence)
-            }),
+            refusal: too_far(contract, self.limit, nbbo, allowed),
         }
     }
 
@@ -305,6 +243,34 @@ impl<'a> Rails<'a> {
             refusal,
         }
     }
+}
+
+/// The row on the limit of an entry for its own: whoever sends an order of the owner asks it once
+/// more, on the bid and the ask of that moment (19 §4).
+pub fn too_far(
+    contract: &ContractId,
+    limit: Option<Px>,
+    nbbo: Option<(Px, Px)>,
+    allowed: Pct,
+) -> Option<Reason> {
+    let is_kept = limit.zip(nbbo).is_some_and(|it| is_near(it, allowed));
+    (!is_kept).then(|| {
+        let evidence = [
+            ("contract", EvidenceValue::Text(contract.to_string())),
+            ("limit_price", price(limit)),
+            ("reference", price(middle(nbbo))),
+            ("allowed_pct", EvidenceValue::Percent(allowed)),
+        ];
+        Reason::new(ReasonCode::RiskFatFinger, evidence)
+    })
+}
+
+fn middle(nbbo: Option<(Px, Px)>) -> Option<Px> {
+    nbbo.map(|(bid, ask)| Px::from_micros(bid.micros().midpoint(ask.micros())))
+}
+
+fn price(it: Option<Px>) -> EvidenceValue {
+    it.map_or(EvidenceValue::Absent, EvidenceValue::Price)
 }
 
 fn is_of(holding: &Holding, contract: &ContractId) -> bool {

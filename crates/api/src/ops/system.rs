@@ -1,6 +1,7 @@
 //! `QUERY system.version` and `QUERY system.status`.
 
 use crate::types::market::SessionKind;
+use crate::types::system::MarketSessions;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -29,10 +30,19 @@ pub struct SystemStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub owner: Option<OwnerStatus>,
+    // How many alerts wait for the owner. Left out like `owner`, and once nobody makes alerts any
+    // more: that is no zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alerts_waiting: Option<u32>,
     // The one that is loaded. It is left out otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session: Option<PlayedSession>,
+    // Left out until the data is `READY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sessions: Option<MarketSessions>,
 }
 
 /// What a locked page has to know of a session, to show its banner and "Leave" (33 §5, point 4).
@@ -152,7 +162,9 @@ mod tests {
             let status = SystemStatus {
                 data_state,
                 owner: Some(owner),
+                alerts_waiting: Some(2),
                 session: None,
+                sessions: None,
             };
             to_value(status).unwrap()
         };
@@ -178,12 +190,18 @@ mod tests {
         }
         assert!(block.contains(r#""earlier_install": false"#));
         let owner = json!({"state": "SECRET_MISSING", "earlier_install": false});
-        assert_eq!(states[2], json!({"data_state": "READY", "owner": owner}));
+        assert!(block.contains(r#""alerts_waiting": 2,"#));
+        assert_eq!(
+            states[2],
+            json!({"data_state": "READY", "owner": owner, "alerts_waiting": 2})
+        );
         // Absent, and never `null`, while the data is checked.
         let checking = SystemStatus {
             data_state: DataState::Checking,
             owner: None,
+            alerts_waiting: None,
             session: None,
+            sessions: None,
         };
         assert_eq!(
             to_string(&checking).unwrap(),
@@ -201,7 +219,8 @@ mod tests {
         assert_eq!(
             SystemStatus::decl(cfg),
             "type SystemStatus = \
-             { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };"
+             { data_state: DataState, owner?: OwnerStatus, alerts_waiting?: number, \
+             session?: PlayedSession, sessions?: MarketSessions, };"
         );
         assert_eq!(
             PlayedSession::decl(cfg),

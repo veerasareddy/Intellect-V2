@@ -8,16 +8,28 @@
 //! function starts an engine of its own, so they run in any order and at the same time.
 
 // With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/decisions.rs"]
+pub mod decisions;
+#[path = "contract_suite/manual_orders.rs"]
+pub mod manual_orders;
+#[path = "contract_suite/owner_commands.rs"]
+pub mod owner_commands;
 #[path = "contract_suite/stop.rs"]
 pub mod stop;
 #[path = "contract_suite/studio.rs"]
 pub mod studio;
+#[path = "contract_suite/summary.rs"]
+pub mod summary;
+#[path = "contract_suite/trades.rs"]
+pub mod trades;
 
 use api::ops::{Kind as OperationKind, OPERATIONS};
 use intellect_core::reason::{Field, Kind, ReasonCode};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fmt;
+use std::thread;
+use std::time::Duration;
 
 /// How the page reaches the engine. Dropping it ends the engine and removes its data directory.
 pub trait Transport: Sized {
@@ -186,19 +198,13 @@ pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-005")?;
     let status = |state: &str| {
         let owner = json!({"state": state, "earlier_install": false});
-        json!({"data_state": "READY", "owner": owner})
+        json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0})
     };
-    same(&page.request("system.status", json!({}))?, status("NONE"))?;
+    same(&page.status()?, status("NONE"))?;
     page.create_owner()?;
-    same(
-        &page.request("system.status", json!({}))?,
-        status("PRESENT"),
-    )?;
+    same(&page.status()?, status("PRESENT"))?;
     page.logout(1)?;
-    same(
-        &page.request("system.status", json!({}))?,
-        status("PRESENT"),
-    )
+    same(&page.status()?, status("PRESENT"))
 }
 
 pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failure> {
@@ -732,6 +738,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             count(1, 24, 12),
             hot,
         ),
+        field(
+            "manual.preflight_token_ttl_s",
+            "Owner Profile",
+            "seconds",
+            count(2, 60, 10),
+            hot,
+        ),
     ]);
     let found = page.request("config.schema", json!({}))?;
     let labels = part(&words, "/labels");
@@ -1134,6 +1147,213 @@ pub fn t_api_145_topic_safety<T: Transport>() -> Result<(), Failure> {
     page.is_not_subscribed("safety")
 }
 
+pub fn t_api_073_alerts_inbox<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-073")?;
+    let found = page.request("alerts.inbox", json!({"before": null}))?;
+    same(&found, json!({"alerts": []}))?;
+    page.change(1, 15)?;
+    let found = page.first_alert()?;
+    let (first, last) = (part(&found, "/first"), part(&found, "/last"));
+    for time in [first, last] {
+        // On the clocks of New York.
+        let is_there = time.as_str().is_some_and(|time| {
+            time.len() == 25 && (time.ends_with("-05:00") || time.ends_with("-04:00"))
+        });
+        if !is_there {
+            return Err(different("a time in New York", time));
+        }
+    }
+    let id = part(&found, "/alert_id");
+    let text = "Your changed settings are stored as version 2. A value that waits for something \
+                takes effect later, and the Config page says for what. Nothing to do";
+    let expected = json!({
+        "alert_id": id, "key": "config.version.activated.v1", "severity": "INFO", "text": text,
+        "scope": {"kind": "platform"}, "first": first, "last": last, "times": 1,
+        "closed": null, "acknowledged": null, "waits_for_owner": false,
+    });
+    same(&found, expected)?;
+    // It is the only one, so the page behind it is empty.
+    let found = page.request("alerts.inbox", json!({"before": id}))?;
+    same(&found, json!({"alerts": []}))
+}
+
+pub fn t_api_074_alerts_ack<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-074")?;
+    let id = page.recovers()?;
+    for n in [10, 11] {
+        let acknowledge = command(n, json!({"alert_id": id}));
+        same(&page.request("alerts.ack", acknowledge)?, accepted(n))?;
+    }
+    let found = page.first_alert()?;
+    same(part(&found, "/waits_for_owner"), json!(false))?;
+    is_text(part(&found, "/acknowledged"))?;
+    let status = page.request("system.status", json!({}))?;
+    same(part(&status, "/alerts_waiting"), json!(0))?;
+    let nobody = "019b76da-a87b-7f5a-875c-0000000000ff";
+    let acknowledge = command(12, json!({"alert_id": nobody}));
+    let found = page.request("alerts.ack", acknowledge)?;
+    same(&found, unknown("alert", nobody))
+}
+
+pub fn t_api_162_topic_alerts<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-162")?;
+    let id = page.recovers()?;
+    page.done(subscribe(&["alerts"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "alerts", "snapshot")?;
+    let mut alert = page.first_alert()?;
+    same(&data, json!({"alerts": [alert]}))?;
+    let acknowledge = command(10, json!({"alert_id": id}));
+    same(&page.request("alerts.ack", acknowledge)?, accepted(10))?;
+    let (_, told) = numbered(&page.next_event()?, "alerts", "delta")?;
+    // It leaves the list by saying that it does not wait any more.
+    if let Some(alert) = alert.as_object_mut() {
+        let acknowledged = part(&told, "/acknowledged").clone();
+        alert.insert("acknowledged".to_owned(), acknowledged);
+        alert.insert("waits_for_owner".to_owned(), json!(false));
+    }
+    same(&told, alert)?;
+    page.done(json!({"op": "resync", "topic": "alerts"}))?;
+    let nothing = json!({"alerts": []});
+    is_event(&page.next_event()?, "alerts", "snapshot", seq + 1, nothing)?;
+    page.done(json!({"op": "unsubscribe", "topics": ["alerts"]}))?;
+    page.is_not_subscribed("alerts")
+}
+
+pub fn t_api_079_health_summary<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-079")?;
+    is_summary(&page.request("health.summary", json!({}))?)
+}
+
+/// Of a new install: nothing is linked, so nothing is ready and no price has an age.
+fn is_summary(found: &Value) -> Result<(), Failure> {
+    let needed = [
+        ("ENGINE", None),
+        ("FEED", Some("SPX")),
+        ("FEED", Some("SPY")),
+        ("FEED", Some("QQQ")),
+    ];
+    let (readiness, mut expected) = (part(found, "/readiness"), Vec::new());
+    for (n, (item, id)) in needed.into_iter().enumerate() {
+        let missing = part(readiness, &format!("/{n}/missing"));
+        is_text(part(missing, "/reason_code"))?;
+        let mut row = json!({"item": item, "missing": missing});
+        if let (Some(id), Some(row)) = (id, row.as_object_mut()) {
+            row.insert("id".to_owned(), json!(id));
+        }
+        expected.push(row);
+    }
+    same(readiness, json!(expected))?;
+    same(part(found, "/doctor"), Value::Null)?;
+    are_invariants(part(found, "/invariants"))
+}
+
+/// Each has its limits, and one that nothing measures says so and has no value.
+fn are_invariants(found: &Value) -> Result<(), Failure> {
+    let rows = found.as_array().filter(|rows| !rows.is_empty());
+    let rows = rows.ok_or_else(|| different("the invariants", found))?;
+    for row in rows {
+        for field in ["/invariant", "/scope", "/tier", "/target", "/critical"] {
+            is_text(part(row, field))?;
+        }
+    }
+    let unmeasured = |name: &str| {
+        let row = rows.iter().find(|row| part(row, "/invariant") == name);
+        let reading = row.map_or(&Value::Null, |row| part(row, "/reading"));
+        same(reading, json!({"level": "NOT_MEASURED"}))
+    };
+    unmeasured("disk_free_mb")?;
+    unmeasured("clock_drift_ms")
+}
+
+pub fn t_api_080_health_invariants<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-080")?;
+    let found = page.request("health.invariants", json!({}))?;
+    let invariants = part(&found, "/invariants");
+    are_invariants(invariants)?;
+    same(&found, json!({ "invariants": invariants }))
+}
+
+pub fn t_api_081_health_latency<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-081")?;
+    // No order has gone its way.
+    same(
+        &page.request("health.latency", json!({}))?,
+        json!({"stages": []}),
+    )
+}
+
+pub fn t_api_082_doctor_run<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-082")?;
+    // The same command again is the same run.
+    for _ in 0..2 {
+        same(
+            &page.request("doctor.run", command(1, json!({})))?,
+            accepted(1),
+        )?;
+    }
+    page.doctor_has_run().map(|_| ())
+}
+
+pub fn t_api_083_doctor_report<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-083")?;
+    same(&page.request("doctor.report", json!({}))?, Value::Null)?;
+    let run = page.request("doctor.run", command(1, json!({})))?;
+    same(&run, accepted(1))?;
+    is_report(&page.doctor_has_run()?)
+}
+
+/// The rows of 25 §9 that need no broker. What this build cannot measure has not passed.
+fn is_report(found: &Value) -> Result<(), Failure> {
+    is_text(part(found, "/ran"))?;
+    let rows = [
+        ("CLOCK_DRIFT", "FAIL"),
+        ("DISK_FREE", "FAIL"),
+        ("SECRET_STORE", "PASS"),
+        ("POWER", "FAIL"),
+    ];
+    for (n, (check, result)) in rows.into_iter().enumerate() {
+        let row = part(found, &format!("/checks/{n}")).clone();
+        let text = is_text(part(&row, "/found"))?;
+        same(
+            &row,
+            json!({"check": check, "result": result, "found": text}),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn t_api_163_topic_health<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-163")?;
+    page.done(subscribe(&["health"]))?;
+    let (_, data) = numbered(&page.next_event()?, "health", "snapshot")?;
+    is_summary(&data)?;
+    let run = page.request("doctor.run", command(1, json!({})))?;
+    same(&run, accepted(1))?;
+    let told = page.find(|event| !part(event, "/data/doctor").is_null())?;
+    let (_, data) = numbered(&told, "health", "delta")?;
+    is_report(part(&data, "/doctor"))?;
+    page.done(json!({"op": "resync", "topic": "health"}))?;
+    let again = page.find(|event| part(event, "/kind") == "snapshot")?;
+    let (_, again) = numbered(&again, "health", "snapshot")?;
+    same(part(&again, "/doctor"), part(&data, "/doctor").clone())?;
+    page.done(json!({"op": "unsubscribe", "topics": ["health"]}))?;
+    page.is_not_subscribed("health")
+}
+
+pub fn t_api_164_topic_latency<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-164")?;
+    page.done(subscribe(&["latency"]))?;
+    let nothing = json!({"stages": []});
+    let (_, data) = numbered(&page.next_event()?, "latency", "snapshot")?;
+    same(&data, nothing.clone())?;
+    page.done(json!({"op": "resync", "topic": "latency"}))?;
+    let again = page.find(|event| part(event, "/kind") == "snapshot")?;
+    let (_, data) = numbered(&again, "latency", "snapshot")?;
+    same(&data, nothing)?;
+    page.done(json!({"op": "unsubscribe", "topics": ["latency"]}))?;
+    page.is_not_subscribed("latency")
+}
+
 /// The modes of a new install, with the two that can change in it.
 fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
     json!({
@@ -1141,6 +1361,7 @@ fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
         "dry_run": {"paper": paper_dry_run, "live": true},
         "manual_route": {"paper": "ACCOUNT", "live": "SIM"},
         "kill_switch": kill_switch,
+        "automated_book": if paper_dry_run { "DRY" } else { "PAPER" },
     })
 }
 
@@ -1628,17 +1849,17 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
 
     // The locked page shows the session and the way out of it (33 §5, point 4).
     let owner = json!({"state": "PRESENT", "earlier_install": false});
-    let normal = json!({"data_state": "READY", "owner": owner});
+    let normal = json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0});
     let mut played = normal.clone();
     if let Some(status) = played.as_object_mut() {
         let session = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC"});
         status.insert("session".to_owned(), session);
     }
-    same(&page.request("system.status", json!({}))?, normal.clone())?;
+    same(&page.status()?, normal.clone())?;
     page.control(13, load())?;
     // The engine that plays it is another one, and it asks for the sign-in.
     page.is_locked()?;
-    same(&page.request("system.status", json!({}))?, played.clone())?;
+    same(&page.status()?, played.clone())?;
     same(&page.login(14, PASSWORD)?, accepted(14))?;
     page.section_is(1, 14)?;
     let save = page.save(15, json!({"backups.keep": 16}))?;
@@ -1654,12 +1875,12 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
     }
 
     // The way out needs no sign-in, and what the owner had is there again.
-    same(&page.request("system.status", json!({}))?, played.clone())?;
+    same(&page.status()?, played.clone())?;
     page.logout(19)?;
-    same(&page.request("system.status", json!({}))?, played)?;
+    same(&page.status()?, played)?;
     page.control(20, json!({"action": "LEAVE"}))?;
     page.is_locked()?;
-    same(&page.request("system.status", json!({}))?, normal)?;
+    same(&page.status()?, normal)?;
     is_offered(&page.login(21, PASSWORD)?, 21)?;
     page.section_is(2, 15)?;
     let play = command(22, json!({"action": "PLAY"}));
@@ -1771,6 +1992,16 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-121",
         "T-API-122",
         "T-API-145",
+        "T-API-073",
+        "T-API-074",
+        "T-API-162",
+        "T-API-079",
+        "T-API-080",
+        "T-API-081",
+        "T-API-082",
+        "T-API-083",
+        "T-API-163",
+        "T-API-164",
         "T-API-020",
         "T-API-021",
         "T-API-022",
@@ -1784,6 +2015,42 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-147",
         "T-API-148",
         "T-API-149",
+        "T-API-037",
+        "T-API-038",
+        "T-API-039",
+        "T-API-040",
+        "T-API-041",
+        "T-API-168",
+        "T-API-029",
+        "T-API-030",
+        "T-API-031",
+        "T-API-032",
+        "T-API-033",
+        "T-API-095",
+        "T-API-094",
+        "T-API-042",
+        "T-API-043",
+        "T-API-044",
+        "T-API-115",
+        "T-API-045",
+        "T-API-046",
+        "T-API-150",
+        "T-API-151",
+        "T-API-153",
+        "T-API-154",
+        "T-API-155",
+        "T-API-054",
+        "T-API-129",
+        "T-API-055",
+        "T-API-056",
+        "T-API-158",
+        "T-API-159",
+        "T-API-057",
+        "T-API-047",
+        "T-API-061",
+        "T-API-130",
+        "T-API-013",
+        "T-API-185",
         "T-API-098",
         "T-API-099",
         "T-API-179",
@@ -1794,6 +2061,8 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-104",
         "T-API-119",
         "T-API-105",
+        "T-API-106",
+        "T-API-107",
         "T-API-108",
         "T-API-109",
         "T-API-110",
@@ -1943,6 +2212,14 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ("owner.finish_setup", command(1, json!({})), "body"),
         ("mode.get", json!({"environment": "paper"}), "request"),
         ("safety.state", json!({"more": 1}), "request"),
+        ("alerts.inbox", json!({"after": null}), "request"),
+        ("alerts.inbox", json!({"before": "x"}), "request"),
+        ("alerts.ack", command(1, json!({})), "body"),
+        ("health.summary", json!({"more": 1}), "request"),
+        ("health.invariants", json!({"more": 1}), "request"),
+        ("health.latency", json!({"more": 1}), "request"),
+        ("doctor.run", command(1, json!({"more": 1})), "body"),
+        ("doctor.report", json!({"more": 1}), "request"),
         // A Dry Run command that does not say on or off was once taken for "on" (L-18).
         (
             "mode.set_dry_run",
@@ -2025,6 +2302,16 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ),
         ("studio.validate", command(1, json!({"id": "x"})), "body"),
         (
+            "studio.preview",
+            command(1, json!({"id": "x", "draft_version": 1})),
+            "body",
+        ),
+        (
+            "studio.apply",
+            command(1, json!({"id": "x", "base_version": 1})),
+            "body",
+        ),
+        (
             "studio.pause",
             command(1, json!({"id": "x", "version": "1"})),
             "body",
@@ -2042,9 +2329,9 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         is_registered(&found)?;
     }
     for call in [
-        json!({"op": "subscribe", "topics": ["orders"]}),
-        json!({"op": "unsubscribe", "topics": ["orders"]}),
-        json!({"op": "resync", "topic": "orders"}),
+        json!({"op": "subscribe", "topics": ["wealth"]}),
+        json!({"op": "unsubscribe", "topics": ["wealth"]}),
+        json!({"op": "resync", "topic": "wealth"}),
         json!({"op": "subscribe", "topics": ["config"], "more": 1}),
         // These have a key.
         json!({"op": "subscribe", "topics": ["config", "quotes"]}),
@@ -2094,6 +2381,21 @@ impl<T: Transport> Page<T> {
         Ok(page)
     }
 
+    /// `system.status` without its sessions, which are those of the calendar now and are looked at here.
+    fn status(&mut self) -> Result<Value, Failure> {
+        let mut found = self.request("system.status", json!({}))?;
+        let sessions = part(&found, "/sessions/instruments");
+        let ids = list(sessions)?.iter().map(|it| part(it, "/id"));
+        same(
+            &json!(ids.collect::<Vec<_>>()),
+            json!(["SPX", "SPY", "QQQ", "VIX"]),
+        )?;
+        if let Some(status) = found.as_object_mut() {
+            status.remove("sessions");
+        }
+        Ok(found)
+    }
+
     /// The same while the sample day is played, once its first prices are there.
     fn open_market(test: &str) -> Result<Self, Failure> {
         let mut page = Self::open(test)?;
@@ -2110,6 +2412,58 @@ impl<T: Transport> Page<T> {
     fn open_session(&mut self) -> Result<(), Failure> {
         self.control(80, load())?;
         same(&self.login(81, PASSWORD)?, accepted(81))
+    }
+
+    /// The newest alert, or the one that waits. An alert comes a moment after its record.
+    fn first_alert(&mut self) -> Result<Value, Failure> {
+        for _ in 0..1_000 {
+            let mut inbox = self.request("alerts.inbox", json!({"before": null}))?;
+            if let Some(alert) = inbox.pointer_mut("/alerts/0") {
+                return Ok(alert.take());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        Err(different("an alert that never came", &Value::Null))
+    }
+
+    /// Its report. It comes a moment after the command.
+    fn doctor_has_run(&mut self) -> Result<Value, Failure> {
+        for _ in 0..1_000 {
+            let report = self.request("doctor.report", json!({}))?;
+            if !report.is_null() {
+                return Ok(report);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        Err(different("a report that never came", &Value::Null))
+    }
+
+    /// The owner sets a new password with the recovery code and signs in with it. That alert is the
+    /// one that waits, and this gives its id. A locked page sees only that there is one.
+    fn recovers(&mut self) -> Result<Value, Failure> {
+        let code = self.create_owner()?;
+        let confirm = command(1, json!({"recovery_code": code}));
+        let confirmed = self.request("owner.confirm_recovery_code", confirm)?;
+        same(&confirmed, accepted(1))?;
+        self.logout(2)?;
+        let recover = json!({"recovery_code": code, "password": NEW, "password_again": NEW});
+        same(
+            &self.request("owner.recover", command(3, recover))?,
+            accepted(3),
+        )?;
+        self.is_locked()?;
+        is_offered(&self.login(4, NEW)?, 4)?;
+        let alert = self.first_alert()?;
+        same(
+            part(&alert, "/key"),
+            json!("security.owner_password.recovered.v1"),
+        )?;
+        same(part(&alert, "/waits_for_owner"), json!(true))?;
+        self.logout(5)?;
+        let locked = self.request("system.status", json!({}))?;
+        same(part(&locked, "/alerts_waiting"), json!(1))?;
+        is_offered(&self.login(6, NEW)?, 6)?;
+        Ok(part(&alert, "/alert_id").clone())
     }
 
     /// One action of the player, which is accepted. A LOAD and a LEAVE can be asked about first.
@@ -2614,6 +2968,12 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
                 is_text(value)?;
             }
             Kind::Integer if value.is_i64() => {}
+            Kind::Texts(_) => {
+                let texts = value.as_array().filter(|texts| !texts.is_empty());
+                for text in texts.ok_or_else(|| different("a list with texts", value))? {
+                    is_text(text)?;
+                }
+            }
             Kind::Items(schema) => {
                 let items = value.as_array().filter(|items| !items.is_empty());
                 for item in items.ok_or_else(|| different("a list with items", value))? {
@@ -2621,7 +2981,7 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
                 }
             }
             // The operation that first refuses with another kind brings its check.
-            _ => return Err(different("a text, an integer or a list with items", value)),
+            _ => return Err(different("a text, an integer or a list", value)),
         }
     }
     Ok(())

@@ -423,12 +423,17 @@ impl Orders {
             }
         }
         if asks_for_all {
-            let question = turn.ask(|no, account| VenueQuery::Orders { no, account });
-            for order in &mut self.orders {
-                order.inquiry.note(question, turn);
-            }
+            self.asks_for_the_list(turn);
         }
         Ok(())
+    }
+
+    /// Asks for every order that the venue has.
+    pub(in crate::account) fn asks_for_the_list(&mut self, turn: &mut Turn) {
+        let question = turn.ask(|no, account| VenueQuery::Orders { no, account });
+        for order in &mut self.orders {
+            order.inquiry.note(question, turn);
+        }
     }
 
     /// One question for every order that needs one. It goes out again with the next question for an
@@ -824,11 +829,7 @@ impl Order {
     ) -> Result<(), IdError> {
         if self.known.has_ended() {
             let is_less = self.known.rested_on > Some(self.filled_qty());
-            let last_trade = self
-                .allocation(trades)
-                .map(|it| it.series.times.last_trade());
-            let has_stopped = last_trade.is_some_and(|last| last.0 <= turn.ts_ns.0);
-            if !is_less || has_stopped {
+            if !is_less || self.has_stopped_trading(trades, turn) {
                 return Ok(());
             }
             self.become_unknown(UnknownCause::ExecutionsMissing, 0, turn)?;
@@ -837,6 +838,25 @@ impl Order {
             self.inquiry.corrected(turn);
         }
         Ok(())
+    }
+
+    /// More has filled than the order had, so somebody made it larger at the broker, and nobody
+    /// knows by how much (T-FSM-369).
+    pub(super) fn was_made_larger(
+        &mut self,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        if self.has_stopped_trading(trades, turn) {
+            return Ok(());
+        }
+        self.become_unknown(UnknownCause::ChangeUnanswered, 0, turn)
+    }
+
+    /// After the last trade of its contract nothing of it can fill any more.
+    fn has_stopped_trading(&self, trades: &Trades, turn: &Turn) -> bool {
+        let share = self.allocation(trades);
+        share.is_some_and(|it| it.series.times.last_trade().0 <= turn.ts_ns.0)
     }
 
     fn allocation<'a>(&self, trades: &'a Trades) -> Option<&'a Allocation> {
@@ -930,42 +950,6 @@ impl Order {
         // Which of its ids it has to be says `is_whole_end`.
         let has_all = !report.ids.host_ids.is_empty() && report.filled.is_some();
         self.known.is_watched && answer.is_some() && has_all && is_certified
-    }
-
-    /// Whether the end that the venue names is that of the whole order (T-FSM-162). It can be that
-    /// of one id alone, while the order works under another. As long as a change is open that one
-    /// can be unknown, and only the answer to a question for the order settles it (T-FSM-232). Once
-    /// a change was refused, an older id than the last can be the one that works. Otherwise an end
-    /// without an id is about the order that the venue found.
-    pub(super) fn is_whole_end(
-        &self,
-        report: &OrderReport,
-        answer: Option<QuestionNo>,
-        turn: &Turn,
-    ) -> bool {
-        let named = &report.ids.host_ids;
-        let names_the_last = self.host_ids().last().is_some_and(|id| named.contains(id));
-        // The number that the engine gave stays with the order through a change.
-        let is_renamed = turn.wiring.capabilities.lookup != OrderLookup::ByNativeId;
-        let is_open = is_renamed && self.sent_change().is_some();
-        let has_others =
-            self.known.ids_before_refusal.is_some() && self.host_ids().nth(1).is_some();
-        if !is_open && !(is_renamed && has_others) {
-            return named.is_empty() || names_the_last;
-        }
-        let names_all = self.host_ids().all(|id| named.contains(id));
-        if answer.is_none() {
-            return !is_open && names_all;
-        }
-        // The newest id decides (ADR-0053, point 14). One that came after a change was asked for can
-        // be that of the change that was refused, and then the order still works under the newest
-        // from before it. So the end has to name that one too, and every later one.
-        let before = self.known.ids_before_refusal.unwrap_or(0);
-        if has_others && self.host_ids().nth(before).is_some() {
-            let mut since = self.host_ids().skip(before.saturating_sub(1));
-            return since.all(|id| named.contains(id));
-        }
-        names_the_last || self.host_ids().next().is_none()
     }
 
     pub(super) fn release_watch(&mut self, end: OrderEnd, turn: &mut Turn) -> Result<(), IdError> {

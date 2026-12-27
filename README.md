@@ -5,31 +5,37 @@ Tauri 2 desktop app, with a React and TypeScript UI. Intellect owns every tradin
 two brokers (IBKR through IB Gateway, and tastytrade) only transport orders and report events.
 Instruments: SPX, SPY and QQQ are traded; the VIX is read for context and never traded.
 
-**Status (2026-12-24):** the specification is frozen at the final scope (ADR-0023 … ADR-0035).
-The owner approved the task list of the first milestone on 2026-12-23
-(`docs/proposals/2026-12-23-m0-task-list.md`). Independent reviews followed; their corrections
-are in ADR-0036, and the owner renewed the freeze with it. A comparison with V1 followed; its
-corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24, and four
-times more that day, with ADR-0038 and ADR-0039, with ADR-0040 to ADR-0043, with ADR-0044 to
-ADR-0047 and with ADR-0048, on 2026-12-25 with ADR-0049, ADR-0050, ADR-0051, ADR-0052, ADR-0053, ADR-0054 and ADR-0055, on 2026-12-26 with ADR-0056, and on 2026-12-27 with ADR-0057 and ADR-0058. The UI, the specification, the Rust workspace, the desktop app and its unsigned installers for three systems
-exist. The engine keeps a journal and serves one setting, "Backups kept"; every other screen runs on
-simulated data. There is no trading logic, no broker connection and no network call yet. Milestone
-**M0**, an installable shell with CI on three operating systems, is done (its report is
-`docs/proposals/2026-12-24-m0-exit-report.md`). Now: **M1**, the vertical slice on replay
-(`docs/spec/plan/27-roadmap.md`; its tasks are in `docs/proposals/2026-12-24-m1-task-list.md`).
+**Status (2026-12-27):** milestone M0, an installable app checked on three operating systems, is
+done. The active milestone is **M1**, the whole way of a trade on recorded and invented days
+(`docs/proposals/2026-12-24-m1-task-list.md`). The engine plays an invented day: it finds signals, sizes,
+buys, protects, sells and keeps the books. Sign-in, Config with the Studio, Options, Trade Story, the
+chart and the chain of Manual and the top bar are on the engine; the other pages still show examples. **No
+broker is connected, and no order can leave this computer.** The specification is frozen; `CLAUDE.md` §2
+names the records of the freeze (`docs/adr/README.md`).
 
 Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 
-## Run the UI
+## Start it
+
+**The app, with the engine.** Build the installer of this system, then open it and install the app
+as any other:
+
+```bash
+cargo xtask release
+```
+
+The installers are in `target/installers/`. They are not signed yet, so the system asks once whether
+the app may open. The first start asks for a new password. "Sample day" plays the invented day.
+
+**The pages alone, in a browser, with examples only:**
 
 ```bash
 ./scripts/dev.sh
 ```
 
-Opens on <http://127.0.0.1:5373/login>. Sign in with any username and password. Everything is
-simulated by a frozen in-browser mock that the Rust simulator will replace (ADR-0028). Add
-`?scenario=TARGET_HIT` (or any name in `ui/src/engine/scenarios.ts`) to the URL to change the
-market.
+It opens on <http://127.0.0.1:5373/login>; any password will do. Everything there comes from a frozen
+in-browser mock that the engine replaces page by page (ADR-0028). Add `?scenario=TARGET_HIT` (or any
+name in `ui/src/engine/scenarios.ts`) to the address to change the market.
 
 ## Layout
 
@@ -45,7 +51,7 @@ market.
 | `scripts/` | Spec checker, dev server, review bundle, and the frozen mock's manifest generator |
 | `.github/workflows/` | CI |
 | `.kiro/steering/` | Two files: one includes `CLAUDE.md`, one includes specs 05 and 06 for work under `crates/` |
-| `crates/` | The Rust engine: `core`, `storage`, `api` and `runtime`; `market`, `trading`, `adapters` and `research` are still empty |
+| `crates/` | The Rust engine: `core`, `market`, `trading`, `adapters`, `storage`, `research`, `api` and `runtime` |
 | `desktop/` | The Tauri 2 app that hosts the engine |
 | `xtask/` | The one build and check entry point (`cargo xtask`) |
 | `testdata/` | The measurement of the commit time (`perf/`). Golden vectors and small recorded sessions follow |

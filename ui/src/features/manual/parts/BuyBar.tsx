@@ -63,12 +63,18 @@ function Result({ placed, followed, onDismiss }: { placed: Placed; followed: Fol
     </div>
   )
 }
+/** BUY, with why it is off: the engine's lock first, else what the ticket lacks. */
+function BuyButton({ buy, flow, route }: Pick<BuyProps, 'buy' | 'flow' | 'route'>) {
+  const enabled = buy.enabled && flow.lock === null
+  return <button type="button" className={styles.buy} data-tone={buy.tone} data-real={route.real_money} disabled={!enabled} title={flow.lock ?? (enabled ? undefined : buy.label)} onClick={flow.press}>{route.real_money && enabled ? 'REAL ORDER · ' : ''}{buy.label}</button>
+}
 /** The BUY button, what it will do, and what happened to the last order: armed, sent, working, filled, protected. */
 export function BuyBar({ buy, flow, route, quick, armWindowS, followed, reason, onQuick }: BuyProps) {
+  const why = flow.lock ?? reason
   return (
     <div className={styles.bar}>
-      {reason ? <p className={styles.reason}>{reason}</p> : null}
-      <button type="button" className={styles.buy} data-tone={buy.tone} data-real={route.real_money} disabled={!buy.enabled} onClick={flow.press}>{route.real_money && buy.enabled ? 'REAL ORDER · ' : ''}{buy.label}</button>
+      {why ? <p className={styles.reason}>{why}</p> : null}
+      <BuyButton buy={buy} flow={flow} route={route} />
       <p className={styles.route} data-real={route.real_money}>Sends to <strong>{route.destination}</strong>{route.real_money ? ' · REAL MONEY' : ''}</p>
       <div className={styles.row}>
         <label className={styles.quick} title={route.real_money ? 'Quick mode is not available on a live account: every real order is confirmed.' : 'Skips the confirmation. Every safety check still runs when the order is sent.'}>

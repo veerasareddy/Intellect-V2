@@ -77,6 +77,7 @@ fn send_a_change(from: OrderState) {
         terms: new,
         mark: None,
         reservation: usd(sums.2),
+        adds_exposure: Some(false),
     });
     assert_eq!(only_records(&step), [requested]);
     assert_eq!(desk.state(order_id), from);
@@ -122,8 +123,9 @@ fn a_change_of_a_sell_has_its_mark_and_counts_from_its_record_on() {
     let requested = Event::OrderReplaceRequested(OrderReplaceRequested {
         order_id,
         terms: terms(Side::Sell, 8, 160),
-        mark: Some(OrderMark::OwnerModify),
+        mark: Some(OrderMark::FillProtection),
         reservation: usd(0),
+        adds_exposure: Some(false),
     });
     assert_eq!(only_records(&step), [requested]);
     assert_eq!(desk.sums(order_id), (0, 8, 0));
@@ -1026,6 +1028,55 @@ fn a_venue_that_cannot_change_an_order_in_place_is_not_asked_to() {
             ..Step::default()
         };
         assert_eq!(step, expected);
+    }
+}
+
+/// ADR-0056, point 2: the smaller quantity and the lower limit are confirmed, and then an old word
+/// still names those from before. A change to anything between them asks for more.
+#[test]
+fn an_old_word_with_more_does_not_make_an_increase_a_decrease() {
+    for restarts in [false, true] {
+        let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+        desk.change(order_id, 5, 110);
+        let new = terms(Side::Buy, 5, 110);
+        desk.step(told(shown(order_id, ReportSource::Query, new, 0)));
+        assert_eq!(desk.state(order_id), OrderState::Acked);
+        let old = terms(Side::Buy, 10, 120);
+        desk.step(told(shown(order_id, ReportSource::Stream, old, 0)));
+        assert_eq!(desk.sums(order_id).1, 10);
+        if restarts {
+            desk.restart();
+            desk.step(told(shown(order_id, ReportSource::Query, old, 0)));
+        }
+        for (qty, price) in [(8, 110), (5, 115)] {
+            let step = desk.wants_changed(order_id, qty, price);
+            let Some(Refusal::Because(reason)) = step.refused else {
+                panic!("{qty} at {price}: {step:?}");
+            };
+            assert_eq!(reason.code, ReasonCode::IntentTermsChanged);
+            let allowed = |name| reason.evidence.get(name).cloned();
+            let least = (
+                Some(EvidenceValue::Integer(5)),
+                Some(EvidenceValue::Price(px(110))),
+            );
+            assert_eq!((allowed("allowed_qty"), allowed("allowed_limit")), least);
+        }
+        assert_eq!(desk.wants_changed(order_id, 4, 110).refused, None);
+    }
+}
+
+/// The same for a quantity that only a word of the stream has named. No record has it, so nobody
+/// knows it after a restart.
+#[test]
+fn a_smaller_quantity_that_the_venue_shows_is_the_measure_of_an_increase() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    let less = terms(Side::Buy, 4, 110);
+    desk.step(told(shown(order_id, ReportSource::Stream, less, 0)));
+    assert_eq!(desk.sums(order_id).1, 10);
+    for (qty, price, is_more) in [(5, 110, true), (4, 111, true), (4, 109, false)] {
+        let refused = desk.copy().wants_changed(order_id, qty, price).refused;
+        let is_refused = matches!(refused, Some(Refusal::Because(_)));
+        assert_eq!(is_refused, is_more, "{qty} at {price}");
     }
 }
 

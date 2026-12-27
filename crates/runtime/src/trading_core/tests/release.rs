@@ -3,13 +3,13 @@
 
 use super::bench::*;
 use super::*;
+use crate::trading_core::manual::{Consent, Order as Ticket};
 use adapters::sim::{Call, Fault as Broken};
 use intellect_core::config::SettingValue;
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::event::DefinitionId;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::trading_types::{RejectClass, ReplaceMode, TradeSource};
-use trading::account::Order;
 
 fn fails(bench: &Bench, call: Call, how: Broken) {
     bench.venue.lock().broker.fault(call, how);
@@ -150,6 +150,8 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
         if !in_one_lap {
             bench.lap();
         }
+        // The answer with the list is lost.
+        fails(&bench, Call::Question, Broken::NeverArrives);
         bench.finds_the_venue();
         bench.durable();
         assert_eq!(bench.sent(), [""; 0]);
@@ -162,7 +164,7 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
 #[test]
 fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt() {
     for in_doubt in [None, Some(false), Some(true)] {
-        let (mut bench, run, dry) = in_dry_run();
+        let (mut bench, run, _) = in_dry_run();
         let money = bench.money_of(&run, 50_000);
         bench.core.heard(money).unwrap();
         let mut offer = bench.offer(CALL);
@@ -171,9 +173,12 @@ fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt()
         bench.lap();
         assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
         let order_id = bench.last_order();
-        if let Some(is_the_simulator) = in_doubt {
-            let account = if is_the_simulator { &dry } else { &run };
-            assert!(bench.core.world.agrees.remove(account));
+        match in_doubt {
+            Some(true) => {
+                bench.core.world.link.hears(&ConnectionChange::LinkLost);
+            }
+            Some(false) => assert!(bench.core.world.agrees.remove(&run)),
+            None => {}
         }
         bench.durable();
         let sent: &[&str] = if in_doubt.is_some() { &[] } else { &["place"] };
@@ -182,6 +187,53 @@ fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt()
             assert_eq!(why_not_sent(&bench, order_id), ReasonCode::VenueNotReady);
         }
     }
+}
+
+// What the invariants of 20 see.
+
+#[test]
+fn req_a_022_the_core_leaves_what_its_accounts_hold_against_a_limit() {
+    let mut bench = Bench::new();
+    let observed = |bench: &mut Bench| {
+        bench.goes_on(10);
+        bench.to_core.observed().unwrap().unwrap()
+    };
+    let nothing = Money::from_micros(0, CurrencyCode::Usd);
+    bench.filled(CALL);
+    assert_eq!(observed(&mut bench).over_capital, Some(nothing));
+    // The account has lost what the position can lose.
+    let money = bench.money_of(&simulated("RUN1"), 100);
+    bench.core.heard(money).unwrap();
+    let over = observed(&mut bench).over_capital.unwrap();
+    assert!(over.micros() > 0, "{over:?}");
+    let last = observed(&mut bench);
+    assert_eq!(last.late_fills, 0);
+    // It says when it has said so.
+    assert_eq!(last.at, bench.clock.mono_ns());
+}
+
+/// An amount that nobody knows is not one of zero.
+#[test]
+fn req_a_022_the_core_says_so_when_the_money_behind_a_trade_is_unknown() {
+    let (mut bench, run, _) = in_dry_run();
+    let money = bench.money_of(&run, 50_000);
+    bench.core.heard(money).unwrap();
+    let mut offer = bench.offer(CALL);
+    offer.account = run.clone();
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    let observed = |bench: &mut Bench| {
+        bench.core.observes_at = MonoNs(0);
+        bench.core.observe(bench.clock.mono_ns());
+        bench.to_core.observed().unwrap().unwrap().over_capital
+    };
+    let nothing = Money::from_micros(0, CurrencyCode::Usd);
+    assert_eq!(observed(&mut bench), Some(nothing));
+    // The simulator holds the order, and the account with the capital is gone.
+    let seats = &mut bench.core.seats;
+    seats.retain(|seat| *seat.account().named() != run);
+    assert_eq!(observed(&mut bench), None);
 }
 
 // Other orders, the plan and the session.
@@ -476,34 +528,71 @@ fn t_fsm_233_an_approval_ends_by_the_clock_that_says_more() {
 
 // Which commands count as exposure.
 
-/// The kill switch stops the change of an entry and lets the one of a sell go. The record does not say
-/// which way the change of an entry goes, so a lower price waits too.
+/// The kill switch stops a change that makes an entry cost more, and lets a cheaper one and that of a
+/// sell go. It is pressed after the change was taken and before it leaves.
 #[test]
 fn t_api_009_only_a_change_of_what_reduces_risk_passes_the_kill_switch() {
-    let mut bench = Bench::new();
-    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
-    let entry = bench.working(OTHER);
-    let sell = bench.filled(CALL);
-    bench.durable();
-    bench.lap();
-    assert_eq!(bench.state(sell), Some(OrderState::Acked));
-    bench.press(true);
-    let account = simulated("RUN1");
-    for (order_id, price, leaves) in [(entry, "3.60", false), (sell, "3.90", true)] {
-        let qty = bench.order(order_id).map(Order::open_qty).unwrap();
-        let what = What::Change {
-            order_id,
-            qty: qty.try_into().unwrap(),
-            price: OrderPrice::Limit(px(price)),
+    let of_an_entry = [("3.50", true), ("3.70", false)].map(|(px, leaves)| (true, px, leaves));
+    for (is_entry, price, leaves) in of_an_entry.into_iter().chain([(false, "3.90", true)]) {
+        let mut bench = Bench::new();
+        bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+        // An order of the moment in which the venue came back has to be shown by it first.
+        bench.advance(TICK);
+        let ticket = Ticket {
+            account: simulated("RUN1"),
+            contract: OTHER.parse().unwrap(),
+            qty: NonZeroU32::MIN,
+            price: OrderPrice::Limit(px("3.60")),
+            target: None,
         };
-        let step = bench.core.step(&account, what, None).unwrap();
-        assert_eq!(step.refused, None);
-        bench.core.keep(step, None);
+        let place = |core: &ToCore| core.place(owner_command(2), ticket, Consent::Quick);
+        let entry = bench.answer(place).unwrap().unwrap().order_id;
+        let sell = bench.filled(CALL);
+        bench.durable();
+        bench.lap();
+        for order_id in [entry, sell] {
+            assert_eq!(bench.state(order_id), Some(OrderState::Acked));
+        }
+        let order_id = if is_entry { entry } else { sell };
+        let terms = (Some(px(price)), None);
+        let taken = bench.answer(|core| core.modify(owner_command(1), order_id, terms));
+        assert_eq!(taken.unwrap(), Ok(()), "{price}");
+        bench.press(true);
         bench.durable();
         let inner = bench.venue.lock();
         let mut of_it = inner.sent.iter().filter(|sent| sent.order == order_id);
-        assert_eq!(of_it.any(|sent| sent.kind == "replace"), leaves);
+        let has_left = of_it.any(|sent| sent.kind == "replace");
+        assert_eq!(has_left, leaves, "{price}");
     }
+}
+
+/// More is only approved on a quote that an entry could be approved on. Less needs none.
+#[test]
+fn a_raise_on_an_old_quote_is_refused_and_a_cheaper_change_is_not() {
+    let mut bench = Bench::new();
+    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    bench.advance(TICK);
+    let ticket = Ticket {
+        account: simulated("RUN1"),
+        contract: OTHER.parse().unwrap(),
+        qty: NonZeroU32::MIN,
+        price: OrderPrice::Limit(px("3.60")),
+        target: None,
+    };
+    let place = |core: &ToCore| core.place(owner_command(2), ticket, Consent::Quick);
+    let entry = bench.answer(place).unwrap().unwrap().order_id;
+    bench.goes_on(3);
+    bench.advance(Duration::from_secs(120));
+    let mut changes = |n, price| {
+        let terms = (Some(px(price)), None);
+        let done = bench.answer(|core| core.modify(owner_command(n), entry, terms));
+        done.unwrap()
+    };
+    match changes(3, "3.70") {
+        Err(Refusal::Because(reason)) => assert_eq!(reason.code, ReasonCode::QuoteNotQualified),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(changes(4, "3.50"), Ok(()));
 }
 
 // The room at the venue.
@@ -561,6 +650,102 @@ fn t_a_013_a_durable_exit_leaves_after_the_journal_has_failed() {
     }
 }
 
+/// The sells that this step decides.
+fn decided(step: &Step) -> Vec<OrderId> {
+    let made = step
+        .records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::OrderCreated(created) => Some(created.order_id),
+            _ => None,
+        });
+    made.collect()
+}
+
+/// The sell was decided before the journal failed, and has no durable record. Nobody has refused it,
+/// so it goes with a new identifier as soon as a record is taken again.
+#[test]
+fn t_fsm_258_a_sell_whose_record_is_lost_goes_as_soon_as_one_is_taken() {
+    let mut bench = Bench::new();
+    let sell = bench.filled(CALL);
+    let account = simulated("RUN1");
+    let durable_seq = bench.core.durable_seq;
+    let error = JournalError::Panicked;
+    bench
+        .to_core
+        .answered(Answer::Failed { durable_seq, error });
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    bench.advance(Duration::from_mins(1));
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step), []);
+    assert!(bench.core.waiting.is_empty());
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    let [again] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    assert_ne!(again, sell);
+}
+
+/// The connection is away too. What waits for a record is taken back all the same, so that it does
+/// not leave when the venue is there again.
+#[test]
+fn t_fsm_258_without_the_venue_a_sell_without_its_record_is_taken_back_too() {
+    let mut bench = Bench::new();
+    let sell = bench.filled(CALL);
+    bench.loses_the_venue();
+    let durable_seq = bench.core.durable_seq;
+    let error = JournalError::Panicked;
+    bench
+        .to_core
+        .answered(Answer::Failed { durable_seq, error });
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::NotSent));
+    assert!(bench.core.waiting.is_empty());
+    bench.finds_the_venue();
+    assert_eq!(bench.sent(), ["place"]);
+}
+
+/// The journal fails after a step has decided the exit and before the core has kept that step. Its
+/// order is no refusal of the exit: that waits for a record, and says so.
+#[test]
+fn t_fsm_278_an_exit_that_the_failure_overtakes_waits_for_a_record() {
+    let mut bench = Bench::new();
+    // Its protective sell has not left, so the exit takes its place in one step.
+    bench.filled(CALL);
+    let trade_id = bench.last_created().trade_id;
+    let account = simulated("RUN1");
+    let exit = What::StopExit {
+        trade_id,
+        stop: StopExit::HardStop,
+        record: None,
+    };
+    let step = bench.core.step(&account, exit, None).unwrap();
+    let [order_id] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    bench.core.journal_failed(&JournalError::Panicked);
+    bench.core.keep(step, None);
+    bench.lap();
+    assert_eq!(bench.state(order_id), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    let held = |bench: &Bench| {
+        let exit = bench.core.seats[0].account().exit(trade_id).unwrap();
+        match exit.not_closed() {
+            Some(NotClosed::Held(reason)) => reason.code,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(held(&bench), ReasonCode::NoDurableRecord);
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step).len(), 1, "{step:?}");
+}
+
 // What the core lends to a judgement.
 
 #[test]
@@ -594,7 +779,7 @@ fn the_core_lends_the_prices_of_the_market() {
     let bench = Bench::new();
     let contract: ContractId = CALL.parse().unwrap();
     let account = simulated("RUN1");
-    bench.core.world.lend(|sources| {
+    bench.core.world.lend(Action::AutomatedEntry, |sources| {
         let nbbo = (sources.nbbo)(&contract);
         assert_eq!(nbbo, Some((px("3.70"), px("3.80"))));
         let price = |holding| (sources.price)(&account, &holding);

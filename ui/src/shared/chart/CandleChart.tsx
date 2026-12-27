@@ -3,7 +3,7 @@ import { useElementWidth } from '../useElementWidth'
 import { barAt, candleShapes, gridLines, linePaths, markShapes, moxyShapes, scaleOf, timeTicks, type Mark } from './chartGeometry'
 import { HullLine } from './HullLine'
 import { MarksLayer } from './MarkLines'
-import { clockIn, price, tickLabel, zoneAbbreviation } from './chartText'
+import { clockIn, price, tickLabel } from './chartText'
 import type { Indicators } from './indicators'
 import { LINE_COLOURS } from './indicators'
 import type { ChartBars } from './chartBars'
@@ -11,11 +11,11 @@ import styles from './CandleChart.module.css'
 const PAD = 6
 const AXIS = 52
 const FOOT = 16
-interface ChartProps { readonly bars: ChartBars; readonly currency: string; readonly zone: string; readonly on: Indicators; readonly height: number; readonly moxyHeight: number; /** Fills to draw on the bars: where the trade was bought and sold. */ readonly marks?: readonly Mark[]; /** Shade the bars that are stored vendor history, so live bars stand out. */ readonly shadeHistory?: boolean; /** A sentence that stands after the time zone under the chart. */ readonly note?: string | undefined }
-function Readout({ bar, currency, zone }: { bar: { t: string; o: number; h: number; l: number; c: number }; currency: string; zone: string }) {
+interface ChartProps { readonly bars: ChartBars; readonly currency: string; readonly on: Indicators; readonly height: number; readonly moxyHeight: number; /** Fills to draw on the bars: where the trade was bought and sold. */ readonly marks?: readonly Mark[]; /** Shade the bars that are stored vendor history, so live bars stand out. */ readonly shadeHistory?: boolean; /** A sentence that stands after the time zone under the chart. */ readonly note?: string | undefined }
+function Readout({ bar, currency }: { bar: { t: string; o: number; h: number; l: number; c: number }; currency: string }) {
   return (
     <p className={styles.readout} aria-live="off">
-      <time>{clockIn(bar.t, zone)}</time><span>O {price(bar.o, currency)}</span><span>H {price(bar.h, currency)}</span><span>L {price(bar.l, currency)}</span><span>C <strong data-up={bar.c >= bar.o}>{price(bar.c, currency)}</strong></span>
+      <time>{clockIn(bar.t)} ET</time><span>O {price(bar.o, currency)}</span><span>H {price(bar.h, currency)}</span><span>L {price(bar.l, currency)}</span><span>C <strong data-up={bar.c >= bar.o}>{price(bar.c, currency)}</strong></span>
     </p>
   )
 }
@@ -46,10 +46,10 @@ function MoxyState({ state }: { state: ChartBars['moxy']['state'] }) {
   )
 }
 /**
- * Candles with the lines the owner switched on, a price axis, a time axis in the market's own zone, a live-price tag, a hover
+ * Candles with the lines the owner switched on, a price axis, a time axis in New York time, a live-price tag, a hover
  * readout, and the Moxy panel underneath on the same time axis. Drawn in real pixels, so text and lines stay sharp at any size.
  */
-export function CandleChart({ bars, currency, zone, on, height, moxyHeight, marks = [], shadeHistory, note }: ChartProps) {
+export function CandleChart({ bars, currency, on,height, moxyHeight, marks = [], shadeHistory, note }: ChartProps) {
   const { ref, width } = useElementWidth<HTMLDivElement>(520)
   const [hover, setHover] = useState<number | null>(null)
   const shown = on.ha ? bars.ha : bars.bars
@@ -64,7 +64,7 @@ export function CandleChart({ bars, currency, zone, on, height, moxyHeight, mark
   const placed = markShapes(shown, marks, scale)
   return (
     <div ref={ref} className={styles.chart}>
-      <Readout bar={cursor} currency={currency} zone={zone} />
+      <Readout bar={cursor} currency={currency} />
       <svg className={styles.svg} width={width} height={height} role="img" aria-label={`Candles, ${String(shown.length)} bars`}
         onMouseMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); setHover(barAt(shown.length, e.clientX - r.left, plotWidth, PAD)) }} onMouseLeave={() => { setHover(null) }}>
         {gridLines(scale, 4, height - FOOT, PAD).map((g) => <g key={g.y}><line className={styles.grid} x1={PAD} x2={plotWidth} y1={g.y} y2={g.y} /><text className={styles.axis} x={plotWidth + 4} y={g.y + 3}>{g.value.toFixed(2)}</text></g>)}
@@ -77,9 +77,9 @@ export function CandleChart({ bars, currency, zone, on, height, moxyHeight, mark
         <HullLine on={on.hma21} values={bars.hma['21']} scale={scale} />
         <MarksLayer shapes={placed} />
         <LastPrice show={marks.length === 0} y={tag} up={last.c >= last.o} left={PAD} plotWidth={plotWidth} text={last.c.toFixed(2)} />
-        {timeTicks(shown.length, 4).map((i, k, all) => <text key={i} className={styles.axis} x={scale.x(i)} y={height - 3} textAnchor="middle">{tickLabel(shown[i]?.t ?? first.t, zone, k === 0 ? null : (shown[all[k - 1] ?? 0]?.t ?? null))}</text>)}
+        {timeTicks(shown.length, 4).map((i, k, all) => <text key={i} className={styles.axis} x={scale.x(i)} y={height - 3} textAnchor="middle">{tickLabel(shown[i]?.t ?? first.t, k === 0? null : (shown[all[k - 1] ?? 0]?.t ?? null))}</text>)}
       </svg>
-      <p className={styles.zone}>{[`Times in ${zone} (${zoneAbbreviation(zone, last.t)})`, note].filter(Boolean).join(' · ')}</p>
+      <p className={styles.zone}>{['Times in ET (New York)', note].filter(Boolean).join(' · ')}</p>
       {on.moxy ? (
         <div className={styles.moxy}>
           <MoxyState state={bars.moxy.state} />

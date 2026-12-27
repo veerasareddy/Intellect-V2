@@ -31,7 +31,7 @@ const haBar = contractSchema<HeikinAshi>()(z.strictObject({ open: text, high: te
 const point = contractSchema<MoxyPoint>()(z.strictObject({ momentum: text, signal: text, histogram: text }))
 const moxyState = contractSchema<MoxyState>()(z.strictObject({ momentum, acceleration: z.enum(['UP', 'DOWN']), zero_line: z.enum(['ABOVE', 'BELOW']) }))
 const line = z.array(word)
-const bars = contractSchema<ChartBars>()(z.strictObject({
+export const BARS = contractSchema<ChartBars>()(z.strictObject({
   symbol: text, contract_id: word, tf: timeFrame, bars: z.array(bar), origins: z.array(z.enum(['live', 'vendor_hist', 'snapshot'])), heikin_ashi: z.array(haBar),
   ema_8: line, ema_21: line, ema_50: line, ema_100: line, sma_18: line, hma_21: line, vwap: line.nullable(), moxy: z.array(point.nullable()), moxy_state: moxyState.nullable(),
 }))
@@ -95,7 +95,7 @@ export function marketEngine(inside: () => boolean = insideApp, transport?: Tran
     followQuote: (symbol, listener) => bridge.subscribe(`quotes:${symbol}`, { snapshot: quote, delta: quote }, listener),
     expiries: (symbol) => bridge.query('market.expiries', { symbol }, expiries),
     chain: (symbol, expiry) => bridge.query('market.chain', { symbol, expiry }, chain),
-    bars: (request) => bridge.query('market.bars', request, bars),
+    bars: (request) => bridge.query('market.bars', request, BARS),
     readiness: () => bridge.query('market.history_readiness', {}, readiness),
     intelligence: (symbol) => bridge.query('market.intelligence', { symbol }, intelligence),
     context: (symbol) => bridge.query('market.context', { symbol }, context),

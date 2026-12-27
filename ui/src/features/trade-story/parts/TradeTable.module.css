@@ -7,7 +7,7 @@
 .row[data-tone='good'] { --c: var(--green); }
 .row[data-tone='bad'] { --c: var(--red); }
 .row[data-tone='flat'] { --c: var(--text-muted); }
-.open { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.id { white-space: nowrap; }
 .symbol { font: 800 11px var(--font-mono); color: var(--cyan); }
 .text { font: 12px var(--font-ui); color: #cbd5e1; }
 .muted { font: 11px var(--font-mono); color: var(--text-dim); }

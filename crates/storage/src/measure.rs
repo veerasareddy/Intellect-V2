@@ -213,7 +213,7 @@ struct State {
     looked: u64,
     /// Nothing waits, and no checkpoint runs.
     rests: bool,
-    /// The thread is gone.
+    /// The thread commits nothing more, or it is gone.
     ended: bool,
 }
 
@@ -251,7 +251,7 @@ impl Ear {
         self.changed.notify_all();
     }
 
-    /// Waits until this holds, or until the thread is gone.
+    /// Waits until this holds, or until the thread has ended.
     fn wait_until(&self, holds: impl Fn(&State) -> bool) -> MutexGuard<'_, State> {
         let waiting = |state: &mut State| !holds(state) && !state.ended;
         let state = self.changed.wait_while(self.state(), waiting);
@@ -288,6 +288,10 @@ impl Project for Load {
             state.durable = seq;
             state.seen.commits.push(seq);
         });
+    }
+
+    fn failed(&self, _durable_seq: u64, _error: JournalError) {
+        self.ear.change(|state| state.ended = true);
     }
 
     fn checkpoint_starts(&self) {

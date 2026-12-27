@@ -146,6 +146,7 @@ pub fn created() -> OrderCreated {
         },
         wealth_plan: Some(WealthPlan::Wm235k),
         reservation: usd(4_000),
+        without_list: Some(false),
     }
 }
 

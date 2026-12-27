@@ -22,9 +22,9 @@ use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 use trading::account::{Refusal, Step, not_ready};
-use trading::risk::Now;
 use trading::risk::approve::{Asked, Automated, RiskAuthority, void};
 use trading::risk::intent::PlanStep;
+use trading::risk::{Now, too_far};
 use trading::signal::decision::{Proposed, Strategy};
 use trading::signal::scan::Gated;
 use trading::signal::select::{live, not_qualified};
@@ -81,17 +81,31 @@ impl Offer {
 
 /// What an entry was approved by, as far as it is asked again at its release.
 pub(super) struct Terms {
-    approved: Now,
+    pub approved: Now,
+    pub contract: ContractId,
+    /// The account whose capital has judged it. In Dry Run it is not the one of the order.
+    pub capital: AccountRef,
+    pub book: Book,
+    pub by: By,
+}
+
+/// Who wants the entry, with what is asked again for that one alone.
+pub(super) enum By {
+    Strategy(Box<OfStrategy>),
+    /// The limit of the owner's ticket. It is not made from a quote, so no move of a tick voids it:
+    /// how far it is from the market is asked again (19 §4).
+    Owner {
+        limit: Px,
+    },
+}
+
+pub(super) struct OfStrategy {
     strategy: StrategyRef,
     scanner: ScannerRef,
-    contract: ContractId,
     basis: EntryBasis,
     /// What its price was made from: the bid, the middle or the ask at the proposal.
     quoted: Option<Px>,
     ticks: TickGrid,
-    /// The account whose capital has judged it. In Dry Run it is not the one of the order.
-    pub capital: AccountRef,
-    pub book: Book,
 }
 
 /// Why a proposal goes no further.
@@ -198,10 +212,11 @@ impl Core {
         if offer.holds_to_settlement {
             self.world.values.hold(proposal.strategy.clone());
         }
-        let can_record = self.can_record();
+        let records = (self.can_record(), self.has_failed);
         let (world, seats) = (&self.world, &mut self.seats);
-        let mut judged =
-            world.lend(|sources| RiskAuthority.judge(asked, book, now, seats, sources));
+        let mut judged = world.lend(Action::AutomatedEntry, |sources| {
+            RiskAuthority.judge(asked, book, now, seats, sources)
+        });
         let clock = &self.clock;
         let mut passes = |stage| passed.push(stamp(stage, clock.mono_ns()));
         passes(Stage::Sized);
@@ -219,6 +234,7 @@ impl Core {
         for gated in world.operational(&proposal, &terms, now) {
             proposed = proposed.pass(gated, &market)?;
         }
+        let terms = terms.map_err(|_| Fault::NotKnown)?;
         let venue = world.venue;
         let refused = |state| Step {
             refused: Some(Refusal::Because(not_ready(venue, state))),
@@ -227,10 +243,10 @@ impl Core {
         let name = proposal.contract.to_string();
         let reference = VenueContractRef::new(venue, &name, proposal.series_version);
         *step = match (judged.approval, reference) {
-            _ if !world.is_connected => refused("it is not connected"),
+            _ if !world.link.is_ready() => refused(world.link.in_words()),
             (Some(approval), Ok(reference)) => {
                 let (ids, venue) = (&mut *self.ids, &mut *self.venue);
-                let step = wired(world, ids, venue, can_record, |wiring| {
+                let step = wired(world, ids, venue, records, |wiring| {
                     approval.hand_over(reference, None, wiring)
                 });
                 step.map_err(Fault::from)?
@@ -241,7 +257,6 @@ impl Core {
             proposed = proposed.pass(gated, &market)?;
         }
         passes(Stage::OrderBuilt);
-        let terms = terms.map_err(|_| Fault::NotKnown)?;
         Ok((proposed.approve(&market), Box::new(terms)))
     }
 }
@@ -308,7 +323,10 @@ impl World {
         let quoted = quote.as_ref().ok();
         let quoted = quoted.and_then(|quote| price(proposal.entry.basis, quote));
         let moved = match terms {
-            Ok(terms) => terms.has_moved(quoted),
+            Ok(Terms { by, contract, .. }) => match by {
+                By::Strategy(own) => own.has_moved(contract, quoted),
+                By::Owner { .. } => None,
+            },
             Err(reason) => Some(reason.clone()),
         };
         let at = |price: Option<Px>| price.map_or(EvidenceValue::Absent, EvidenceValue::Price);
@@ -328,22 +346,34 @@ impl World {
         if let Some(reason) = self.end_of_approval(terms.approved, now) {
             return Some(reason);
         }
-        // The entry of a strategy that was only edited goes on under its own version. A pause or an
-        // archive ends it (12 §9.5).
-        match self.plan.allows(&terms.strategy, &terms.scanner) {
-            Err(reason) if !self.runs(&terms.strategy.id) => return Some(reason),
-            _ => {}
+        if let By::Strategy(own) = &terms.by {
+            // The entry of a strategy that was only edited goes on under its own version. A pause or
+            // an archive ends it (12 §9.5).
+            match self.plan.allows(&own.strategy, &own.scanner) {
+                Err(reason) if !self.runs(&own.strategy.id) => return Some(reason),
+                _ => {}
+            }
         }
-        match self.quote(&terms.contract, now) {
-            Err(reason) => Some(reason),
-            Ok(quote) => terms.has_moved(price(terms.basis, &quote)),
+        let quote = match self.quote(&terms.contract, now) {
+            Err(reason) => return Some(reason),
+            Ok(quote) => quote,
+        };
+        match &terms.by {
+            By::Strategy(own) => own.has_moved(&terms.contract, price(own.basis, &quote)),
+            By::Owner { limit } => {
+                let config = self.in_force.now();
+                let allowed = config.settings().risk_fat_finger_pct;
+                let nbbo = quote.bid.zip(quote.ask);
+                let nbbo = nbbo.map(|(bid, ask)| (bid.value.price, ask.value.price));
+                too_far(&terms.contract, Some(*limit), nbbo, allowed)
+            }
         }
     }
 
     /// The newest quote of a contract, when an entry may be sent on it. One from before a gap is
     /// kept for the exits of what is held, and no entry is decided on it: the newest snapshot has to
     /// show the contract, on a feed that is live.
-    fn quote(&self, contract: &ContractId, now: Now) -> Result<Quote, Reason> {
+    pub(super) fn quote(&self, contract: &ContractId, now: Now) -> Result<Quote, Reason> {
         let refused = |why| not_qualified(contract, why);
         let underlying = InstrumentId::from(contract.underlying());
         let mut states = self.market.instruments.iter();
@@ -373,14 +403,14 @@ const SET_BACK: &str = "the clock of this computer was set back, so nobody knows
 
 /// The clock of the day is behind the moment that is asked about, so nobody knows how long ago that
 /// was.
-struct SetBack {
+pub(super) struct SetBack {
     /// What the other clock says. It may stand still while the computer sleeps.
     awake: i64,
 }
 
 /// How long ago that was, in nanoseconds: by the clock that says more. One of them may stand still
 /// during a sleep, and the other one can be set back.
-fn age(then: Now, now: Now) -> Result<i64, SetBack> {
+pub(super) fn age(then: Now, now: Now) -> Result<i64, SetBack> {
     let awake = now.mono_ns.0.saturating_sub(then.mono_ns.0);
     let by_the_day = now.ts_ns.0.saturating_sub(then.ts_ns.0);
     if by_the_day < 0 {
@@ -405,22 +435,30 @@ impl Terms {
         let basis = proposal.entry.basis;
         Ok(Self {
             approved,
-            strategy: proposal.strategy.clone(),
-            scanner: proposal.scanner.clone(),
             contract: proposal.contract.clone(),
-            basis,
-            quoted: price(basis, &proposal.market.quote),
-            ticks: series.tick_grid,
             capital,
             book,
+            by: By::Strategy(Box::new(OfStrategy {
+                strategy: proposal.strategy.clone(),
+                scanner: proposal.scanner.clone(),
+                basis,
+                quoted: price(basis, &proposal.market.quote),
+                ticks: series.tick_grid,
+            })),
         })
     }
 
+    pub const fn is_the_owners(&self) -> bool {
+        matches!(self.by, By::Owner { .. })
+    }
+}
+
+impl OfStrategy {
     /// The reason when what the price was made from has moved by more than one tick (30 §3).
-    fn has_moved(&self, now: Option<Px>) -> Option<Reason> {
+    fn has_moved(&self, contract: &ContractId, now: Option<Px>) -> Option<Reason> {
         match self.quoted.zip(now) {
             Some((then, now)) => void(then, now, &self.ticks),
-            None => Some(not_qualified(&self.contract, Unqualified::SideMissing)),
+            None => Some(not_qualified(contract, Unqualified::SideMissing)),
         }
     }
 }
@@ -457,7 +495,7 @@ fn taken_by_the_account(step: &Step, world: &World) -> [Gated; 2] {
     ]
 }
 
-fn gated<const N: usize>(
+pub(super) fn gated<const N: usize>(
     gate: Gate,
     values: [(&str, EvidenceValue); N],
     refusal: Option<Reason>,

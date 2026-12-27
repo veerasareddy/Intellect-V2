@@ -4,7 +4,6 @@ import type { CommandResult } from '@engine/contract/live'
 import { TRADEABLE } from '@engine/fixtures/instruments'
 import { engine, ref } from './adapter'
 import { manualWire } from './manual'
-import { strikesWire } from './strikes'
 import { manualBars } from './manualBars'
 import { checkWire } from './manualChecks'
 interface Reply { status?: number; body: unknown }
@@ -71,13 +70,11 @@ function focus(b: Body): Reply {
   const r = engine.command('focus', { symbol, confirm: flag(b?.confirm) })
   return r.ok ? { body: { symbol } } : fail(r)
 }
-const strikesOf = (q: URLSearchParams): Reply => { const w = strikesWire(q.get('symbol') ?? engine.focus); return w ? { body: w } : refused(404, 'UNKNOWN_INSTRUMENT', 'That is not a tradeable instrument', {}) }
 const barsOf = (q: URLSearchParams): Reply => ({ body: manualBars(q.get('symbol') ?? engine.focus, q.get('timeframe') ?? '', q.get('contract_id')) })
 interface Route { method: string; path: string; run: (q: URLSearchParams, b: Body) => Reply }
 const ROUTES: readonly Route[] = [
   { method: 'GET', path: '/api/manual', run: (q) => ({ body: manualWire(q.get('symbol'), q.get('broker')) }) },
   { method: 'GET', path: '/api/manual/bars', run: (q) => barsOf(q) },
-  { method: 'GET', path: '/api/market/strikes', run: (q) => strikesOf(q) },
   { method: 'POST', path: '/api/orders/preflight', run: (_q, b) => preflight(b) },
   { method: 'POST', path: '/api/orders', run: (_q, b) => place(b) },
   { method: 'PUT', path: '/api/market/focus', run: (_q, b) => focus(b) },

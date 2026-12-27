@@ -1,6 +1,7 @@
 //! What holds when the journal, the clock, a read or the engine itself fails.
 
 use super::*;
+use crate::trading_core::ToCore;
 use intellect_core::id::IdError;
 use std::sync::atomic::AtomicU32;
 use uuid::Uuid;
@@ -378,6 +379,21 @@ fn t_fsm_096_nothing_goes_before_a_change_without_an_id() {
         let (seq, _) = reader.record_by_key(&key(1)).unwrap().unwrap();
         assert_eq!(seq, 1, "{left}");
     }
+}
+
+/// 10 §2: no record can stand in the emergency log without the latch in front of it. So as long as
+/// the latch has no id, the core hears that nothing may go.
+#[test]
+fn t_fsm_299_nothing_goes_into_the_emergency_log_before_the_latch_has_a_record() {
+    let temp = Temp::new("latch-without-id");
+    let ids = SeededIds::new(7);
+    let run = temp.start_with(Box::new(Misses { left: 8, ids }));
+    run.modes.halt(HaltCause::JournalAppendFailures);
+    run.modes.goes_on_in_the_file(ToCore::default());
+    let mut asked = (0..20).map(|_| run.modes.for_the_file());
+    assert!(asked.next().unwrap().is_none());
+    let first = asked.flatten().next().unwrap();
+    assert!(first[0].is_latch(), "{first:?}");
 }
 
 /// From the begin of the end on, also while it waits for room.

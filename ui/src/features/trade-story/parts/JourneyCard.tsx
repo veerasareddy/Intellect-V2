@@ -1,12 +1,28 @@
-import type { StoryCard } from '@/data/decisions'
 import { etClockMs } from '@/shared/etTime'
-import { formatValue } from '../logic/value'
+import type { Card, Check } from '../story/view'
 import { Chips } from './Chips'
 import styles from './JourneyCard.module.css'
-const CHECK_MARK = { true: '✓', false: '✕', null: '–' } as const
-const CHECK_WORD = { true: 'passed', false: 'failed', null: 'not used' } as const
-interface JourneyCardProps { readonly card: StoryCard; readonly n: number; readonly gap: string | null }
-/** One stage of the trade: what happened, when, the checks it ran and the arithmetic behind its numbers. */
+const mark = (ok: Check['ok']): string => (ok === null ? '–' : ok ? '✓' : '✕')
+const word = (ok: Check['ok']): string => (ok === null ? 'not used' : ok ? 'passed' : 'failed')
+
+function Checks({ card }: { readonly card: Card }) {
+  if (card.checks.length === 0) return null
+  return (
+    <ul className={styles.checks} aria-label={`${card.title} conditions`}>
+      {card.checks.map((c, i) => (
+        <li key={`${String(i)} ${c.label}`} data-ok={String(c.ok)}>
+          <span className={styles.mark} aria-hidden="true">{mark(c.ok)}</span>
+          <span className={styles.what}>{c.label}</span>
+          <span className={styles.sr}>{word(c.ok)}</span>
+          <span className={styles.detail}>{c.detail}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+interface JourneyCardProps { readonly card: Card; readonly n: number; readonly gap: string | null }
+/** One stage of the trade: what happened, when, the checks it ran and the figures the engine recorded. */
 export function JourneyCard({ card, n, gap }: JourneyCardProps) {
   return (
     <li className={styles.item}>
@@ -18,26 +34,13 @@ export function JourneyCard({ card, n, gap }: JourneyCardProps) {
           {gap ? <span className={styles.gap} title="Time since the stage before">{gap}</span> : null}
         </header>
         <Chips chips={card.chips} />
-        {card.checks.length ? (
-          <ul className={styles.checks} aria-label={`${card.title} conditions`}>
-            {card.checks.map((c) => (
-              <li key={c.label} data-ok={String(c.ok)}>
-                <span className={styles.mark} aria-hidden="true">{CHECK_MARK[String(c.ok) as keyof typeof CHECK_MARK]}</span>
-                <span className={styles.what}>{c.label}</span>
-                <span className={styles.sr}>{CHECK_WORD[String(c.ok) as keyof typeof CHECK_WORD]}</span>
-                <span className={styles.detail}>{c.detail}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <Checks card={card} />
         {card.math.length ? (
           <table className={styles.math}>
-            <tbody>
-              {card.math.map((m) => <tr key={m.label}><th scope="row">{m.label}</th><td data-tone={m.tone}>{formatValue(m.value)}</td><td className={styles.note}>{m.note}</td></tr>)}
-            </tbody>
+            <tbody>{card.math.map((m, i) => <tr key={`${String(i)} ${m.label}`}><th scope="row">{m.label}</th><td>{m.value}</td></tr>)}</tbody>
           </table>
         ) : null}
-        {card.callouts.map((c) => <p key={c.text} className={styles.callout} data-tone={c.tone} role="note">{c.tone === 'info' ? 'ℹ' : '⚠'} {c.text}</p>)}
+        {card.callouts.map((text) => <p key={text} className={styles.callout} data-tone="warn" role="note">⚠ {text}</p>)}
       </section>
     </li>
   )

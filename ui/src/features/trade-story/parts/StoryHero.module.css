@@ -9,6 +9,7 @@
 .amount[data-tone='good'] { color: var(--green); }
 .amount[data-tone='bad'] { color: var(--red); }
 .pct { font: 600 0.72rem var(--font-mono); color: var(--text-muted); }
+.note { margin-top: 4px; font: 700 0.75rem var(--font-ui); color: var(--gold); }
 .pills { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .pill { display: inline-flex; gap: 6px; padding: 3px 10px; border-radius: 6px; background: rgba(148, 163, 184, 0.06); border: 1px solid rgba(148, 163, 184, 0.1); font: 11px var(--font-mono); }
 .label { font: 700 8px var(--font-ui); text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim); align-self: center; }

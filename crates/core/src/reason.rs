@@ -559,6 +559,15 @@ registry! {
          Stops and exits go on. This is the rule working. Nothing to do: entries go on when the \
          data is live again. If it lasts, look at the connection in Config, Brokers & Routing",
         &[field("instrument", Kind::Text("InstrumentId")), text("feed")];
+    // `ready_pct` is absent while no option of the instrument is known.
+    HistoryNotReady: "HISTORY_NOT_READY", Signal,
+        "The price history of the options of {instrument} is not complete enough for a new trade. \
+         Stops and exits go on. This is the rule working. Nothing to do",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            Field { name: "ready_pct", kind: Kind::Percent, may_be_absent: true },
+            field("gate_pct", Kind::Percent),
+        ];
     VogInsufficientData: "VOG_INSUFFICIENT_DATA", Signal,
         "This strike has {cause}, so it is not traded. {next_step}",
         &[
@@ -663,6 +672,30 @@ registry! {
             field("long_qty", Kind::Integer),
             field("sells", Kind::Items(&[text("order"), field("qty", Kind::Integer)])),
         ];
+    // `cause` says in plain words what differs, or that money is missing.
+    ExposureReconciling: "EXPOSURE_RECONCILING", Accounting,
+        "What your broker shows on {contract} and what Intellect has written do not agree: \
+         {cause}. Until they do, nothing new is bought there, and no more is sold than both leave. \
+         Other contracts are not touched. This ends by itself when the two agree again. If it \
+         stays, compare the contract with the app of your broker",
+        &[field("contract", Kind::Text("ContractId")), text("cause")];
+    // `broker_qty` is below zero for a short, and absent while the broker has not said it since the
+    // last execution.
+    BuybackShortNotConfirmed: "BUYBACK_SHORT_NOT_CONFIRMED", Protection,
+        "Nothing was bought on {contract}. Intellect counts {short_qty} sold too many there, and \
+         your broker has not confirmed that. A buy could open a new position. Intellect asks the \
+         broker by itself. Order it again when the broker shows the short, or close it in the app \
+         of your broker",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("short_qty", Kind::Integer),
+            Field { name: "broker_qty", kind: Kind::Integer, may_be_absent: true },
+        ];
+    BuybackCompetingOrder: "BUYBACK_COMPETING_ORDER", Protection,
+        "Nothing was bought on {contract}, because the buy {order} can still fill there. Two buys \
+         together could buy more than what was sold too many. Cancel that one first, and order \
+         again when it is gone",
+        &[field("contract", Kind::Text("ContractId")), text("order")];
     TargetProvenanceBroken: "TARGET_PROVENANCE_BROKEN", Protection,
         "This trade does not say at which profit it is sold, so Intellect has placed no target \
          sell of {contract}. It takes none from the settings of today. You can sell the position \
@@ -892,6 +925,10 @@ registry! {
             Field { name: "reference", kind: Kind::Price, may_be_absent: true },
             field("allowed_pct", Kind::Percent),
         ];
+    PreflightTokenInvalid: "PREFLIGHT_TOKEN_INVALID", Risk,
+        "This order was not sent, because {cause}. The checks that you saw do not hold for it. This \
+         is the rule working. Check the order again, look at the new result and confirm it",
+        &[text("field"), text("cause")];
     // `conditions` are invariant names of 20.
     HaltConditionUnhealthy: "HALT_CONDITION_UNHEALTHY", Mode,
         "Intellect stays halted, because what halted it is still wrong. The cause stands beside \

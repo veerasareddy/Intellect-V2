@@ -172,6 +172,7 @@ impl Scene {
         MarketSnapshot {
             at: TsNs(2_000_000),
             instruments: self.instruments.iter().cloned().map(Arc::new).collect(),
+            is_day_over: false,
         }
     }
 

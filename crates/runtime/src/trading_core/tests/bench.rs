@@ -9,7 +9,7 @@ use crate::owner::session::SharedSession;
 use adapters::sim::{Act, SimSettings};
 use api::envelope::CommandEnvelope;
 use intellect_core::definition::DefinitionVersion;
-use intellect_core::enums::{Book, Environment, FeedQuality, Shield, WealthPlan};
+use intellect_core::enums::{Book, Environment, FeedQuality, Shield, Side, WealthPlan};
 use intellect_core::event::{DefinitionId, Event, OrderCreated, PlanActivated, PlanMember};
 use intellect_core::id::{
     CommandId, ConfigVersion, DecisionId, IdempotencyKey, PayloadHash, SeededIds,
@@ -27,8 +27,8 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
-    AccountSummary, DurableCommand, NativeOrderIdentity, OrderClass, OrderLookup, OrderState,
-    ReplaceMode, VenueCommand,
+    AccountSummary, ConnectionChange, DurableCommand, NativeOrderIdentity, OrderClass, OrderLookup,
+    OrderReport, OrderState, ReplaceMode, VenueCommand,
 };
 use market::registry::clock_time;
 use serde_json::{Value, from_value, json};
@@ -89,7 +89,7 @@ fn at_most(limit: Duration) -> Sender<()> {
 pub struct Temp(pub DataDir, Sender<()>);
 
 impl Temp {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let name = format!("intellect-core-{}-{next}", std::process::id());
@@ -139,14 +139,47 @@ pub struct Inner {
     pub no_room_for: Cell<u32>,
     /// It always has one more thing to say.
     pub is_endless: bool,
+    /// No answer about the positions comes.
+    pub names_no_position: bool,
     /// Happens at the broker once it has said everything for the first time.
     pub then: Option<Act>,
     /// How many questions the core has asked.
     pub asked: usize,
+    /// How many of them asked for the money.
+    pub money_asked: usize,
     pub panics: bool,
     /// Those that the core has heard of, in their order.
     pub executions: Vec<ExecKey>,
+    /// What each of them has bought, or has sold with a minus.
+    pub traded: BTreeMap<String, i64>,
+    /// The last word about each order there.
+    pub orders: BTreeMap<String, OrderReport>,
     clock: Arc<VirtualClock>,
+}
+
+impl Inner {
+    fn hears(&mut self, report: &VenueReport) {
+        let (executions, orders) = match report {
+            VenueReport::Execution(report) => {
+                self.executions.push(report.key.clone());
+                (std::slice::from_ref(report), &[][..])
+            }
+            VenueReport::Executions { executions, .. } => (&executions[..], &[][..]),
+            VenueReport::Order(report) => (&[][..], std::slice::from_ref(report)),
+            VenueReport::Orders { orders, .. } => (&[][..], &orders[..]),
+            _ => return,
+        };
+        for report in executions {
+            let qty = report.qty.get();
+            let qty = if report.side == Side::Buy { qty } else { -qty };
+            self.traded.insert(format!("{:?}", report.key), qty);
+        }
+        for report in orders {
+            if let Some(id) = report.ids.host_ids.last() {
+                self.orders.insert(id.to_string(), report.clone());
+            }
+        }
+    }
 }
 
 impl Probe {
@@ -195,6 +228,7 @@ impl ExecutionVenue for Probe {
     fn ask(&mut self, query: VenueQuery) {
         let mut inner = self.lock();
         inner.asked += 1;
+        inner.money_asked += usize::from(matches!(query, VenueQuery::AccountSummary(_)));
         inner.broker.ask(query);
     }
 
@@ -209,9 +243,13 @@ impl ExecutionVenue for Probe {
                 change: ConnectionChange::HeartbeatRestored,
             },
         });
-        let event = inner.broker.next_event().or(one_more);
-        if let Some(VenueReport::Execution(report)) = event.as_ref().map(|event| &event.report) {
-            inner.executions.push(report.key.clone());
+        let names_none = inner.names_no_position;
+        let mut said = std::iter::from_fn(|| inner.broker.next_event());
+        let event = said
+            .find(|event| !names_none || !matches!(event.report, VenueReport::Positions { .. }));
+        let event = event.or(one_more);
+        if let Some(event) = &event {
+            inner.hears(&event.report);
         }
         if event.is_none()
             && let Some(act) = inner.then.take()
@@ -238,6 +276,14 @@ impl Venue for Probe {
         let mut inner = self.lock();
         inner.shown += 1;
         inner.broker.quote(state);
+    }
+
+    fn to_settle(&self) -> Vec<OptionSeries> {
+        self.lock().broker.held()
+    }
+
+    fn settle(&mut self, series: &OptionSeries, price: Px) {
+        Venue::settle(&mut self.lock().broker, series, price);
     }
 }
 
@@ -273,10 +319,30 @@ impl Setup {
     }
 
     fn of(to_core: ToCore, tell: impl Fn(Answer) + Send + 'static) -> Self {
-        let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-        let temp = Temp::new();
+        let clock = Self::clock();
+        let venue = venue_of(&clock);
+        let journal = (tell, |_: &DataDir, _: &JournalWriter, _: &ToCore| ());
+        Self::on((Temp::new(), clock, venue), 7, to_core, journal)
+    }
+
+    pub fn clock() -> Arc<VirtualClock> {
+        Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
+    }
+
+    /// In this folder and with this broker, as another run has left them. `seed` is the first one of
+    /// the three from which the run draws its ids. `is_open` comes before anything reads the journal.
+    pub fn on(
+        (temp, clock, venue): (Temp, Arc<VirtualClock>, Probe),
+        seed: u64,
+        to_core: ToCore,
+        (tell, is_open): (
+            impl Fn(Answer) + Send + 'static,
+            impl FnOnce(&DataDir, &JournalWriter, &ToCore),
+        ),
+    ) -> Self {
         let journal = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, tell);
         let journal = Arc::new(journal.unwrap());
+        is_open(&temp.0, &journal, &to_core);
         let in_force = InForce::shipped();
         let session = SharedSession::new(clock.clone(), in_force.clone());
         session.renew();
@@ -284,17 +350,16 @@ impl Setup {
             Reader::open(&temp.0).unwrap(),
             Arc::clone(&journal),
             clock.clone(),
-            Box::new(SeededIds::new(7)),
+            Box::new(SeededIds::new(seed)),
             session,
             Registry::shipped().unwrap(),
             false,
         );
         let modes = modes.unwrap();
-        let venue = venue(&clock);
         let run = simulated("RUN1");
         let parts = Parts {
             clock: clock.clone(),
-            ids: Box::new(SeededIds::new(8)),
+            ids: Box::new(SeededIds::new(seed + 1)),
             journal,
             modes,
             in_force,
@@ -307,7 +372,7 @@ impl Setup {
             settings: BTreeMap::new(),
             holding: Vec::new(),
             last_recorded: None,
-            agrees: [run].into(),
+            agrees: HashSet::new(),
             plan: Arc::new(plan(1, &[(OWN, false)])),
         };
         Self {
@@ -346,7 +411,7 @@ impl Setup {
     }
 }
 
-fn venue(clock: &Arc<VirtualClock>) -> Probe {
+pub fn venue_of(clock: &Arc<VirtualClock>) -> Probe {
     let capabilities = VenueCapabilities {
         replace_mode: ReplaceMode::CancelThenPlace,
         lookup: OrderLookup::ByNativeId,
@@ -375,10 +440,14 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
         is_full: false,
         no_room_for: Cell::new(0),
         is_endless: false,
+        names_no_position: false,
         then: None,
         asked: 0,
+        money_asked: 0,
         panics: false,
         executions: Vec::new(),
+        traded: BTreeMap::new(),
+        orders: BTreeMap::new(),
         clock: clock.clone(),
     };
     Probe {
@@ -542,13 +611,13 @@ impl Bench {
     pub fn loses_the_venue(&mut self) {
         self.at_the_venue(Act::ConnectionLost);
         self.lap();
-        assert!(!self.core.world.is_connected);
+        assert!(!self.core.world.link.is_connected());
     }
 
     pub fn finds_the_venue(&mut self) {
         self.venue.lock().broker.connect(None);
         self.lap();
-        assert!(self.core.world.is_connected);
+        assert!(self.core.world.link.is_connected());
     }
 
     /// Everything becomes durable as it comes, for so many tenths of a second.
@@ -686,7 +755,9 @@ fn offer_under(
 
 pub fn press(modes: &ModeController, engaged: bool) {
     let body = json!({"engaged": engaged, "confirm": true});
-    modes.set_kill_switch(command(78, body)).unwrap();
+    // Under the key of the press the release would only be its repetition.
+    let number = 780 + u32::from(engaged);
+    modes.set_kill_switch(command(number, body)).unwrap();
 }
 
 pub fn owner_command(n: u32) -> OwnerCommand {
@@ -701,7 +772,7 @@ fn command_id(n: u32) -> CommandId {
     CommandId::from_bytes(id.to_be_bytes()).unwrap()
 }
 
-fn command<B: serde::de::DeserializeOwned>(n: u32, body: Value) -> CommandEnvelope<B> {
+pub fn command<B: serde::de::DeserializeOwned>(n: u32, body: Value) -> CommandEnvelope<B> {
     let own = owner_command(n);
     CommandEnvelope {
         command_id: own.id,
@@ -798,6 +869,7 @@ pub fn snapshot(clock: &dyn Clock, quotes: &[(&str, &str, &str)]) -> MarketSnaps
     MarketSnapshot {
         at,
         instruments: vec![Arc::new(spx)],
+        is_day_over: false,
     }
 }
 

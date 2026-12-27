@@ -235,6 +235,19 @@ impl SimBroker {
         held.map_err(|_| SimError::NotAPosition)
     }
 
+    /// Every listed series in which something is held.
+    pub fn held(&self) -> Vec<OptionSeries> {
+        let positions = self.account.positions().iter();
+        let holds = |listed: &Listed| {
+            positions.clone().any(|position| match &position.holding {
+                Holding::Contract(contract) => listed.holds(contract),
+                Holding::DeliveredStock(_) => false,
+            })
+        };
+        let held = self.listed.iter().filter(|listed| holds(listed));
+        held.map(|listed| listed.series.clone()).collect()
+    }
+
     /// Ends every position of a series at the settlement price of its underlying (09 §5a).
     pub fn settle(
         &mut self,

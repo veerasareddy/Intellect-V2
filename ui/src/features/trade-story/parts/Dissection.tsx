@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import type { StoryPhase, StoryStep } from '@/data/decisions'
 import { etClockMs } from '@/shared/etTime'
 import { spanMs, stepsFor, withGaps, type DetailMode, type ShownStep } from '../logic/dissection'
 import { formatDelta, spanText } from '../logic/delta'
+import type { Phase as StoryPhase, Step as StoryStep } from '../story/view'
 import { ViewPills } from './ViewPills'
 import styles from './Dissection.module.css'
 const MARK: Readonly<Record<StoryStep['tone'], string>> = { ok: '✓', bad: '✕', warn: '!', info: '•' }

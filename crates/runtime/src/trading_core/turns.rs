@@ -4,10 +4,12 @@
 //!
 //! The core itself waits for nothing here either (04 §4). It says that it rests, and the one who
 //! plays waits for that. Only [`start_played`] makes [`Turns`], so no core of a normal start can be
-//! waited for.
+//! waited for. In a backtest the one who plays makes the laps too, and waits for the journal in the
+//! place of the core ([`OnThisThread`], 33 §4).
 
 use super::inbox::{Inbox, Stopped};
 use super::{Core, End, Fault, Parts, ToCore};
+use crate::config_authority::SeenVenue;
 use intellect_core::market_types::MarketSnapshot;
 use intellect_core::time::VirtualClock;
 use std::io;
@@ -15,19 +17,33 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use trading::risk::Now;
 
-/// The one way to let the core of a played day go on.
-pub struct Turns(Arc<Inbox>);
-
-impl Turns {
+/// How the signals of a day let their core go on.
+pub trait Pace: Send {
     /// The time of the core is `at` from here on, and `market` is the newest snapshot. Returns when
     /// all has been done that this moment gives, commits included: nothing is left to do, and no
     /// command waits for its record.
-    pub fn turn(&self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
+    fn turn(&mut self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped>;
+
+    /// What is open at every venue.
+    fn open(&self) -> Vec<SeenVenue>;
+
+    /// Whether somebody wanted the end of the core. If not, it has ended by a fault.
+    fn is_wanted_to_end(&self) -> bool;
+}
+
+/// The one way to let the core of a played day go on.
+pub struct Turns(Arc<Inbox>);
+
+impl Pace for Turns {
+    fn turn(&mut self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
         self.0.turn(at, market)
     }
 
-    /// Whether somebody wanted the end of the core. If not, it has ended by a fault.
-    pub fn is_wanted_to_end(&self) -> bool {
+    fn open(&self) -> Vec<SeenVenue> {
+        ToCore(Arc::clone(&self.0)).open()
+    }
+
+    fn is_wanted_to_end(&self) -> bool {
         self.0.is_to_end()
     }
 }
@@ -49,6 +65,78 @@ pub fn start_played(
     };
     let thread = thread::Builder::new().name("trading-core".to_owned());
     Ok((thread.spawn(life)?, turns))
+}
+
+/// The same core without a thread. It makes its laps in the turns, and ends when this is dropped.
+pub(crate) struct OnThisThread {
+    core: Core,
+    time: Arc<VirtualClock>,
+    /// `None` after a fault, which has halted.
+    end: Option<End>,
+}
+
+impl OnThisThread {
+    pub(crate) fn new(
+        to_core: &ToCore,
+        parts: Parts,
+        time: Arc<VirtualClock>,
+    ) -> Result<Self, Stopped> {
+        let inbox = Arc::clone(&to_core.0);
+        inbox.is_played();
+        let end = End::of(&inbox, &parts);
+        let core = Core::new(inbox, parts).map_err(|fault| {
+            tracing::error!("the trading core does not start: {fault:?}");
+            Stopped
+        })?;
+        let mut own = Self {
+            core,
+            time,
+            end: Some(end),
+        };
+        // A turn begins when the core rests.
+        own.rest()?;
+        Ok(own)
+    }
+
+    /// Makes laps until the core rests.
+    fn rest(&mut self) -> Result<(), Stopped> {
+        while self.end.is_some() && self.core.inbox.works() {
+            match self.core.lap_of_a_turn(&self.time) {
+                Ok(true) => {}
+                Ok(false) if self.core.inbox.works() => self.core.inbox.wait_for_news(),
+                Ok(false) => {}
+                Err(fault) => {
+                    tracing::error!("the trading core ends: {fault:?}");
+                    self.end = None;
+                }
+            }
+        }
+        self.end.as_ref().map(|_| ()).ok_or(Stopped)
+    }
+}
+
+impl Pace for OnThisThread {
+    fn turn(&mut self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
+        self.core.inbox.begins(at, market)?;
+        self.rest()
+    }
+
+    fn open(&self) -> Vec<SeenVenue> {
+        self.core.open()
+    }
+
+    /// Nobody else can.
+    fn is_wanted_to_end(&self) -> bool {
+        false
+    }
+}
+
+impl Drop for OnThisThread {
+    fn drop(&mut self) {
+        if let Some(end) = &mut self.end {
+            end.is_wanted = true;
+        }
+    }
 }
 
 impl Core {
@@ -78,14 +166,14 @@ impl Core {
         if self.lap()? {
             return Ok(true);
         }
-        let mut last = self.waiting.iter().map(|held| held.seq);
+        let mut last = self.waiting.iter().map(|held| held.awaits());
         let needed = last.try_fold(0, |most, seq| Some(seq?.max(most)));
         if let Some(answer) = self.inbox.answer_from(needed) {
             self.answered(answer)?;
             return Ok(true);
         }
         let has_all = needed.is_some_and(|seq| seq <= self.durable_seq);
-        if has_all && self.unwritten.is_empty() {
+        if has_all && self.unwritten.is_empty() && !self.failure.waits() {
             self.inbox.rests();
         }
         Ok(false)

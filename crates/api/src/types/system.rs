@@ -10,7 +10,7 @@ use crate::types::trading::{Amount, OrderState, PositionSide};
 use intellect_core::config;
 use intellect_core::contract::{ContractId, ExposureKey};
 use intellect_core::definition::StrategyId;
-use intellect_core::enums::{Environment, InvariantTier, SafetyState, Side, WealthPlan};
+use intellect_core::enums::{Book, Environment, InvariantTier, SafetyState, Side, WealthPlan};
 use intellect_core::id::{EventId, OrderId, TradeId};
 use intellect_core::num::Pct;
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
@@ -45,6 +45,8 @@ pub struct Mode {
     pub dry_run: PerEnvironment<bool>,
     pub manual_route: PerEnvironment<Word<ManualRoute>>,
     pub kill_switch: bool,
+    // The book of an entry that a strategy decides now. Whether one is permitted, the safety says.
+    pub automated_book: Word<Book>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -419,7 +421,9 @@ pub struct PerBook<T> {
 /// `risk` is a `PerBook` of it.
 #[derive(Debug, Serialize, TS)]
 pub struct BookLoss {
-    // Over all accounts, beside the limit of the owner. `null` while delivered stock has no price.
+    // Over all accounts, beside the limit of the owner. `null` when nobody can say it: delivered
+    // stock has no price, a short option is held, the money or the day of a closing is not known, or
+    // the calendar has no date for now. A long option without a price counts with its whole cost.
     pub loss: Option<Amount>,
     pub limit: Amount,
     // The loss as a share of that limit. `null` with the loss, and at a limit of zero, which has no
@@ -431,6 +435,7 @@ pub struct BookLoss {
 #[derive(Debug, Serialize, TS)]
 pub struct AccountLoss {
     pub account: Masked<AccountRef>,
+    // `null` as over all accounts.
     pub loss: Option<Amount>,
     // `null` when it is off.
     pub limit: Option<Amount>,
@@ -550,13 +555,13 @@ pub struct Percentiles {
 
 /// The answer to `doctor.report`, which is `null` before the first run. `doctor.run` takes
 /// `NoFields`.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, TS)]
 pub struct DoctorReport {
     pub ran: String,
     pub checks: Vec<DoctorCheck>,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, TS)]
 pub struct DoctorCheck {
     pub check: DoctorItem,
     pub result: DoctorResult,
@@ -565,7 +570,7 @@ pub struct DoctorCheck {
 }
 
 /// The rows of 25 §9 that need no broker.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DoctorItem {
     ClockDrift,
@@ -575,7 +580,7 @@ pub enum DoctorItem {
     Engine,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum DoctorResult {
     Pass,
@@ -709,6 +714,7 @@ mod tests {
                 live: Word(ManualRoute::Sim),
             },
             kill_switch: false,
+            automated_book: Word(Book::Dry),
         };
         assert_eq!(
             to_value(mode).unwrap(),
@@ -717,12 +723,14 @@ mod tests {
                 "dry_run": {"paper": false, "live": true},
                 "manual_route": {"paper": "ACCOUNT", "live": "SIM"},
                 "kill_switch": false,
+                "automated_book": "DRY",
             })
         );
         assert_eq!(
             Mode::decl(&typescript_config()),
             "type Mode = { environment: \"paper\" | \"live\", dry_run: PerEnvironment<boolean>, \
-             manual_route: PerEnvironment<\"ACCOUNT\" | \"SIM\">, kill_switch: boolean, };"
+             manual_route: PerEnvironment<\"ACCOUNT\" | \"SIM\">, kill_switch: boolean, \
+             automated_book: \"LIVE\" | \"PAPER\" | \"DRY\", };"
         );
     }
 

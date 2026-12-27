@@ -13,7 +13,9 @@ use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::Side;
 use intellect_core::scope::AccountRef;
 use intellect_core::time::TsNs;
-use intellect_core::trading_types::{OrderReport, ReportedIds, ReportedStatus, ReportedTerms};
+use intellect_core::trading_types::{
+    OrderReport, QuestionNo, ReportedIds, ReportedStatus, ReportedTerms,
+};
 use std::mem;
 
 #[derive(Debug, Default)]
@@ -26,8 +28,7 @@ pub(super) struct Others {
 }
 
 /// One of them, as the venue has shown it last.
-#[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Other {
     pub(super) ids: ReportedIds,
     /// `None` until the venue names them. It counts for nothing until then, because nobody knows
@@ -39,6 +40,8 @@ pub(super) struct Other {
     pub(super) is_marked: bool,
     /// The venue's own time for that.
     said_at: Option<TsNs>,
+    /// The question of the list that said it, or the last one that had left when it came by itself.
+    heard_at: Option<QuestionNo>,
     /// The list was asked for because of it, and what was open is open still.
     has_asked: bool,
 }
@@ -63,8 +66,16 @@ fn is_one(first: &ReportedIds, second: &ReportedIds) -> bool {
 
 impl Others {
     /// Takes over what the venue says about an order that none of the engine's is. `is_marked` says
-    /// that it has the engine's own mark.
-    pub(super) fn hear(&mut self, report: &OrderReport, is_marked: bool) {
+    /// that it has the engine's own mark. `list` is the question that the list answers in which it
+    /// stands, and `last` the last question of all. Only a list that was asked for after everything
+    /// else is sure to be the newest, because words and answers can overtake each other.
+    pub(super) fn hear(
+        &mut self,
+        report: &OrderReport,
+        is_marked: bool,
+        list: Option<QuestionNo>,
+        last: QuestionNo,
+    ) {
         // These answer a question for one order, and nobody asks for one of these.
         if let ReportedStatus::NotFound | ReportedStatus::NotAccepted = report.status {
             return;
@@ -82,7 +93,20 @@ impl Others {
         let known: Vec<Other> = known;
         let mut other = known.into_iter().reduce(Other::joined).unwrap_or_default();
         other.is_marked |= is_marked;
+        let before = other.clone();
         self.lacks_a_list |= other.hears(report);
+        let is_latest = |list| before.heard_at.is_none_or(|at| at < list);
+        let is_sure = list.is_some_and(is_latest) || report.venue_ts.is_some();
+        other.heard_at = before.heard_at.max(Some(list.unwrap_or(last)));
+        if !is_sure && before.leaves_more(&other, list.is_some()) {
+            // The list that is asked for now says which of the two is so.
+            self.lacks_a_list = true;
+            other = Other {
+                ids: other.ids,
+                heard_at: other.heard_at,
+                ..before
+            };
+        }
         self.known.push(other);
     }
 
@@ -140,8 +164,34 @@ impl Other {
         asks
     }
 
+    /// Whether this holds on although `other` came later, and nobody knows which one is newer: with
+    /// it more can still fill, or the order has ended, which only a list denies in vain.
+    fn leaves_more(&self, other: &Self, is_list: bool) -> bool {
+        let has_ended = |it: &Self| it.end != End::None;
+        let is_more = self.whole() > other.whole();
+        match (has_ended(self), has_ended(other)) {
+            (false, false) => is_more,
+            (true, true) => is_list && is_more,
+            (true, false) => is_list || is_more,
+            (false, true) => false,
+        }
+    }
+
+    /// Whether the venue has not named an end of it.
+    pub(super) fn works(&self) -> bool {
+        self.end == End::None
+    }
+
     fn qty(&self) -> Option<i64> {
         self.terms.as_ref().map(|terms| terms.qty.get())
+    }
+
+    /// What it changes in all: what has filled, and what can still fill.
+    fn whole(&self) -> Option<i64> {
+        match self.end {
+            End::None | End::Uncounted => self.qty(),
+            End::After(filled) => Some(filled),
+        }
     }
 
     /// Whether it is an order in this contract, and on which side.
@@ -155,14 +205,10 @@ impl Other {
     /// What it can still change of what is held: what can fill, and what has filled without its
     /// execution being here.
     pub(super) fn open_qty(&self, account: &AccountRef, ledger: &Ledger) -> i64 {
-        let whole = match self.end {
-            End::None | End::Uncounted => self.qty(),
-            End::After(filled) => Some(filled),
-        };
-        let all = ledger.open_unmatched(account);
+        let all = ledger.of_no_order(account);
         let own = all.filter(|it| is_one(&it.ids, &self.ids));
         let booked: i64 = own.map(|it| it.qty.get()).sum();
-        whole.map_or(0, |whole| (whole - booked).max(0))
+        self.whole().map_or(0, |whole| (whole - booked).max(0))
     }
 
     /// Whether something of it can still come, also when nobody knows how much.

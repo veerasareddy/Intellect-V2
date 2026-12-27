@@ -96,7 +96,7 @@ fn t_fsm_334_the_message_of_a_failed_copy_or_migration_names_each_open_position(
 fn t_fsm_337_the_message_of_a_failed_check_names_each_open_position() {
     let temp = traded("positions-after");
     // The copy goes back in the first case. In the second one no migration ran.
-    for migrations in [&one_more()[..], MAIN] {
+    for migrations in [&one_more()[..], &MAIN[..]] {
         let text = message(&temp, migrations, &full(Step::Rebuild));
         assert!(
             text.contains(&format!("nothing was sent.{POSITIONS}Free disk space")),
@@ -131,7 +131,7 @@ fn t_fsm_337_the_message_names_what_the_trades_hold_and_the_broker_when_they_dif
         let mut events = vec![Event::AllocationChanged(holds(held, None, vec![]))];
         events.extend(reported.map(at_the_broker));
         let test = format!("positions-of-{held}-and-{}", reported.unwrap_or(99));
-        let text = message(&traded_with(&test, events), MAIN, &full(Step::Rebuild));
+        let text = message(&traded_with(&test, events), &MAIN, &full(Step::Rebuild));
         let expected = format!(" Open positions: {expected}. Watch them in the broker's own app. ");
         assert!(text.contains(&expected), "{text}");
     }
@@ -142,7 +142,7 @@ fn t_fsm_337_the_message_names_what_the_trades_hold_and_the_broker_when_they_dif
 fn t_fsm_337_the_message_says_when_the_data_does_not_tell_what_is_open() {
     let temp = traded("positions-not-read");
     temp.edit("ALTER TABLE allocations RENAME COLUMN open_qty TO other");
-    let text = message(&temp, MAIN, &full(Step::Rebuild));
+    let text = message(&temp, &MAIN, &full(Step::Rebuild));
     let expected = " No stop runs now. Your data does not say which positions are open. Look in \
                     the broker's own app. Free disk space";
     assert!(text.contains(expected), "{text}");

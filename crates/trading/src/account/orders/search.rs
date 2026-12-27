@@ -6,7 +6,7 @@
 //! and the account may never count less than what the venue can still fill.
 
 use super::super::tests::{
-    BOUGHT, raise_of, report, restarted_at, shown, step_at, terms, with_an_entry,
+    BOUGHT, changed_at, raise_of, report, restarted_at, shown, step_at, terms, with_an_entry,
 };
 use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
 use super::super::{Account, Refusal, Step, What};
@@ -346,6 +346,8 @@ enum Told {
     Nothing,
     What(What),
     Late(What),
+    /// The owner wants them for an entry, or the engine for a sell of its own.
+    OtherTerms(OrderId, u32, i64),
     Restart,
     /// What the broker holds, by now.
     Positions,
@@ -546,15 +548,11 @@ impl World {
             Action::OtherTermsAreWanted(Terms(qty, cents)) => {
                 self.left.changes = self.left.changes.checked_sub(1)?;
                 let terms = terms(self.side, qty, cents);
-                if order.known.is_raised_by(terms) {
+                if order.is_raised_by(terms) {
                     let approved = raise_of(order, qty, cents, 0);
                     return Some(Told::What(What::Raise(approved)));
                 }
-                return Some(Told::What(What::Change {
-                    order_id: order.id(),
-                    qty: terms.qty,
-                    price: terms.price,
-                }));
+                return Some(Told::OtherTerms(order.id(), qty, cents));
             }
             Action::TimePasses => {
                 let waits = |wanted: &WantedDead| wanted.not_before.0 > 0;
@@ -820,8 +818,9 @@ impl Node {
             asked,
             wanted_dead,
             ended_at,
-            // Only the cover and the room for a sell read it, and here there is room for every one.
-            shown_last: _,
+            // The venue here gives no id. The quantities that it has shown are read by the cover and
+            // the room for a sell alone, and here there is room for every one.
+            names,
             inquiry,
             // No order here is of a strategy.
             time_to_fill: _,
@@ -838,6 +837,7 @@ impl Node {
         let asked = (asked.map(rank), rank(self.account.orders.listed.0));
         let exposure = self.order().exposure();
         let inquiry = inquiry.key(rank, &self.account.trades, &exposure);
+        let held = (held, names.refusal.is_some());
         let account = (known.key(), held, answer_by, asked, wanted_dead, inquiry);
         let World {
             side: _,
@@ -902,6 +902,12 @@ impl Node {
             Told::Late(what) => {
                 let late = 1_000_000 * MS;
                 (next.tell(what, late, seed), late)
+            }
+            Told::OtherTerms(order_id, qty, cents) => {
+                let account = next.account.clone();
+                let (account, step) = changed_at(account, (order_id, qty, cents), seed);
+                next.account = account;
+                (step, 0)
             }
             Told::Restart => {
                 let account = Account {
@@ -1101,7 +1107,8 @@ impl Node {
         if let Some(wanted) = order.wanted_dead.filter(|_| order.known.is_settled()) {
             let held = order.held.as_ref().map(|held| held.command);
             let cause = wanted.wish.cause;
-            let is_decided = matches!(held, Some(Waiting::Cancel(held)) if held == cause);
+            let is_decided =
+                matches!(held, Some(Waiting::Cancel { cause: held, .. }) if held == cause);
             assert!(is_decided || wanted.not_before.0 > 0);
         }
         self.check_what_changes_nothing();
@@ -1288,6 +1295,9 @@ const OF_A_CANCEL: [&str; 2] = ["CancelPending", "Unknown(CancelUnanswered)"];
 
 const OF_A_RESTART: [&str; 2] = ["Unknown(PossiblySent)", "Unknown(Restarted)"];
 
+/// It ended with less than it was for, and more has filled after that (T-FSM-369).
+const OF_A_LARGER_ONE: [&str; 1] = ["Unknown(ChangeUnanswered)"];
+
 const OF_A_CHANGE: [&str; 2] = ["ReplacePending", "Unknown(ChangeUnanswered)"];
 
 /// Searches, and shows that it was not empty: every state of the rows was there and no other.
@@ -1366,7 +1376,10 @@ const A_CORRECTION: Bound = Bound {
 
 #[test]
 fn t_fsm_362_no_order_of_events_counts_less_after_a_correction() {
-    search_finds(A_CORRECTION, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+    search_finds(
+        A_CORRECTION,
+        &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE],
+    );
 }
 
 /// The same at a venue whose count still names what it has taken back.
@@ -1376,7 +1389,7 @@ fn t_fsm_362_no_count_of_the_venue_hides_what_a_correction_took_back() {
         names_what_it_took: true,
         ..A_CORRECTION
     };
-    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE]);
 }
 
 const A_CANCEL: Bound = Bound {
@@ -1495,7 +1508,7 @@ fn t_fsm_362_deep_two_contracts() {
             names_what_it_took,
             ..A_CORRECTION
         };
-        search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+        search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE]);
     }
 }
 

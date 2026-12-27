@@ -264,6 +264,7 @@ fn t_api_009_a_new_install_has_the_modes_that_ship() {
         "dry_run": {"paper": false, "live": true},
         "manual_route": {"paper": "ACCOUNT", "live": "SIM"},
         "kill_switch": false,
+        "automated_book": "PAPER",
     });
     assert_eq!(run.mode(), expected);
     // Nothing was said about a mode, so there is no record of one.

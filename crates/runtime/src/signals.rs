@@ -11,7 +11,7 @@ mod tests;
 use crate::config_authority::InForce;
 use crate::market_loop::{Reader, RunEnded};
 use crate::mode_controller::ModeController;
-use crate::trading_core::{NotRecorded, NotTaken, Offer, Stopped, ToCore, Turns, stamp};
+use crate::trading_core::{self, NotRecorded, NotTaken, Offer, Pace, Stopped, ToCore, stamp};
 use intellect_core::enums::{Book, FeedQuality};
 use intellect_core::id::{DecisionId, IdSource};
 use intellect_core::market_types::{InstrumentState, MarketSnapshot};
@@ -155,10 +155,10 @@ impl Waits {
 }
 
 /// The signals of a day that is played, and the core that goes on with them.
-struct Played {
+struct Played<P> {
     signals: Signals,
     core: ToCore,
-    turns: Turns,
+    turns: P,
     modes: ModeController,
     is_ready: bool,
     /// How many orders have been traced.
@@ -171,17 +171,31 @@ struct Moment {
     closed: Vec<BarClosed>,
 }
 
-impl Played {
+impl Moment {
+    fn new(time: &VirtualClock, market: Arc<MarketSnapshot>, closed: Vec<BarClosed>) -> Self {
+        let at = Now {
+            ts_ns: time.ts_ns(),
+            mono_ns: time.mono_ns(),
+        };
+        Self { at, market, closed }
+    }
+}
+
+impl<P: Pace> Played<P> {
+    fn new(signals: Signals, (core, turns): (ToCore, P), modes: ModeController) -> Self {
+        Self {
+            signals,
+            core,
+            turns,
+            modes,
+            is_ready: false,
+            traced: 0,
+        }
+    }
+
     fn work(mut self, moments: &Receiver<Moment>, done: &SyncSender<Result<(), RunEnded>>) {
         while let Ok(moment) = moments.recv() {
-            let ended = self.play(moment).map_err(|Stopped| RunEnded {
-                is_wanted: self.turns.is_wanted_to_end(),
-            });
-            // Nobody keeps the traces of a run before M1-63, so they are dropped here on purpose.
-            let (traces, _) = self.core.traces();
-            let taken = u64::try_from(traces.len()).unwrap_or(u64::MAX);
-            self.traced = self.traced.saturating_add(taken);
-            if done.send(ended).is_err() {
+            if done.send(self.take(moment)).is_err() {
                 break;
             }
         }
@@ -190,6 +204,17 @@ impl Played {
             "the signals of the day have ended. The traces of {orders} orders were dropped, and \
              {lost} more had no room"
         );
+    }
+
+    fn take(&mut self, moment: Moment) -> Result<(), RunEnded> {
+        let ended = self.play(moment).map_err(|Stopped| RunEnded {
+            is_wanted: self.turns.is_wanted_to_end(),
+        });
+        // Nobody keeps the traces of a run before M1-63, so they are dropped here on purpose.
+        let (traces, _) = self.core.traces();
+        let taken = u64::try_from(traces.len()).unwrap_or(u64::MAX);
+        self.traced = self.traced.saturating_add(taken);
+        ended
     }
 
     /// All that this moment gives: first what the market does to what is there, then the signals of
@@ -226,7 +251,7 @@ impl Played {
     /// When the queue of the core is full it gets a turn, and what found no room goes again as it
     /// was. It does not get younger by that.
     fn hand_over(
-        &self,
+        &mut self,
         mut one: Judged,
         at: Now,
     ) -> Result<Option<Receiver<Box<Decision>>>, Stopped> {
@@ -253,7 +278,7 @@ impl Played {
 
     /// The simulator is connected, and its account agrees with it.
     fn has_a_broker(&self) -> bool {
-        let venues = self.core.open();
+        let venues = self.turns.open();
         let mut used = venues.iter().filter(|it| it.is_used);
         used.any(|it| it.venue == VenueId::Sim && it.agrees)
     }
@@ -274,21 +299,14 @@ pub(crate) struct ToSignals {
 /// Starts the thread of the signals of a day that is played.
 pub(crate) fn start_played(
     signals: Signals,
-    (core, turns): (ToCore, Turns),
+    core: (ToCore, impl Pace + 'static),
     modes: ModeController,
     time: Arc<VirtualClock>,
 ) -> io::Result<ToSignals> {
     let (moments, taken) = sync_channel(1);
     let (tell, done) = sync_channel(1);
     let plan = Arc::clone(&signals.plan);
-    let played = Played {
-        signals,
-        core,
-        turns,
-        modes,
-        is_ready: false,
-        traced: 0,
-    };
+    let played = Played::new(signals, core, modes);
     let thread = thread::Builder::new().name("signals".to_owned());
     let thread = thread.spawn(move || played.work(&taken, &tell))?;
     Ok(ToSignals {
@@ -312,13 +330,9 @@ impl Reader for ToSignals {
         market: Arc<MarketSnapshot>,
         closed: Vec<BarClosed>,
     ) -> Result<(), RunEnded> {
-        let at = Now {
-            ts_ns: self.time.ts_ns(),
-            mono_ns: self.time.mono_ns(),
-        };
         // It panicked, and nobody wanted that.
         let gone = RunEnded { is_wanted: false };
-        let moment = Moment { at, market, closed };
+        let moment = Moment::new(&self.time, market, closed);
         let sent = self.moments.as_ref().map(|to| to.send(moment));
         if !matches!(sent, Some(Ok(()))) {
             return Err(gone);
@@ -333,6 +347,38 @@ impl Reader for ToSignals {
             self.is_late = true;
         }
         self.done.recv().unwrap_or(Err(gone))
+    }
+}
+
+/// The same signals without a thread, for a backtest (33 §4).
+pub(crate) struct OnThisThread {
+    played: Played<trading_core::OnThisThread>,
+    time: Arc<VirtualClock>,
+}
+
+impl OnThisThread {
+    pub(crate) fn new(
+        signals: Signals,
+        core: (ToCore, trading_core::OnThisThread),
+        modes: ModeController,
+        time: Arc<VirtualClock>,
+    ) -> Self {
+        let played = Played::new(signals, core, modes);
+        Self { played, time }
+    }
+}
+
+impl Reader for OnThisThread {
+    fn plan(&self) -> Arc<Plan> {
+        Arc::clone(&self.played.signals.plan)
+    }
+
+    fn take(
+        &mut self,
+        market: Arc<MarketSnapshot>,
+        closed: Vec<BarClosed>,
+    ) -> Result<(), RunEnded> {
+        self.played.take(Moment::new(&self.time, market, closed))
     }
 }
 

@@ -1,7 +1,7 @@
 //! What the owner gets of a played day and what is left of it, on the engine as a host runs it.
 
 mod own;
-mod trades;
+pub(crate) mod trades;
 
 use super::*;
 use crate::engine::tests::{
@@ -10,6 +10,7 @@ use crate::engine::tests::{
     refused, send, start, stop_journal,
 };
 use crate::engine::{Engine, Starting, Subscription};
+use crate::market_loop::day;
 use crate::market_loop::tests::{FIRST, content, day, folders, logged, until};
 use crate::memory_store::MemoryStore;
 use crate::mode_controller::tests::next_seq;
@@ -18,7 +19,7 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS};
 use intellect_core::event::{ConfigCause, EventType, Stream};
 use intellect_core::id::SeededIds;
-use intellect_core::time::{Clock, VirtualClock};
+use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
 use serde_json::{Value, json};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -70,14 +71,21 @@ fn leaves_while(
     });
 }
 
-/// The owner answers the question of a stop that does not finish.
+/// The owner answers the question of a stop that does not finish. What still changes asks anew, and
+/// then the owner answers the newer question.
 fn quits_anyway(engine: &Engine, n: u32) {
     assert!(!engine.waits_for_stop());
-    let system = next(&engine.subscribe(Topic::System).unwrap());
-    let token = &system["data"]["stop"]["asked"]["token"];
-    let body = json!({"answer": "QUIT_ANYWAY", "token": token});
-    let answer = send(engine, &command(n, "system.answer_stop", body));
-    assert_eq!(answer, accepted(n));
+    let answers = (n..n + 5).map(|n| {
+        let system = next(&engine.subscribe(Topic::System).unwrap());
+        let token = &system["data"]["stop"]["asked"]["token"];
+        let body = json!({"answer": "QUIT_ANYWAY", "token": token});
+        let answer = send(engine, &command(n, "system.answer_stop", body));
+        (answer == accepted(n), answer)
+    });
+    let answers: Vec<_> = answers
+        .take_while(|(is_accepted, _)| !is_accepted)
+        .collect();
+    assert!(answers.len() < 5, "{answers:?}");
     assert!(engine.waits_for_stop());
 }
 
@@ -472,9 +480,9 @@ fn what_would_change_the_data_of_the_owner_is_refused_while_a_day_is_played() {
         }
     }
     // The settings, what makes an owner and ends their first run, Dry Run and Resume, what changes
-    // the sign-in of an owner, and what changes a scanner or a strategy in the Studio. The app can
-    // be ended.
-    assert_eq!(count, 10 + 3 + 10);
+    // the sign-in of an owner, and what changes, previews or applies a scanner or a strategy in the
+    // Studio. The app can be ended.
+    assert_eq!(count, 10 + 3 + 12);
     // The accounts and the safety state are read only by a normal start, so the owner leaves first.
     let another = control(&engine, 1, the_load());
     assert_eq!(another, session_loaded("player.control"));
@@ -724,6 +732,7 @@ fn t_api_140_a_run_is_on_paper_and_the_simulator_and_the_modes_of_the_owner_come
         "dry_run": {"paper": true, "live": true},
         "manual_route": {"paper": "SIM", "live": "SIM"},
         "kill_switch": false,
+        "automated_book": "DRY",
     });
     let kill_switch = |engine: &Engine, n, engaged| {
         let body = json!({"engaged": engaged, "confirm": true});
@@ -797,6 +806,8 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     names.sort();
     // The copy of the owner's database is gone.
     let expected = [
+        "alerts",
+        "emergency.log",
         "instance.lock",
         "intellect.db",
         "market.db",
@@ -824,12 +835,19 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     assert_eq!((applied.number, applied.cause), (1, ConfigCause::Defaults));
     let is_of = |stream| others.iter().filter(move |record| record.stream == stream);
     assert_eq!(is_of(Stream::Market).count(), 4);
+    // The venue is signed in and has answered nothing yet.
+    let states = is_of(Stream::System).map(|record| match &record.event {
+        intellect_core::event::Event::VenueStateChanged(it) => it.state.to_string(),
+        other => panic!("{other:?}"),
+    });
+    let states: Vec<_> = states.collect();
+    assert_eq!(states, ["CONNECTING", "AUTHENTICATED", "SYNCING"]);
     // What the shipped strategies make when they are put into use.
-    assert_eq!(is_of(Stream::Config).count(), others.len() - 4);
+    assert_eq!(is_of(Stream::Config).count(), others.len() - 7);
 }
 
-/// The settings, the strategies, and that each of the two feeds has begun and is live. The day
-/// stands still then.
+/// The settings, the strategies, the connection to the venue, and that each of the two feeds has
+/// begun and is live. The day stands still then.
 fn the_first_records(run: &DataDir) -> Vec<intellect_core::event::Record> {
     let found = || Reader::open(run).unwrap().records_after(0).unwrap();
     until(|| {
@@ -868,11 +886,13 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     let new = json!({"password": password, "password_again": password});
     let created = send(&engine, &command(1, "owner.create", new));
     assert!(created["recovery_code"].is_string(), "{created}");
-    // Files that no engine of this milestone writes yet.
+    // No run may even read these, so what they hold makes no difference to it.
     fs::write(temp.0.market_db(), "the bars of the owner").unwrap();
-    fs::write(temp.0.path().join("emergency.log"), "the last words").unwrap();
     leaves(&engine, 2, the_load());
     let restart = engine.shutdown_for_restart();
+    let emergency = temp.0.path().join("emergency.log");
+    let laid_out = fs::read(&emergency).unwrap();
+    fs::write(&emergency, "the last words").unwrap();
     let before = content(temp.0.path());
 
     let engine = begin(restart);
@@ -910,7 +930,10 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     assert_eq!(content(temp.0.path()), before);
     until(|| !folder.path().exists());
 
-    // The next start goes on where the owner was. It is not the sign-in of the run.
+    // The next start goes on where the owner was. It is not the sign-in of the run. It reads the
+    // emergency log, so that has to be a whole one again.
+    fs::write(&emergency, laid_out).unwrap();
+    let before = content(temp.0.path());
     let engine = begin(Restart::Normal);
     let normal = send(&engine, &command(9, "player.control", action("PLAY")));
     assert_eq!(code(&normal), "NOT_LOGGED_IN");

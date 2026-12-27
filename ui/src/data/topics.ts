@@ -6,13 +6,13 @@ import type { TopicEvent } from './bridge'
 interface Copy<T> {
   /** As the engine last sent it; null while nothing has come. */
   readonly data: T | null
-  /** False while `data` is missing or may be old. It stays true when messages just stop: M1-70. */
+  /** False while `data` is missing or may be old, also when the engine's messages have stopped. */
   readonly current: boolean
   /** Why the copy could not be kept up, in words. */
   readonly problem: string | null
 }
 
-interface TopicCopy<T> {
+export interface TopicCopy<T> {
   readonly get: () => Copy<T>
   /** A reader joins; the function it gets back takes it out again. */
   readonly subscribe: (told: () => void) => () => void

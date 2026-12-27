@@ -83,7 +83,8 @@ pub(super) fn plan(
         seq_of(tx, record)?,
     ];
     let sql = "INSERT INTO trades VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-               ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, NULL, NULL, NULL, ?23)";
+               ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, NULL, NULL, NULL, ?23, \
+               NULL, NULL, NULL)";
     tx.execute(sql, values)?;
     decision_id.map_or(Ok(()), |id| keep_receipt(tx, trade_id, id))
 }
@@ -182,7 +183,8 @@ pub(super) fn open_allocation(tx: &Transaction, allocation: &AllocationId) -> ru
         ProtectionState::None.to_string(),
     ];
     let sql = "INSERT INTO allocations \
-               SELECT ?1, ?2, trade_id, NULL, structure, policy, 0, NULL, ?4, 0, 0, 0 \
+               SELECT ?1, ?2, trade_id, NULL, structure, policy, 0, NULL, ?4, 0, 0, 0, \
+               NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL \
                FROM trades WHERE trade_id = ?3 ON CONFLICT (allocation_id) DO NOTHING";
     tx.execute(sql, values).map(drop)
 }
@@ -198,10 +200,15 @@ pub(super) fn change_allocation(
         open_qty,
         avg_cost,
         lots,
-        execution: _,
+        execution,
     } = changed;
     open_allocation(tx, allocation)?;
     manage(tx, record, &text_of(&allocation.trade_id), management)?;
+    // The owner's word alone changes no quantity. Out of `emergency.log` it can name fills that no
+    // table has yet, and those bring their quantities themselves (10 §2, ADR-0057).
+    if execution.is_none() && matches!(management, Management::UserManaged { .. }) {
+        return Ok(());
+    }
     let values = params![
         allocation.full_text(),
         open_qty.get(),
@@ -261,13 +268,17 @@ pub(super) fn protect(tx: &Transaction, changed: &ProtectionChanged) -> rusqlite
         required_qty,
         working_qty,
         executable_sell_qty,
-        // The tables have no place for the price that is wanted, for the exits that stand and for
-        // the sells that are too many.
+        // Two of the `facts`.
         desired: _,
-        exits: _,
+        exits,
+        // The tables have no place for the sells that are too many.
         overlap: _,
         adjustments,
     } = changed;
+    // Out of `emergency.log` a flatten can be the first record of a share (10 §2, ADR-0057).
+    if exits.flatten {
+        open_allocation(tx, allocation)?;
+    }
     let values = params![
         allocation.full_text(),
         state.to_string(),
@@ -333,7 +344,7 @@ pub(super) fn change_shield(
 
 /// Adds what was worked out other than configured to what the decision already names
 /// (REQ-CFG-010). A trade that nobody decided, such as an adopted position, has no such receipt:
-/// its adjustments stand in their record alone.
+/// its adjustments stand in its own row.
 fn adjust(
     tx: &Transaction,
     trade_id: &TradeId,
@@ -714,6 +725,32 @@ mod tests {
         let trade = text_of(&trade_id());
         let expected = format!("trade {trade} has no share in SPXW:SPX:20261112:5900:C");
         assert_eq!(message, expected);
+        // The owner's flatten makes it, as an order does: `emergency.log` can bring it first.
+        let Event::ProtectionChanged(mut flatten) = changed(ProtectionState::ExitMode, [0; 3])
+        else {
+            unreachable!();
+        };
+        flatten.exits.flatten = true;
+        db.apply(Event::ProtectionChanged(flatten)).unwrap();
+        assert!(columns(&db).ends_with(" 'SYSTEM_MANAGED' 0 NULL 'EXIT_MODE' 0 0 0"));
+    }
+
+    #[test]
+    fn the_takeover_out_of_the_emergency_log_brings_the_policy_and_no_quantity() {
+        let mut db = Db::with_decision();
+        db.apply(Event::TradePlanned(planned())).unwrap();
+        let bought_since = lot(exec("E9", 1), [4, 4], Some(px(400)));
+        let taken_over = |lots| {
+            Event::AllocationChanged(AllocationChanged {
+                management: Management::UserManaged { target_pct: None },
+                ..holds(4, Some(px(400)), lots)
+            })
+        };
+        // No table has the execution of this lot: only memory knew it.
+        db.apply(taken_over(vec![bought_since])).unwrap();
+        let row = db.short("allocations")[0].clone();
+        assert!(row.contains(" 'USER_MANAGED' 0 NULL "), "{row}");
+        assert_eq!(db.short("lots").len(), 0);
     }
 
     #[test]

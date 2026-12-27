@@ -24,6 +24,12 @@ pub(crate) trait Reader: Send {
     /// The plan in force: the snapshots hold what it reads.
     fn plan(&self) -> Arc<Plan>;
 
+    /// Whether it needs a snapshot at every tenth of a second. One that says no gets only those with
+    /// a bar that has closed, and most of the work of a day goes into the others.
+    fn needs_each_tenth(&self) -> bool {
+        true
+    }
+
     /// The newest snapshot is the one that counts. `closed` are the bars that closed since the one
     /// before, each said this once, and the charts of `market` have them already.
     ///
@@ -95,10 +101,16 @@ impl Snapshots {
     }
 
     /// Without a run nothing is known, so there is no instrument.
-    pub(super) fn publish(&mut self, books: Option<&mut Books>, now: TsNs) -> Result<(), RunEnded> {
+    pub(super) fn publish(
+        &mut self,
+        books: Option<&mut Books>,
+        now: TsNs,
+        is_day_over: bool,
+    ) -> Result<(), RunEnded> {
         let mut snapshot = MarketSnapshot {
             at: now,
             instruments: Vec::new(),
+            is_day_over,
         };
         let mut books = books;
         let mut closed = Vec::new();
@@ -109,6 +121,9 @@ impl Snapshots {
         let Some(reader) = &mut self.reader else {
             return Ok(());
         };
+        if closed.is_empty() && !reader.needs_each_tenth() {
+            return Ok(());
+        }
         if let Some(books) = books {
             // Nothing has come since the last one but time, less than a second of it.
             let is_quiet = (self.last.as_ref()).is_some_and(|last| books.now.0 < last.at.0);

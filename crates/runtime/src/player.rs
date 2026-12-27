@@ -6,11 +6,11 @@
 
 pub(crate) mod desk;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::definitions::{self, Registry};
 use crate::engine::StartError;
-use crate::market_loop::day::{self, Bars, DayError, Scratch};
+use crate::market_loop::day::{Bars, DayError, Scratch, ToPlay};
 use crate::mode_controller::halted_by;
 use adapters::replay::text::{self, SAMPLE_DAY};
 use api::envelope::Refusal;
@@ -18,14 +18,17 @@ use api::types::market::{PlayedWith, PlayerSession, PlayerSessions, SessionKind,
 use api::types::text::Text;
 use intellect_core::event::Record;
 use intellect_core::id::{CommandId, IdempotencyKey, InstallId};
+use intellect_core::num::CurrencyCode;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::AccountRef;
-use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+use intellect_core::scope::{AccountRef, VenueId};
+use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::HaltCause;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use storage::copy::copy_files;
 use storage::instance::InstanceLock;
@@ -80,7 +83,7 @@ pub(crate) struct Session {
 }
 
 /// Every one that can be played. The recorder of M2 adds the days that it has recorded.
-const SESSIONS: [Session; 1] = [Session {
+pub(crate) const SESSIONS: [Session; 1] = [Session {
     name: "sample-day",
     kind: SessionKind::Synthetic,
     text: SAMPLE_DAY,
@@ -163,8 +166,9 @@ pub(crate) struct Control {
 /// A session that can be played, before the first record of its run.
 pub(crate) struct Prepared {
     pub(crate) loaded: Loaded,
-    /// The person who signs in is the owner, whom only their own journal knows.
-    pub(crate) install_id: InstallId,
+    /// The person who signs in is the owner, whom only their own journal knows. Nobody signs in to
+    /// a backtest.
+    pub(crate) install_id: Option<InstallId>,
     /// The journal of the run begins with them: the settings of the owner and what they have
     /// ACTIVE. None when the shipped ones play.
     pub(crate) copied: Vec<Record>,
@@ -190,46 +194,75 @@ impl Prepared {
     ) -> Result<(Self, Bars), NotLoaded> {
         let folder = Arc::new(Scratch::new(data.path()).map_err(NotLoaded::Folder)?);
         let own = own_records(data, lock, &folder, load.runs)?;
-        let OwnRecords {
-            install_id,
-            copied,
-            accounts,
-            halt,
-        } = own;
-        let may_load = halt.map_or(Ok(()), |cause| Err(halted_by(cause)));
-        let may_load = may_load.and_then(|()| are_flat(&accounts));
+        let may_load = own.halt.map_or(Ok(()), |cause| Err(halted_by(cause)));
+        let may_load = may_load.and_then(|()| are_flat(&own.accounts));
         may_load.map_err(|why| NotLoaded::Refused(why.into()))?;
-        let (day, bars) = day::open(&folder, session.text).map_err(NotLoaded::Day)?;
-        let catalogue = Catalogue::shipped().map_err(DayError::Catalogue);
-        let catalogue = catalogue.map_err(NotLoaded::Day)?;
-        note(&folder, &load, session).map_err(NotLoaded::Folder)?;
-        let begin = day.messages.first().map(|message| message.recv_ts);
+        Self::made(session, folder, (load.start_capital, load.runs), own)
+    }
+
+    /// The same for a backtest. It reads nothing of an owner, and the shipped strategies run.
+    pub(crate) fn without_an_owner(
+        session: Session,
+        start_capital: StartCapital,
+    ) -> Result<(Self, Bars), NotLoaded> {
+        // No data directory has this name, so no start of the app removes the folder meanwhile.
+        let folder = Scratch::new(Path::new("backtest")).map_err(NotLoaded::Folder)?;
+        let with = (start_capital, PlayedWith::Shipped);
+        Self::made(session, Arc::new(folder), with, OwnRecords::default())
+    }
+
+    fn made(
+        session: Session,
+        folder: Arc<Scratch>,
+        (start_capital, runs): (StartCapital, PlayedWith),
+        own: OwnRecords,
+    ) -> Result<(Self, Bars), NotLoaded> {
+        let (day, bars) = ToPlay::open(folder, session.text).map_err(NotLoaded::Day)?;
+        let ToPlay {
+            folder,
+            time,
+            day,
+            catalogue,
+        } = day;
+        let note = RunNote::of(session, start_capital, runs);
+        note.write(&folder).map_err(NotLoaded::Folder)?;
         let prepared = Self {
             loaded: Loaded {
                 session: PlayerSession {
-                    session: load.session,
+                    session: session.name.to_owned(),
                     kind: session.kind,
                     date: Text(day.date),
                 },
-                start_capital: load.start_capital,
-                runs: load.runs,
-                accounts,
+                start_capital,
+                runs,
+                accounts: own.accounts,
             },
-            install_id,
-            copied,
+            install_id: own.install_id,
+            copied: own.copied,
             dir: DataDir::open(Some(folder.path())).map_err(NotLoaded::Place)?,
             folder,
-            time: Arc::new(VirtualClock::new(begin.unwrap_or(TsNs(0)), MonoNs(0))),
+            time,
             day,
             catalogue,
         };
         Ok((prepared, bars))
     }
+
+    /// The day alone, for whoever plays it.
+    pub(crate) fn into_day(self) -> ToPlay {
+        ToPlay {
+            folder: self.folder,
+            time: self.time,
+            day: self.day,
+            catalogue: self.catalogue,
+        }
+    }
 }
 
-/// What the owner's records say to a process that plays a session.
+/// What the owner's records say to a process that plays a session. A backtest has none.
+#[derive(Default)]
 struct OwnRecords {
-    install_id: InstallId,
+    install_id: Option<InstallId>,
     copied: Vec<Record>,
     accounts: Vec<AccountRef>,
     /// The first cause since the last Resume, `None` while the platform is not halted.
@@ -258,7 +291,7 @@ fn own_records(
     drop(reader);
     fs::remove_dir_all(copy.path()).map_err(NotLoaded::Folder)?;
     Ok(OwnRecords {
-        install_id: install_id.ok_or(NotLoaded::NoOwner)?,
+        install_id: Some(install_id.ok_or(NotLoaded::NoOwner)?),
         copied,
         accounts,
         halt: halts.first().map(|(cause, _)| *cause),
@@ -275,23 +308,49 @@ fn what_runs(records: Vec<(u64, Record)>) -> Result<Vec<Record>, NotLoaded> {
     Ok(own.copy_of_what_runs(records))
 }
 
-/// Writes what the run is made from beside its records (33 §3): with it and the build the same
-/// journal comes again.
-fn note(folder: &Scratch, load: &Load, session: Session) -> io::Result<()> {
-    // The last line of a session file is `sha256` and the sum of all before it.
-    let sum = session.text.trim_end().rsplit(' ').next();
-    let run = serde_json::json!({
-        "session": session.name,
-        "sha256": sum,
-        "start_capital": Text(load.start_capital),
-        "currency": load.start_capital.money().currency().to_string(),
-        "runs": load.runs,
-        "seed": SEED,
-        "build": build_name(BUILD, COMMIT),
-        "simulates": desk::STANDS_FOR.to_string(),
-        "is_measured": false,
-    });
-    fs::write(folder.path().join("run.json"), format!("{run:#}\n"))
+/// What a run is made from, `run.json` beside its records (33 §5, point 2): with it and the settings
+/// in them the same journal comes again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunNote {
+    pub session: String,
+    /// The checksum of the session file.
+    pub sha256: String,
+    pub start_capital: Text<StartCapital>,
+    pub currency: Text<CurrencyCode>,
+    pub runs: PlayedWith,
+    pub seed: u64,
+    /// `None`: this is no build that has a name.
+    pub build: Option<String>,
+    /// Whose fees and abilities the simulated broker has.
+    pub simulates: Text<VenueId>,
+    /// Whether these abilities were measured at the broker itself (M1b).
+    pub is_measured: bool,
+}
+
+impl RunNote {
+    pub(crate) const FILE: &str = "run.json";
+
+    fn of(session: Session, start_capital: StartCapital, runs: PlayedWith) -> Self {
+        // The last line of a session file is `sha256` and the sum of all before it.
+        let sum = session.text.trim_end().rsplit(' ').next();
+        Self {
+            session: session.name.to_owned(),
+            sha256: sum.unwrap_or_default().to_owned(),
+            start_capital: Text(start_capital),
+            currency: Text(start_capital.money().currency()),
+            runs,
+            seed: SEED,
+            build: build_name(BUILD, COMMIT),
+            simulates: Text(desk::STANDS_FOR),
+            is_measured: false,
+        }
+    }
+
+    fn write(&self, folder: &Scratch) -> io::Result<()> {
+        let text = serde_json::to_string_pretty(self)?;
+        fs::write(folder.path().join(Self::FILE), text + "\n")
+    }
 }
 
 /// Why an accepted LOAD did not load its session, so that the app starts normally.

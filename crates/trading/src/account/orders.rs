@@ -1,5 +1,7 @@
 //! The orders of the account, each through the states of 08 §Order.
 
+mod ids;
+mod imported;
 mod known;
 #[cfg(test)]
 mod search;
@@ -10,7 +12,8 @@ use super::others::{Other, Others};
 use super::trade::Trades;
 use super::{OwnerCommand, Refusal, RestoreError, Turn, Why};
 use crate::risk::intent::Change;
-use intellect_core::contract::Holding;
+use ids::{Names, Refused};
+use intellect_core::contract::{ContractId, ExposureKey, Holding};
 use intellect_core::enums::{Side, WealthPlan};
 use intellect_core::event::{
     BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, OrderAcked, OrderCancelRequested,
@@ -25,10 +28,10 @@ use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
-    AckOutcome, CancelCause, ExecutionReport, NativeId, OrderContract, OrderEnd, OrderLookup,
-    OrderMark, OrderPurpose, OrderReport, OrderState, OrderTerms, QuestionNo, ReplaceMode,
-    ReportedContract, ReportedIds, ReportedStatus, UnknownCause, VenueCommand, VenueOrder,
-    VenueQuery, WorkingState,
+    AckOutcome, CancelCause, ExecutionReport, Management, NativeId, OrderContract, OrderEnd,
+    OrderLookup, OrderMark, OrderPurpose, OrderReport, OrderState, OrderTerms, QuestionNo,
+    ReplaceMode, ReportedContract, ReportedIds, ReportedStatus, UnknownCause, VenueCommand,
+    VenueOrder, VenueQuery, WorkingState,
 };
 use known::{Approved, Known, Wish};
 use std::collections::HashSet;
@@ -49,12 +52,15 @@ pub(super) struct Orders {
 }
 
 /// What a new order is to be.
+#[derive(Clone)]
 pub(super) struct NewOrder {
     pub(super) contract: OrderContract,
     pub(super) purpose: OrderPurpose,
     pub(super) terms: OrderTerms,
     pub(super) wealth_plan: Option<WealthPlan>,
     pub(super) reservation: Money,
+    /// It goes although the list of the venue is missing since the last return.
+    pub(super) without_list: bool,
     /// The end of the approval. An order that only reduces risk needs none.
     pub(super) expires_at: Option<TsNs>,
 }
@@ -90,9 +96,7 @@ pub struct Order {
     wanted_dead: Option<WantedDead>,
     /// The latest time that the venue has given for an end of the order.
     ended_at: Option<TsNs>,
-    /// The whole quantity in the last word that showed the order working. A smaller one frees
-    /// nothing (08, "What the venue shows"), but the order covers no more than that.
-    shown_last: Option<u32>,
+    names: Names,
     inquiry: Inquiry,
     /// How long a strategy lets it wait for its fills. `None` for every other order.
     time_to_fill: Option<Duration>,
@@ -114,7 +118,11 @@ enum Waiting {
         /// The end of the approval.
         expires_at: Option<TsNs>,
     },
-    Cancel(CancelCause),
+    Cancel {
+        cause: CancelCause,
+        /// Another record says the wish, so it stays when the record of the cancel is dropped.
+        has_wish: bool,
+    },
     Change {
         terms: OrderTerms,
         /// The end of the approval, for one that adds exposure.
@@ -144,7 +152,8 @@ impl Orders {
             ids.any(|ids| order.is_named_in(ids))
         };
         let all = || self.orders.iter().filter(is_in).map(|order| &order.known);
-        let entry = || all().filter(|order| order.is_entry());
+        // A trade that was imported lives by the one order that it came with.
+        let entry = || all().filter(|order| order.is_entry() || order.is_imported());
         let is_exit = |order: &&Known| matches!(order.created.purpose, OrderPurpose::Exit(_));
         let own = |order: &&Known| Some(&order.created.trade_id) == chain.last();
         Standing {
@@ -191,8 +200,18 @@ impl Orders {
         let Some(id) = known::subject(&record.event) else {
             return Ok(());
         };
-        let order = self.orders.iter_mut().find(|order| order.id() == id);
-        let order = order.ok_or(RestoreError::NoSuchOrder(record.event_id, id))?;
+        let Some(order) = self.orders.iter_mut().find(|order| order.id() == id) else {
+            // The record of a create that never left can have been lost with its commit. What says
+            // that nothing was sent then changes nothing (10 §2, "Emergency log").
+            let is_of_a_lost_create = matches!(
+                record.event,
+                Event::OrderNotSent(_) | Event::RiskReservationReleased(_)
+            );
+            return match is_of_a_lost_create {
+                true => Ok(()),
+                false => Err(RestoreError::NoSuchOrder(record.event_id, id)),
+            };
+        };
         let command = record.causation_id;
         let command = command.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
         let key = record.idempotency_key;
@@ -244,6 +263,7 @@ impl Orders {
             identity,
             wealth_plan: new.wealth_plan,
             reservation: new.reservation,
+            without_list: Some(new.without_list),
         };
         let record = turn.record(Some(trade_id), Event::OrderCreated(created.clone()))?;
         let command = Waiting::Place {
@@ -286,7 +306,7 @@ impl Orders {
                     terms: order.known.terms,
                 }
             }
-            Waiting::Cancel(cause) => {
+            Waiting::Cancel { cause, .. } => {
                 if cause == CancelCause::Replacement {
                     wait = wait.min(waits.replace_gap);
                 }
@@ -295,6 +315,7 @@ impl Orders {
             }
             Waiting::Change { terms, .. } => {
                 order.has_left(OrderState::ReplacePending);
+                order.names.has_sent_a_change = true;
                 VenueCommand::Replace {
                     order: at_venue,
                     contract,
@@ -342,7 +363,16 @@ impl Orders {
         };
         match waiting {
             Waiting::Place { .. } => return order.not_sent(reason, turn),
-            Waiting::Cancel(_) => {}
+            // Its record is dropped (10 §2), so the wish that lasts gets one of its own.
+            Waiting::Cancel { has_wish, .. }
+                if !has_wish && reason.code == ReasonCode::NoDurableRecord =>
+            {
+                let lasts = order.known.wish.is_some_and(|wish| order.lasts(&wish));
+                if lasts {
+                    order.known.wish_has_no_record();
+                }
+            }
+            Waiting::Cancel { .. } => {}
             Waiting::Change { .. } => order.known.change_never_left(),
         }
         order.cancel_later(trades, turn);
@@ -371,6 +401,9 @@ impl Orders {
             if order.answer_by.take_if(|end| end.0 <= now.0).is_some() {
                 order.unanswered(turn)?;
             }
+            if order.is_no_cover_any_more(turn) {
+                order.become_unknown(UnknownCause::ChangeUnanswered, 0, turn)?;
+            }
         }
         if !names_in_the_answer(turn) {
             return Ok(());
@@ -394,18 +427,28 @@ impl Orders {
         trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let Some((order, by)) = self.about(report, turn) else {
+        let Some((order, by)) = self.about(report, None, turn) else {
             return Ok(());
         };
         // The number says which question for the order this is the answer to.
         let is_named = report.order_id == Some(order.id());
         let answer = report.answer_to.filter(|_| is_named);
+        if matches!(by, FoundBy::Identity) {
+            let is_answer = answer.is_some_and(|to| turn.has_asked(to));
+            trades.sync.hears_of(order.id(), report, is_answer);
+        }
         let answer = answer.and_then(|to| order.inquiry.takes_answer(to, turn));
         order.hears(report, by, answer, trades, turn)
     }
 
-    /// The order that a report is about, and what says so.
-    fn about(&mut self, report: &OrderReport, turn: &Turn) -> Option<(&mut Order, FoundBy)> {
+    /// The order that a report is about, and what says so. `list`: the question of the list in which
+    /// it stands.
+    fn about(
+        &mut self,
+        report: &OrderReport,
+        list: Option<QuestionNo>,
+        turn: &Turn,
+    ) -> Option<(&mut Order, FoundBy)> {
         if report.account != turn.account {
             return None;
         }
@@ -418,7 +461,7 @@ impl Orders {
             // An adapter names one that is not here only when the venue has sent its mark back.
             let names_a_lost_one = report.order_id.is_some() && !is_known;
             let is_marked = names_a_lost_one || report.ids.client_ref.is_some();
-            self.others.hear(report, is_marked);
+            self.others.hear(report, is_marked, list, turn.asked.last);
         }
         found
     }
@@ -437,16 +480,21 @@ impl Orders {
         if *account != turn.account {
             return Ok(());
         }
+        let list = Some(answer);
         let answer = self.listed.take(answer, turn);
         let mut found = Vec::new();
         for does_work in [true, false] {
             let shown = |report: &&OrderReport| shows_it_working(report) == does_work;
             let working = found.clone();
             for report in reports.iter().filter(shown) {
-                let about = self.about(report, turn);
+                let about = self.about(report, list, turn);
                 if let Some((order, by)) = about.filter(|(order, _)| !working.contains(&order.id()))
                 {
                     found.push(order.id());
+                    if matches!(by, FoundBy::Identity) {
+                        let is_answer = answer.is_some();
+                        trades.sync.hears_of(order.id(), report, is_answer);
+                    }
                     order.hears(report, by, None, trades, turn)?;
                 }
             }
@@ -526,6 +574,41 @@ impl Orders {
         }
     }
 
+    /// The cancel by which the owner took a position over says that policy too (13 §5c). One that is
+    /// decided again must not say it behind a newer word of the owner, or a restart would read the
+    /// old word as the new one (10 §2, ADR-0058). `now` gives the policy of the trade of an order,
+    /// and whether a flatten stands.
+    pub(super) fn say_no_old_word(&mut self, now: impl Fn(TradeId) -> Option<(Management, bool)>) {
+        let is_free = |order: &&mut Order| order.held.is_none() && order.known.is_settled();
+        for order in self.orders.iter_mut().filter(is_free) {
+            let Some(wanted) = &mut order.wanted_dead else {
+                continue;
+            };
+            let CancelCause::OwnerTakesOver { target_pct } = wanted.wish.cause else {
+                continue;
+            };
+            let Some((policy, flattens)) = now(order.known.created.trade_id) else {
+                continue;
+            };
+            if policy == (Management::UserManaged { target_pct }) && !flattens {
+                continue;
+            }
+            let ends_it = match policy {
+                Management::UserManaged { target_pct } => {
+                    let is_target = matches!(order.known.created.purpose, OrderPurpose::Protect(_));
+                    !(is_target && target_pct.is_some())
+                }
+                _ => false,
+            };
+            // A wish with a record stands in front of the newer word, and lasts.
+            if ends_it || order.known.wish == Some(wanted.wish) {
+                wanted.wish.cause = CancelCause::Owner;
+            } else {
+                order.wanted_dead = None;
+            }
+        }
+    }
+
     /// The owner wants other terms, and no change can leave now. An earlier one that has not left
     /// gives way all the same, because nobody wants it any more.
     pub(super) fn cannot_change_now(&mut self, order_id: OrderId, turn: &mut Turn) {
@@ -548,6 +631,24 @@ impl Orders {
         raise: Option<&Change>,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        let mark = match self.get(order_id).map(|it| it.created().purpose) {
+            None | Some(OrderPurpose::Entry | OrderPurpose::Unknown) => None,
+            // Only the protection moves a target and only its exit an order of an exit (13 §5c,
+            // point 8).
+            Some(OrderPurpose::Protect(mark) | OrderPurpose::Exit(mark)) => Some(mark),
+        };
+        self.change_as(mark, order_id, (qty, price), raise, turn)
+    }
+
+    /// The same, for whom the mark says.
+    pub(super) fn change_as(
+        &mut self,
+        mark: Option<OrderMark>,
+        order_id: OrderId,
+        (qty, price): (NonZeroU32, OrderPrice),
+        raise: Option<&Change>,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
         let Some(order) = self.open(order_id, turn) else {
             return Ok(());
         };
@@ -556,12 +657,6 @@ impl Orders {
             qty,
             price,
             ..in_force
-        };
-        let mark = match order.known.created.purpose {
-            OrderPurpose::Entry => None,
-            OrderPurpose::Protect(_) => Some(OrderMark::OwnerModify),
-            // Only its exit lowers an order of an exit (13 §5c, point 8).
-            OrderPurpose::Exit(mark) => Some(mark),
         };
         if let Some(reason) = order.reason_against(terms).filter(|_| raise.is_none()) {
             turn.refuse(reason);
@@ -590,6 +685,7 @@ impl Orders {
             terms,
             mark,
             reservation: order.reservation_with(raise),
+            adds_exposure: Some(raise.is_some()),
         };
         let record = order.tell(Event::OrderReplaceRequested(requested), turn)?;
         let expires_at = raise.map(|raise| raise.expires_at);
@@ -603,7 +699,7 @@ impl Orders {
         let mut held = self.orders.iter().filter_map(|order| order.held.as_ref());
         match held.find(|held| held.record == record)?.command {
             Waiting::Change { expires_at, .. } => expires_at,
-            Waiting::Place { .. } | Waiting::Cancel(_) => None,
+            Waiting::Place { .. } | Waiting::Cancel { .. } => None,
         }
     }
 
@@ -648,13 +744,29 @@ impl Orders {
                 return order.take_what_waited(trades, turn);
             }
         }
-        if trades.ledger.keep_unmatched(&execution, turn.ts_ns) {
+        if let Some(follows) = trades.keep_unmatched(&execution, turn.ts_ns) {
             let fact = BrokerFact::Unmatched(execution);
             let trade_id = None;
             let confirmed = ExecutionConfirmed { fact, trade_id };
-            turn.record(trade_id, Event::ExecutionConfirmed(confirmed))?;
+            let record = turn.record(trade_id, Event::ExecutionConfirmed(confirmed))?;
+            for (trade_id, event) in follows {
+                turn.record_after(record, Some(trade_id), [event])?;
+            }
         }
         Ok(())
+    }
+
+    /// Whether a sale under these ids can be of a sell of the engine: nobody knows what became of
+    /// it, or it is open and a change of it is on its way, which can bring a new id.
+    pub(super) fn can_have_sold(&self, exposure: &ExposureKey, ids: &ReportedIds) -> bool {
+        let mut orders = self.orders.iter();
+        orders.any(|order| {
+            let created = &order.known.created;
+            let contract = Holding::Contract(created.contract.contract_id.clone());
+            let is_there = created.terms.side == Side::Sell && contract == exposure.holding;
+            let has_a_new_name = !order.has_ended() && order.sent_change().is_some();
+            is_there && (order.may_be(ids) || has_a_new_name)
+        })
     }
 }
 
@@ -717,6 +829,29 @@ fn shows_it_working(report: &OrderReport) -> bool {
     report.status == ReportedStatus::Working
 }
 
+/// Whether the report says that the order, or one id of it, has ended.
+const fn names_an_end(report: &OrderReport) -> bool {
+    matches!(
+        report.status,
+        ReportedStatus::Filled
+            | ReportedStatus::Cancelled
+            | ReportedStatus::Rejected { .. }
+            | ReportedStatus::Expired
+    )
+}
+
+/// The order goes on as it was, because the venue has refused the change of it.
+fn refused(refusal: &Refused, state: WorkingState, turn: &Turn) -> AckOutcome {
+    let text = |text: &str| EvidenceValue::Text(text.to_owned());
+    let code = refusal.code.as_deref().unwrap_or("none");
+    let evidence = [("venue", text(turn.venue())), ("venue_code", text(code))];
+    AckOutcome::ChangeRefused {
+        state,
+        reason: Reason::new(ReasonCode::ChangeRefused, evidence),
+        venue_text: refusal.text.clone(),
+    }
+}
+
 /// Whether the venue names two times and the first is the earlier one.
 fn is_before(first: Option<TsNs>, second: Option<TsNs>) -> bool {
     let both = first.zip(second);
@@ -776,7 +911,7 @@ pub(super) fn dearer(one: OrderPrice, other: OrderPrice) -> OrderPrice {
 }
 
 impl Order {
-    const fn new(created: OrderCreated, created_at: TsNs) -> Self {
+    fn new(created: OrderCreated, created_at: TsNs) -> Self {
         Self {
             known: Known::new(created, created_at),
             new_ids: Vec::new(),
@@ -785,7 +920,7 @@ impl Order {
             asked: None,
             wanted_dead: None,
             ended_at: None,
-            shown_last: None,
+            names: Names::default(),
             inquiry: Inquiry::new(),
             time_to_fill: None,
             left_at: None,
@@ -794,6 +929,10 @@ impl Order {
 
     pub fn state(&self) -> OrderState {
         self.known.state
+    }
+
+    pub fn contract(&self) -> &ContractId {
+        &self.known.created.contract.contract_id
     }
 
     /// The sum of the executions, and nothing else (REQ-SAF-005).
@@ -805,6 +944,31 @@ impl Order {
     /// a change is open, the larger of both quantities counts, from the record of the change on.
     pub fn open_qty(&self) -> u32 {
         self.known.open_qty()
+    }
+
+    /// Whether anything of it can still fill, be it known how much or not.
+    pub(super) fn can_fill(&self) -> bool {
+        self.open_qty() > 0 || self.may_be_larger()
+    }
+
+    /// Whether an execution above all that was known of it has shown that it was made larger at the
+    /// broker, and not by how much (T-FSM-369). After a restart its records say so too.
+    pub(super) fn may_be_larger(&self) -> bool {
+        let is_unknown = matches!(
+            self.state(),
+            OrderState::Unknown(_) | OrderState::UnknownOwnerAcknowledged
+        );
+        is_unknown && self.open_qty() == 0
+    }
+
+    /// How much of it can have filled by all that is known.
+    fn most_that_can_fill(&self) -> u32 {
+        let known = &self.known;
+        let of_the_end = known.rested_on.filter(|_| known.has_ended());
+        match of_the_end {
+            Some(rested_on) => rested_on.max(known.larger_qty()),
+            None => self.qty_at_venue().max(known.total_before),
+        }
     }
 
     /// What the order holds of the risk capital, for the part that can still fill (30 §5). A part
@@ -872,16 +1036,16 @@ impl Order {
             OrderPrice::Limit(limit) => Some(limit),
             OrderPrice::Market => None,
         };
-        let in_force = self.known.terms;
+        let allowed = self.least_terms();
         let qty = |terms: OrderTerms| EvidenceValue::Integer(terms.qty.get().into());
         let price = |limit: Option<Px>| limit.map_or(EvidenceValue::Absent, EvidenceValue::Price);
         let evidence = [
-            ("allowed_qty", qty(in_force)),
+            ("allowed_qty", qty(allowed)),
             ("asked_qty", qty(asked)),
-            ("allowed_limit", price(limit(in_force))),
+            ("allowed_limit", price(limit(allowed))),
             ("asked_limit", price(limit(asked))),
         ];
-        let is_raise = self.known.is_raised_by(asked);
+        let is_raise = self.is_raised_by(asked);
         is_raise.then(|| Reason::new(ReasonCode::IntentTermsChanged, evidence))
     }
 
@@ -974,6 +1138,9 @@ impl Order {
         self.known.apply(&event, turn.ts_ns, turn.command);
         let host_ids = &self.known.host_ids;
         self.new_ids.retain(|id| !host_ids.contains(id));
+        if self.known.change.is_none() {
+            self.names.refusal = None;
+        }
         self.stands_after(was);
         self.known.fill_in(&mut event);
         if had_ended && self.known.rested_on.is_none() {
@@ -994,7 +1161,18 @@ impl Order {
 
     /// Keeps the wish that stands longer. Gives whether it is this one.
     fn want_dead(&mut self, wish: Wish, turn: &Turn) -> bool {
+        let is_entry = self.known.is_entry();
         match &mut self.wanted_dead {
+            // The cancel stays the same. Were it withdrawn and decided again as that of another
+            // target, no log could take it before the Resume, and the exit would wait (ADR-0058).
+            Some(wanted)
+                if !is_entry
+                    && wanted.wish.cause == CancelCause::Replacement
+                    && wish.cause == CancelCause::StopLadder =>
+            {
+                wanted.wish = wish;
+                return false;
+            }
             Some(wanted) if strength(wanted.wish.cause) >= strength(wish.cause) => return false,
             Some(wanted) => wanted.wish = wish,
             none => {
@@ -1042,6 +1220,7 @@ impl Order {
 
     fn restarted(&mut self, turn: &mut Turn) -> Result<(), IdError> {
         let not_before = turn.mono_ns;
+        self.names.has_sent_a_change = self.known.has_changed;
         let wish = self.known.wish.filter(|wish| self.lasts(wish));
         self.wanted_dead = wish.map(|wish| WantedDead { wish, not_before });
         let cause = match self.state() {
@@ -1217,7 +1396,10 @@ impl Order {
         };
         let record = self.tell(Event::OrderCancelRequested(requested), turn)?;
         if is_ready {
-            let command = Waiting::Cancel(wish.cause);
+            let command = Waiting::Cancel {
+                cause: wish.cause,
+                has_wish: is_recorded,
+            };
             self.held = Some(Held { record, command });
         }
         Ok(())
@@ -1240,9 +1422,6 @@ impl Order {
             }
             FoundBy::Identity => {
                 self.learn(&report.ids, trades, turn)?;
-                if let Some(named) = report.terms.as_ref().filter(|_| shows_it_working(report)) {
-                    self.shown_last = u32::try_from(named.qty.get()).ok();
-                }
                 self.answered(report, answer, trades, turn)?;
                 let is_open = self.has_reached_a_change() && !self.known.has_ended();
                 if answer.is_some() && is_open {
@@ -1284,6 +1463,9 @@ impl Order {
     fn next_that_waited(&self, trades: &Trades) -> Option<ExecutionReport> {
         let mut waiting = trades.ledger.unmatched();
         let next = waiting.find(|execution| {
+            if !trades.ledger.can_be_taken(&execution.key) {
+                return false;
+            }
             let booked = trades.ledger.order_of(&execution.key);
             let is_own = booked.map_or_else(
                 || self.has_host_id(&execution.ids),
@@ -1295,6 +1477,19 @@ impl Order {
     }
 
     fn answered(
+        &mut self,
+        report: &OrderReport,
+        answer: Option<QuestionNo>,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        self.hears_of_its_ids(report, answer, turn);
+        self.takes_over(report, answer, trades, turn)?;
+        self.judges_its_end(turn);
+        Ok(())
+    }
+
+    fn takes_over(
         &mut self,
         report: &OrderReport,
         answer: Option<QuestionNo>,
@@ -1321,6 +1516,10 @@ impl Order {
             _ if self.known.is_unknown() => {
                 self.count_more(report, turn)?;
                 match report.status {
+                    ReportedStatus::ChangeRefused => {
+                        self.keeps_the_refusal(report);
+                        Ok(())
+                    }
                     // Without a question of now it is an old word, and proves nothing.
                     ReportedStatus::NotFound | ReportedStatus::NotAccepted if answer.is_some() => {
                         self.not_found(self.is_denied_by(report, answer, turn), turn)
@@ -1367,8 +1566,9 @@ impl Order {
         self.acknowledge(self.works(self.working(), turn), terms, turn)
     }
 
-    /// Whether a filled order that the venue shows working had ended with too few contracts. A word
-    /// with fewer filled than the ledger has is an old one.
+    /// Whether a filled order that the venue shows working had ended with too few contracts, or was
+    /// made larger at the broker (T-FSM-367). A word with fewer filled than the ledger has is an
+    /// old one.
     fn shows_a_wrong_total(&self, report: &OrderReport) -> bool {
         let filled = self.filled_qty();
         let larger = self.known.larger_qty();
@@ -1377,7 +1577,7 @@ impl Order {
             let counted = counted.get();
             counted >= i64::from(filled) && counted < named.unwrap_or(larger.into())
         });
-        larger > filled && is_open
+        named.unwrap_or(0).max(larger.into()) > filled.into() && is_open
     }
 
     /// Whether the venue names a count, and the ledger has every execution up to it.
@@ -1407,7 +1607,9 @@ impl Order {
     /// The most contracts that the venue shows for the order. Its own count says something new only
     /// when the ledger lacks executions.
     fn shown_qty(&self, report: &OrderReport) -> u32 {
-        let named = report.terms.as_ref().map(|named| named.qty.get());
+        // Nothing fills any more under an id that has ended.
+        let named = report.terms.as_ref().filter(|_| !names_an_end(report));
+        let named = named.map(|named| named.qty.get());
         let filled = i64::from(self.filled_qty());
         let counted = report.filled.map(|counted| counted.get());
         let shown = named.max(counted.filter(|counted| *counted > filled));
@@ -1462,10 +1664,17 @@ impl Order {
             return self.become_unknown(self.known.lost_by, shown, turn);
         }
         let is_open = self.state() == OrderState::Submitting || self.known.is_unknown();
-        if is_open && self.lacks_its_name(turn) {
+        // After an end that can be that of the order, only a later answer shows it working.
+        if self.may_be_over() || is_open && self.lacks_its_name(turn) {
             return self.count_more(report, turn);
         }
+        if self.may_be_larger() && !self.shows_a_wrong_total(report) {
+            return Ok(());
+        }
         if let Some(change) = self.sent_change().filter(|change| shows(report, change)) {
+            if self.may_be_over_with(report) {
+                return self.count_more(report, turn);
+            }
             return self.changed(change, report, answer, turn);
         }
         let is_answer = self.settles_it(answer);
@@ -1478,10 +1687,15 @@ impl Order {
         self.acknowledge(self.works(state, turn), terms, turn)
     }
 
-    /// The order works, and that says nothing about a change that is open.
+    /// The order works, and that says nothing about a change that is open and was not refused.
     fn works(&self, state: WorkingState, turn: &Turn) -> AckOutcome {
         if self.known.change.is_none() {
             return AckOutcome::Works(state);
+        }
+        // Once the old quantity has filled, the venue has to say whether that was all.
+        let goes_on = self.filled_qty() < self.known.total && !self.may_be_over();
+        if let Some(refusal) = self.names.refusal.as_ref().filter(|_| goes_on) {
+            return refused(refusal, state, turn);
         }
         let venue = EvidenceValue::Text(turn.venue().to_owned());
         let reason = Reason::new(ReasonCode::ChangeUnanswered, [("venue", venue)]);
@@ -1519,6 +1733,7 @@ impl Order {
             reservation: self.reservation(),
         };
         self.tell(Event::OrderReplaced(replaced), turn)?;
+        self.is_confirmed(turn);
         Ok(())
     }
 
@@ -1537,22 +1752,26 @@ impl Order {
         let terms = self.more_shown(report).unwrap_or(self.known.terms);
         // The old quantity has filled, and only the venue can say that this was all (T-FSM-306).
         let has_filled = self.filled_qty() >= self.known.total.max(terms.qty.get());
-        if self.sent_change().is_none() || has_filled {
+        let refusal = self.keeps_the_refusal(report);
+        let Some(refusal) = refusal.filter(|_| !has_filled && !self.may_be_over()) else {
             self.count_more(report, turn)?;
             if self.sent_change().is_some() {
                 self.ask_about_change(turn);
             }
             return Ok(());
-        }
-        let code = report.venue_code.as_deref().unwrap_or("none");
-        let text = |text: &str| EvidenceValue::Text(text.to_owned());
-        let evidence = [("venue", text(turn.venue())), ("venue_code", text(code))];
-        let outcome = AckOutcome::ChangeRefused {
-            state: self.settled_by(false),
-            reason: Reason::new(ReasonCode::ChangeRefused, evidence),
-            venue_text: report.venue_text.clone(),
         };
+        let outcome = refused(&refusal, self.settled_by(false), turn);
         self.acknowledge(outcome, terms, turn)
+    }
+
+    /// The id of a change that was refused is not that of the order, also while nobody knows
+    /// whether the order works.
+    fn keeps_the_refusal(&mut self, report: &OrderReport) -> Option<Refused> {
+        self.names.refusal = self.sent_change().map(|_| Refused {
+            code: report.venue_code.clone(),
+            text: report.venue_text.clone(),
+        });
+        self.names.refusal.clone()
     }
 
     /// The venue was asked and does not show the order.
@@ -1588,6 +1807,7 @@ impl Order {
             return Ok(());
         }
         if !is_whole {
+            self.is_left_open_by(report, turn);
             self.wants_an_answer(answer.is_none(), turn);
             return self.count_more(report, turn);
         }
@@ -1730,6 +1950,7 @@ impl Order {
             return Ok(());
         };
         let was_over = self.known.has_ended();
+        let most = self.most_that_can_fill();
         let is_correction = corrects.is_some();
         let filled_qty = self.known.filled_with(execution.key.native_exec_id(), qty);
         let order = OrderFill {
@@ -1753,6 +1974,9 @@ impl Order {
         }
         if is_correction {
             self.take_end_back(trades, turn)?;
+        }
+        if self.state() == OrderState::Filled && filled_qty > most {
+            self.was_made_larger(trades, turn)?;
         }
         if self.known.has_ended() {
             return if was_over { Ok(()) } else { self.let_go(turn) };
@@ -1811,7 +2035,7 @@ impl Orders {
             let terms = match held.command {
                 Waiting::Place { .. } => order.known.terms,
                 Waiting::Change { terms, .. } => terms,
-                Waiting::Cancel(_) => return None,
+                Waiting::Cancel { .. } => return None,
             };
             Some((order.id(), terms.qty))
         })
@@ -1838,7 +2062,7 @@ impl Order {
         }
         let in_force = self.known.terms.qty.get();
         let changed = self.sent_change().map(|terms| terms.qty.get());
-        let others = [changed, self.shown_last].into_iter().flatten();
+        let others = [changed, self.shown_qty_at_least()].into_iter().flatten();
         let least = others.fold(in_force, u32::min);
         least.saturating_sub(self.filled_qty())
     }
@@ -1849,12 +2073,12 @@ impl Order {
         self.wanted_dead.is_some() || self.state() == OrderState::CancelPending
     }
 
-    pub(super) fn created(&self) -> &OrderCreated {
+    pub fn created(&self) -> &OrderCreated {
         &self.known.created
     }
 
     /// The terms in force, as far as the venue has said.
-    pub(super) fn terms(&self) -> OrderTerms {
+    pub fn terms(&self) -> OrderTerms {
         self.known.terms
     }
 
@@ -1887,6 +2111,13 @@ impl Order {
     pub(super) fn waits_for_a_change(&self) -> bool {
         let is_unsettled = self.known.is_settled() && self.sent_change().is_some();
         self.known.change.is_some() && !is_unsettled
+    }
+
+    /// Whether other terms can be wanted for it now: it works, nobody wants it dead, and no change of
+    /// it has left that the venue has not settled.
+    pub(super) fn takes_a_change(&self) -> bool {
+        let is_free = self.wanted_dead.is_none() && self.sent_change().is_none();
+        self.known.is_settled() && is_free
     }
 
     /// Whether no command can reach it any more. It can still bring a late fill then.

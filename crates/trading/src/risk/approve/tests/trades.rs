@@ -203,7 +203,10 @@ fn t_rsk_005_an_exit_a_takeover_and_a_hand_back_are_no_new_trade() {
             trade_id,
             at: at_a_limit,
         },
-        What::Flatten(trade_id),
+        What::Flatten {
+            trade_id,
+            is_confirmed: false,
+        },
     ];
     for what in orders {
         let name = format!("{what:?}");

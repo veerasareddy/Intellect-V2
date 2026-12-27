@@ -120,7 +120,8 @@ fn draft_of(id: &str, draft_version: u32) -> StudioValidate {
     }
 }
 
-/// The preview and the apply have no operation yet, so this one calls the definitions.
+/// Applies the draft as if it had been previewed: a preview takes long, and most of these drafts read
+/// what no stored session holds.
 pub(crate) fn applied(engine: &Engine, number: u32, id: &str) -> Answer {
     let asked = id.to_owned();
     on_the_definitions(engine, move |own| {

@@ -3,10 +3,11 @@
 //! One function for each event. The journal writer calls it in the transaction of the record, and a
 //! rebuild calls the same one after it has copied the row.
 
-mod alerts;
+pub(crate) mod alerts;
 mod config;
 mod decisions;
 mod definitions;
+pub(crate) mod facts;
 mod ledger;
 mod mode;
 mod orders;
@@ -30,6 +31,11 @@ use serde::Serialize;
 /// record, the journal up to it and the rows of the tables and nothing else, so a replay of the
 /// journal gives the same tables. On an error the caller rolls the transaction back.
 pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
+    change_rows(tx, record)?;
+    facts::keep(tx, record.ts_ns, &record.event)
+}
+
+fn change_rows(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
     let ts_ns = record.ts_ns;
     match &record.event {
         Event::ConfigVersionApplied(applied) => config::apply_version(tx, ts_ns, applied),
@@ -91,7 +97,7 @@ pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()>
         Event::OrderSubmitted(it) => {
             orders::stand(tx, record, &it.order_id, OrderState::Submitting)
         }
-        Event::OrderNotSent(it) => orders::stand(tx, record, &it.order_id, OrderState::NotSent),
+        Event::OrderNotSent(it) => orders::refuse(tx, record, &it.order_id),
         Event::OrderNotAccepted(it) => {
             orders::stand(tx, record, &it.order_id, OrderState::NotAccepted)
         }

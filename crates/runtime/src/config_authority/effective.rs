@@ -1,6 +1,7 @@
 //! The values in force (06 L4). Only the ConfigAuthority makes an [`EffectiveConfig`]. Everybody
 //! else asks [`InForce`] for the one that counts now.
 
+use super::Values;
 use super::flat::Scope;
 use super::latest::Latest;
 use intellect_core::config::Settings;
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// use runtime::config_authority::EffectiveConfig;
 ///
 /// fn make(version: ConfigVersion, settings: Settings) -> EffectiveConfig {
-///     EffectiveConfig { version, waiting: Vec::new(), settings }
+///     EffectiveConfig { version, waiting: Vec::new(), risk: Default::default(), settings }
 /// }
 /// ```
 ///
@@ -44,16 +45,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub struct EffectiveConfig {
     version: ConfigVersion,
     waiting: Vec<String>,
+    risk: Values,
     settings: Settings,
 }
 
 impl EffectiveConfig {
     /// `None` when a setting of this build has no value.
     pub(super) fn of(latest: &Latest) -> Option<Self> {
+        let values = latest.in_force();
         Some(Self {
             version: latest.version(),
             waiting: latest.waiting.keys().cloned().collect(),
-            settings: Settings::of(&latest.in_force())?,
+            settings: Settings::of(&values)?,
+            risk: values
+                .into_iter()
+                .filter(|(id, _)| id.starts_with("risk."))
+                .collect(),
         })
     }
 
@@ -66,6 +73,11 @@ impl EffectiveConfig {
     /// receipt names them (REQ-CFG-009).
     pub fn waiting(&self) -> &[String] {
         &self.waiting
+    }
+
+    /// Those of the section `risk` in force, by the ids of their fields.
+    pub fn risk(&self) -> &Values {
+        &self.risk
     }
 
     /// The values in force.
@@ -95,7 +107,16 @@ struct Now {
 
 impl InForce {
     pub(super) fn new(config: EffectiveConfig) -> Self {
-        let config = Arc::new(config);
+        Self::of(Arc::new(config))
+    }
+
+    /// The values of this moment for a preview, so that no change of the settings divides its result
+    /// into two halves.
+    pub(crate) fn as_they_are(&self) -> Self {
+        Self::of(self.now())
+    }
+
+    fn of(config: Arc<EffectiveConfig>) -> Self {
         let held = Vec::new();
         Self(Arc::new(Mutex::new(Now { config, held })))
     }

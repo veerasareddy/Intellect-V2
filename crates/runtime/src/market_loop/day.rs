@@ -4,7 +4,7 @@
 use crate::player::Load;
 use adapters::replay::text::{self, TextError};
 use intellect_core::id::PayloadHash;
-use intellect_core::time::TsNs;
+use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +13,7 @@ use std::{env, fmt, fs, io, process};
 use storage::market_db::{MarketDb, MarketDbError};
 use storage::paths::BUILD;
 use storage::recording::{RecordedDay, RecordingError, read_day, write_day};
-use trading::signal::eval::CatalogueError;
+use trading::signal::eval::{Catalogue, CatalogueError};
 
 /// How long the word of a LOAD is good. The new process waits 30 s at most for the old one.
 const WORD: Duration = Duration::from_secs(300);
@@ -165,6 +165,30 @@ pub(crate) fn open(scratch: &Arc<Scratch>, text: &str) -> Result<(RecordedDay, B
         folder: Arc::clone(scratch),
     };
     Ok((day, bars))
+}
+
+/// A day before its first moment, with what it is played with.
+pub(crate) struct ToPlay {
+    pub(crate) folder: Arc<Scratch>,
+    /// It stands at the first moment of the day.
+    pub(crate) time: Arc<VirtualClock>,
+    pub(crate) day: RecordedDay,
+    /// Its conditions say how many bars are kept.
+    pub(crate) catalogue: Catalogue,
+}
+
+impl ToPlay {
+    pub(crate) fn open(folder: Arc<Scratch>, text: &str) -> Result<(Self, Bars), DayError> {
+        let (day, bars) = open(&folder, text)?;
+        let begin = day.messages.first().map(|message| message.recv_ts);
+        let day = Self {
+            folder,
+            time: Arc::new(VirtualClock::new(begin.unwrap_or(TsNs(0)), MonoNs(0))),
+            day,
+            catalogue: Catalogue::shipped().map_err(DayError::Catalogue)?,
+        };
+        Ok((day, bars))
+    }
 }
 
 /// Why a day cannot be played.

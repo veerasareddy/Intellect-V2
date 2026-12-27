@@ -5,7 +5,7 @@
 mod tests;
 
 use super::Now;
-use super::budget::{Over, committed};
+use super::budget::{LOST_UNKNOWN, Over, committed};
 use super::equity::Summaries;
 use super::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent, PlanStep};
 use super::rails::{self, Rails};
@@ -77,6 +77,15 @@ impl Seat {
 
     pub const fn account(&self) -> &Account {
         &self.account
+    }
+
+    pub const fn book(&self) -> Book {
+        self.book
+    }
+
+    /// The account whose capital judges its entries.
+    pub const fn capital(&self) -> &AccountRef {
+        &self.capital
     }
 
     /// As for the account: on an error it is gone. Every step goes through here, so none passes by
@@ -268,6 +277,13 @@ impl Approval<'_, ApprovedChange> {
 }
 
 impl Approval<'_, ApprovedIntent> {
+    /// Why its account would not take it now. Nothing is reserved by the question.
+    pub fn would_refuse(&self, reference: VenueContractRef, wiring: &mut Wiring) -> Option<Reason> {
+        let (now, intent) = (self.now, self.approved.intent());
+        let seat = self.seats.get(self.at)?;
+        (seat.account).would_refuse(intent, reference, (now.ts_ns, now.mono_ns), wiring)
+    }
+
     /// Gives it to its account, which reserves for it in the record of the order. The account can
     /// still refuse it.
     pub fn hand_over(
@@ -533,10 +549,8 @@ impl RiskAuthority {
         ground.taken = cost.fold(others.reserved(), plus);
 
         ground.equity = heard.equity(&capital.at_risk);
-        let equity = ground.equity.ok_or_else(|| {
-            let state = "what the account has lost since its last report cannot be worked out";
-            not_ready(account.venue(), state)
-        })?;
+        let equity = ground.equity;
+        let equity = equity.ok_or_else(|| not_ready(account.venue(), LOST_UNKNOWN))?;
         ground.buying_power = heard.buying_power(equity);
         ground.risk_capital = Some(size::risk_capital(equity, cap));
         Ok(())

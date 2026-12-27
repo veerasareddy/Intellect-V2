@@ -361,6 +361,11 @@ pub struct InstrumentState {
 pub struct MarketSnapshot {
     pub at: TsNs,
     pub instruments: Vec<Arc<InstrumentState>>,
+    /// A recorded day is played, and its last message has been taken in: nothing in it changes any
+    /// more. In a run on live data it is never set, also not in Dry Run (M2), because there nobody
+    /// knows which value is the last. So nothing settles by a price of the market there, and a
+    /// trade that is held over its expiry waits.
+    pub is_day_over: bool,
 }
 
 /// The payload of the journal record `FeedQualityChanged` (08, Feed quality).

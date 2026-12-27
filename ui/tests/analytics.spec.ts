@@ -63,7 +63,7 @@ test.describe('analytics', () => {
     await section(page, 'Timing and context')
     for (const heading of ['Entry time window', 'VIX at entry', 'How trades closed', 'Blocked signals']) await expect(page.getByRole('heading', { level: 2, name: heading })).toBeVisible()
     await expect(page.getByText(/Informs: which hours to trade/)).toBeVisible()
-    await expect(page.getByText(/Market time: [A-Za-z]+\/[A-Za-z_]+/).first()).toBeVisible()
+    await expect(page.getByText(/^Entry time, ET$/).first()).toBeVisible()
     await expect(page.getByText('VOG_NO_GO')).toBeVisible()
   })
   test('shows execution quality per broker, and says the simulated venue is not a measure of a real one', async ({ page }) => {

@@ -1,8 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { changeStub, signIn, stubApi } from './helpers'
 
-const dialog = (page: Page, name: string) => page.getByRole('dialog', { name })
-
 test.describe('dashboard', () => {
   test.beforeEach(async ({ page }) => { await signIn(page) })
 
@@ -23,17 +21,17 @@ test.describe('dashboard', () => {
     await expect(page.getByText('FEEDS:')).toBeVisible()
     expect(problems).toEqual([])
   })
-  test('answers the one question first: safe to trade, with the mode, and what was checked behind it', async ({ page }) => {
+  test('answers the one question first: safe to trade, and what was checked behind it', async ({ page }) => {
     const verdict = page.getByRole('region', { name: 'Is it safe to trade' })
     await expect(verdict.getByRole('status')).toHaveText(/SAFE TO TRADE|NOT SAFE TO TRADE|MARKET CLOSED/)
-    await expect(verdict).toContainText('PAPER')
     await verdict.getByText('What was checked').click()
     await expect(verdict.getByText('Price:')).toBeVisible()
   })
-  test('says how fresh the check is, and what the kill switch does before it is pressed', async ({ page }) => {
+  test('says how fresh the check is, and leaves the environment and the kill switch to the top bar', async ({ page }) => {
     const verdict = page.getByRole('region', { name: 'Is it safe to trade' })
     await expect(verdict).toContainText(/checked \d+s ago/)
-    await expect(verdict).toContainText('Stops new entries. Exits and cancels keep working.')
+    await expect(verdict.getByRole('button', { name: /kill switch/i })).toHaveCount(0)
+    await expect(verdict).not.toContainText(/PAPER|DRY RUN/)
     await expect(page.getByText('everything V1 showed, one press away')).toBeVisible()
   })
   test('has the five health tiles, each with one value and what it says', async ({ page }) => {
@@ -66,24 +64,8 @@ test.describe('dashboard', () => {
     await recent.getByRole('button', { name: /Open the story of trade/ }).first().click()
     await expect(page).toHaveURL(/#trade-center/)
   })
-  test('engages the kill switch only after asking, then says entries are blocked, and releases it the same way', async ({ page }) => {
-    const verdict = page.getByRole('region', { name: 'Is it safe to trade' })
-    await verdict.getByRole('button', { name: 'Engage kill switch' }).click()
-    await expect(dialog(page, 'Engage the kill switch?')).toBeVisible()
-    await dialog(page, 'Engage the kill switch?').getByRole('button', { name: 'Cancel' }).click()
-    await expect(verdict.getByRole('button', { name: 'Engage kill switch' })).toBeVisible()
-    await verdict.getByRole('button', { name: 'Engage kill switch' }).click()
-    await dialog(page, 'Engage the kill switch?').getByRole('button', { name: 'Engage kill switch' }).click()
-    await expect(verdict.getByRole('status')).toHaveText('NOT SAFE TO TRADE', { timeout: 8000 })
-    await expect(verdict.getByRole('list', { name: 'What holds up new entries' })).toContainText('Kill switch')
-    await expect(verdict).toContainText('Kill switch ON')
-    await verdict.getByRole('button', { name: 'Release kill switch' }).click()
-    await dialog(page, 'Release the kill switch?').getByRole('button', { name: 'Release kill switch' }).click()
-    await expect(verdict).toContainText('Kill switch off', { timeout: 8000 })
-    await expect(verdict.getByRole('status')).not.toHaveText('NOT SAFE TO TRADE')
-  })
-  test('does not cover the page title with the control bar', async ({ page }) => {
-    const bar = await page.getByRole('button', { name: 'Restart system' }).boundingBox()
+  test('does not cover the page title with the top bar', async ({ page }) => {
+    const bar = await page.getByRole('region', { name: 'Top bar' }).boundingBox()
     const title = await page.getByRole('heading', { level: 1, name: /Dashboard/ }).boundingBox()
     expect(bar).not.toBeNull()
     expect(title).not.toBeNull()
@@ -91,14 +73,17 @@ test.describe('dashboard', () => {
   })
   test('the header says what is running, in words', async ({ page }) => {
     await expect(page.getByRole('heading', { level: 1, name: /Dashboard/ })).toBeVisible()
-    for (const text of ['PAPER', 'Runtime Running', 'IBKR Connected', 'Feed LIVE', 'Source: RUNTIME']) {
+    for (const text of ['Runtime Running', 'IBKR Connected', 'Feed LIVE', 'Source: RUNTIME']) {
       await expect(page.getByText(text, { exact: true }).first()).toBeVisible()
     }
   })
 
-  test('the quick links in the header open other pages', async ({ page }) => {
-    await page.getByRole('navigation', { name: 'Quick links' }).getByRole('button', { name: /Portfolio/ }).click()
-    await expect(page).toHaveURL(/#portfolio-risk$/)
+  test('in a browser the top bar knows no engine: unknown, and nothing but Sign out to press', async ({ page }) => {
+    const bar = page.getByRole('region', { name: 'Top bar' })
+    await expect(bar).toContainText('ENVIRONMENT UNKNOWN')
+    await expect(bar).not.toContainText('PAPER')
+    await expect(bar).toContainText('NO ENGINE IN A BROWSER')
+    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system']) await expect(bar.getByRole('button', { name })).toBeDisabled()
   })
 
   test('hovering the instrument chart shows time, price and change', async ({ page }) => {
@@ -107,34 +92,7 @@ test.describe('dashboard', () => {
     await expect(page.getByRole('status').filter({ hasText: /[+-]\d+\.\d\d/ })).toBeVisible()
   })
 
-  test('turning Dry Run on needs no confirmation, and simulating live needs two', async ({ page }) => {
-    await page.getByRole('button', { name: /Enable Dry Run/ }).click()
-    await expect(page.getByText(/DRY RUN ACTIVE/)).toBeVisible({ timeout: 10_000 })
-
-    await page.getByRole('button', { name: /Simulate Live Mode/ }).click()
-    await expect(dialog(page, 'Simulate LIVE mode?')).toBeVisible()
-    await dialog(page, 'Simulate LIVE mode?').getByRole('button', { name: 'Continue' }).click()
-    await expect(dialog(page, 'Confirm again')).toBeVisible()
-    await dialog(page, 'Confirm again').getByRole('button', { name: 'Cancel' }).click()
-    await expect(page.getByText(/DRY RUN ACTIVE/)).toBeVisible()
-  })
-
-  test('cancelling the first live-mode confirmation changes nothing', async ({ page }) => {
-    await page.getByRole('button', { name: /Enable Dry Run/ }).click()
-    await expect(page.getByText(/DRY RUN ACTIVE/)).toBeVisible({ timeout: 10_000 })
-    await page.getByRole('button', { name: /Simulate Live Mode/ }).click()
-    await dialog(page, 'Simulate LIVE mode?').getByRole('button', { name: 'Cancel' }).click()
-    await expect(page.getByText(/DRY RUN ACTIVE/)).toBeVisible()
-  })
-
-  test('Escape closes a confirmation without acting', async ({ page }) => {
-    await page.getByRole('button', { name: 'Shutdown system' }).click()
-    await expect(dialog(page, 'Shutdown the system?')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(dialog(page, 'Shutdown the system?')).toBeHidden()
-  })
-
-  test('signing out from the control bar returns to login', async ({ page }) => {
+  test('signing out from the top bar returns to login', async ({ page }) => {
     await page.getByRole('button', { name: 'Sign out' }).click()
     await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   })
@@ -146,7 +104,7 @@ test.describe('dashboard', () => {
   })
 })
 test.describe('dashboard when a refresh fails', () => {
-  test('keeps the last figures, says they may be old, and does not call it safe while the kill switch state is unknown', async ({ page }) => {
+  test('keeps the last figures, says they may be old, and does not call it safe while the positions are unknown', async ({ page }) => {
     await stubApi(page, { '/api/positions': 'passthrough' })
     await signIn(page)
     const verdict = page.getByRole('region', { name: 'Is it safe to trade' })
@@ -156,7 +114,6 @@ test.describe('dashboard when a refresh fails', () => {
     await expect(page.getByText(/Showing the last figures received/)).toBeVisible({ timeout: 12_000 })
     await expect(page.getByRole('list', { name: 'The day at a glance' })).toBeVisible()
     await expect(verdict.getByRole('status')).toHaveText('NOT SAFE TO TRADE')
-    await expect(verdict.getByRole('list', { name: 'What holds up new entries' })).toContainText('state not known yet')
-    await expect(verdict).toContainText('Kill switch not known')
+    await expect(verdict.getByRole('list', { name: 'What holds up new entries' })).toContainText('not known yet')
   })
 })

@@ -26,7 +26,6 @@ import { WeekTracker } from './parts/WeekTracker'
 import { useOwner } from './useOwner'
 import { useWealth } from './useWealth'
 import styles from './WealthPage.module.css'
-const envLabel = (environment: string): string => (environment.toLowerCase().startsWith('live') ? 'LIVE' : 'PAPER')
 type Section = 'statement' | 'deviations' | 'journal'
 function Records({ w }: { w: Wealth }) {
   const [section, setSection] = useState<Section>('statement')
@@ -66,7 +65,7 @@ function Body({ w, stale, view, reload }: { w: Wealth; stale: boolean; view: (pl
 }
 function Header({ data, stale }: { data: Wealth | null; stale: boolean }) {
   return (
-    <PageHeader title="Wealth Milestone Tracker" environment={data ? envLabel(data.environment) : undefined} subtitle={data ? `Updated ${etClock(data.generated_at)} · Model ${data.plan}` : 'Connecting…'}>
+    <PageHeader title="Wealth Milestone Tracker" subtitle={data ? `Updated ${etClock(data.generated_at)} · Model ${data.plan}` : 'Connecting…'}>
       {data ? <Chip tone={stale ? 'warn' : 'live'}>{stale ? 'Wealth feed STALE' : 'Wealth feed LIVE'}</Chip> : null}
     </PageHeader>
   )

@@ -2,9 +2,11 @@
 //! so the tests of `runtime` get it through a feature. The architecture test refuses a feature of
 //! our own crates in the app.
 
+use crate::emergency;
 use crate::paths::DataDir;
+use intellect_core::event::Record;
 use rusqlite::Connection;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 
 /// Makes `intellect.db` in this folder with these statements. A folder that has one is refused.
@@ -27,6 +29,14 @@ pub fn hold(dir: &DataDir) -> io::Result<Held> {
     Ok(Held(db))
 }
 
+/// The records of the emergency log of this folder. It writes nothing, unlike the writer, which lays
+/// a blank file out.
+pub fn emergency_records(dir: &DataDir) -> io::Result<Vec<Record>> {
+    let path = dir.emergency_log();
+    let bytes = fs::read(&path)?;
+    Ok(emergency::records_in(&bytes))
+}
+
 impl Held {
     /// Runs these statements in that place, and commits them.
     pub fn write(self, sql: &str) -> io::Result<()> {
@@ -38,7 +48,6 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn it_makes_a_new_file_and_never_changes_one() {

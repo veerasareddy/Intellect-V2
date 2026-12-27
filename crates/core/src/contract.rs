@@ -370,6 +370,11 @@ impl TickGrid {
         &self.0
     }
 
+    /// The step at this price. `None` for a price below zero.
+    pub fn tick(&self, price: Px) -> Option<Px> {
+        self.step_at(price).map(|(tick, _)| Px::from_micros(tick))
+    }
+
     /// The price itself when it is on a step, else the next step below it: for the limit of an
     /// entry and the rungs of a stop ladder (REQ-MD-008). `None` for a price below zero.
     pub fn down(&self, price: Px) -> Option<Px> {

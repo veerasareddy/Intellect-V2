@@ -121,7 +121,7 @@ fn t_fsm_164_what_is_held_at_the_close_waits_for_its_outcome() {
         cycle.desk.now = CLOSE;
         assert_eq!(cycle.does(What::Tick), PENDING);
         // It stays, whatever is asked or decided. Nothing says that the position is gone.
-        assert_eq!(cycle.does(holds_none(SPX_CALL)), NOTHING);
+        assert_eq!(cycle.does(holds_none(SPX_CALL)), ["asks"]);
         assert_eq!(cycle.exits(2), NOTHING);
         assert_eq!(cycle.waits(3_600), NOTHING);
         assert!(cycle.issued.is_empty());
@@ -568,6 +568,27 @@ fn end_of(contract: &str, id: &str, qty: i64) -> ExpiryReport {
     )
 }
 
+/// 19 §4: what a flatten of all has left out is worked out again for its moment. A fill of that very
+/// moment counts, and from the last trade of the contract on nothing of it can be sold.
+#[test]
+fn what_a_flatten_leaves_out_is_that_of_its_moment() {
+    let cycle = holding(SPX_CALL, 2, 400);
+    let left_out = |at: i64| {
+        let session = |_, _| Ok("20261112".parse().unwrap());
+        cycle.desk.account.left_out_at(TsNs(at), &session)
+    };
+    let ledger = &cycle.desk.account.trades.ledger;
+    let share = ledger.all().next().unwrap();
+    let mut seconds = (0..10).map(|second| START + second * SECOND);
+    let bought = seconds.find(|at| share.held_at(TsNs(*at)) == 2);
+    let bought = bought.unwrap();
+    assert_eq!(share.held_at(TsNs(bought - 1)), 0);
+    let last = share.series.times.last_trade().0;
+    assert_eq!(left_out(last - 1), []);
+    let gone = [(share.id.trade_id, Refusal::NoTrade(share.id.trade_id))];
+    assert_eq!(left_out(last), gone);
+}
+
 /// ADR-0051, point 6: with other numbers nothing is booked and the two differ.
 #[test]
 fn an_outcome_of_another_quantity_books_nothing() {
@@ -610,6 +631,190 @@ fn outcomes_of_two_kinds_are_not_divided_among_two_trades() {
     assert_eq!(cycle.posts(), posts);
 }
 
+/// What each trade holds.
+fn held(cycle: &Cycle) -> Vec<i64> {
+    let ledger = &cycle.desk.account.trades.ledger;
+    ledger.all().map(|share| share.held()).collect()
+}
+
+/// The outcomes that no trade has, and how much of each.
+fn open_ends(cycle: &Cycle) -> Vec<(String, u32)> {
+    let open = cycle.desk.account.unassigned();
+    open.map(|(key, qty)| (key.native_exec_id().to_owned(), qty.get()))
+        .collect()
+}
+
+fn is_of(cycle: &Cycle, id: &str, trade: usize) -> What {
+    What::AssignSale {
+        exec_key: key(id, 1),
+        trade_id: cycle.trades[trade],
+    }
+}
+
+fn exercised_so_many(id: &str, qty: i64) -> ExpiryReport {
+    let cash = i128::from(qty) * -50_000;
+    end(SPY_CALL, id, qty, exercised(cash, Some(50_300)))
+}
+
+/// 19 §4, 09 §5a, ADR-0051 point 6: the owner says which trade had which. What is left for the other
+/// one needs no second word.
+#[test]
+fn the_owner_says_which_trade_was_exercised_and_which_was_not() {
+    for (id, trade) in [("X1", 0), ("X2", 1)] {
+        let mut cycle = two_pending(SPY_CALL);
+        cycle.does(told_end(exercised_so_many("X1", 2)));
+        cycle.does(told_end(end(SPY_CALL, "X2", 3, ExpiryOutcome::Worthless)));
+        assert_eq!(
+            open_ends(&cycle),
+            [("X1".to_owned(), 2), ("X2".to_owned(), 3)]
+        );
+        cycle.desk.restart();
+        let step = cycle.desk.step(is_of(&cycle, id, trade));
+        assert_eq!(step.refused, None);
+        cycle.reads(&step);
+        let mut posts = cycle.posts();
+        posts.sort();
+        let expected = [
+            "SETTLEMENT X1.1: Cr CASH 100000, Cr POS 800, Dr POS:STK:SPY 100600, Dr PNL:REALIZED 200",
+            "SETTLEMENT X2.1: Dr CASH 0, Cr POS 1500, Dr PNL:REALIZED 1500",
+        ];
+        assert_eq!(posts, expected);
+        assert_eq!((held(&cycle), open_ends(&cycle)), (vec![0, 0], vec![]));
+        cycle.desk.restart();
+        assert_eq!(held(&cycle), [0, 0]);
+        // Nobody can say it twice.
+        let step = cycle.desk.step(is_of(&cycle, id, trade));
+        assert_eq!(
+            super::sell_bound::refused(&step).code,
+            ReasonCode::UnknownId
+        );
+    }
+}
+
+/// 19 §4: it takes at most what the trade holds, and for the rest the question stays open. The
+/// shares of the whole outcome are one position from the first word on.
+#[test]
+fn what_is_left_of_an_outcome_waits_for_the_next_word() {
+    let mut cycle = holding(SPY_CALL, 2, 400);
+    for (number, qty) in [(2, 3), (3, 1)] {
+        cycle.enters_with(intent_in(SPY_CALL, u32::try_from(qty).unwrap()));
+        fills(&mut cycle, number, &format!("B{number}"), qty, 500);
+    }
+    cycle.waits(CLOSE / SECOND);
+    cycle.does(told_end(exercised_so_many("X1", 4)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 2, ExpiryOutcome::Worthless)));
+    let mut stock = Vec::new();
+    for (trade, left, open) in [
+        (
+            0,
+            vec![0, 3, 1],
+            vec![("X1".to_owned(), 2), ("X2".to_owned(), 2)],
+        ),
+        (2, vec![0, 0, 0], vec![]),
+    ] {
+        let step = cycle.desk.step(is_of(&cycle, "X1", trade));
+        assert_eq!(step.refused, None);
+        let of_stock = step.records.iter().filter_map(|it| match &it.event {
+            Event::AllocationChanged(it) => match it.allocation.exposure.holding {
+                Holding::DeliveredStock(_) => Some(it.open_qty.get()),
+                Holding::Contract(_) => None,
+            },
+            _ => None,
+        });
+        stock.extend(of_stock);
+        assert_eq!((held(&cycle), open_ends(&cycle)), (left.clone(), open));
+        cycle.desk.restart();
+        assert_eq!(held(&cycle), left);
+        // The same report again takes nothing back.
+        let again = cycle.desk.step(told_end(exercised_so_many("X1", 4)));
+        assert_eq!(again.records, []);
+    }
+    assert_eq!(stock, [400]);
+}
+
+/// Late fills after the first word: one trade holds one more and another one less, so the numbers fit
+/// again. A second word gives the trade the rest beside what it has of this outcome, and not in its
+/// place.
+#[test]
+fn a_second_part_of_an_outcome_counts_beside_the_first() {
+    let mut cycle = holding(SPY_CALL, 2, 400);
+    for (number, qty) in [(2, 3), (3, 1)] {
+        cycle.enters_with(intent_in(SPY_CALL, u32::try_from(qty).unwrap()));
+        fills(&mut cycle, number, &format!("B{number}"), qty, 500);
+    }
+    cycle.exits(1);
+    cycle.waits(CLOSE / SECOND);
+    cycle.does(told_end(exercised_so_many("X1", 4)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 2, ExpiryOutcome::Worthless)));
+    cycle.does(is_of(&cycle, "X1", 0));
+    assert_eq!(held(&cycle), [0, 3, 1]);
+    fills(&mut cycle, 1, "B4", 1, 400);
+    fills(&mut cycle, 4, "S4", -1, 400);
+    assert_eq!(held(&cycle), [1, 3, 0]);
+    for restarts in [false, true] {
+        if restarts {
+            cycle.desk.restart();
+        } else {
+            let step = cycle.desk.step(is_of(&cycle, "X1", 0));
+            assert_eq!(step.refused, None);
+        }
+        assert_eq!((held(&cycle), open_ends(&cycle)), (vec![0, 0, 0], vec![]));
+    }
+}
+
+/// Too much was sold of one trade, so two are long and one is short. The outcome of a long is never
+/// that of the short one, also when the owner says so.
+#[test]
+fn an_outcome_is_never_given_to_the_other_side() {
+    let mut cycle = holding(SPY_CALL, 2, 400);
+    cycle.enters_with(intent_in(SPY_CALL, 1));
+    fills(&mut cycle, 2, "B2", 1, 500);
+    cycle.enters_with(intent_in(SPY_CALL, 3));
+    cycle.exits(3);
+    fills(&mut cycle, 4, "S1", -3, 500);
+    assert_eq!(held(&cycle), [2, 1, -3]);
+    cycle.waits(CLOSE / SECOND);
+    cycle.does(told_end(exercised_so_many("X1", 2)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 1, ExpiryOutcome::Worthless)));
+    cycle.does(told_end(end(SPY_CALL, "X3", -3, ExpiryOutcome::Worthless)));
+    let before = held(&cycle);
+    assert_eq!(before[..2], [2, 1]);
+    let step = cycle.desk.step(is_of(&cycle, "X1", 2));
+    let refused = super::sell_bound::refused(&step);
+    assert_eq!(refused.code, ReasonCode::UnknownId);
+    assert_eq!(held(&cycle), before);
+}
+
+/// ADR-0051, point 6: while the numbers do not fit nothing is booked, whoever says whose it is. Nor
+/// for a trade of another contract, or for one that holds nothing any more.
+#[test]
+fn an_outcome_that_does_not_fit_is_of_nobody() {
+    let is_refused = |cycle: &mut Cycle, id: &str, trade: usize| {
+        let step = cycle.desk.step(is_of(cycle, id, trade));
+        assert_eq!(
+            super::sell_bound::refused(&step).code,
+            ReasonCode::UnknownId
+        );
+        assert_eq!(step.records, []);
+    };
+    let mut cycle = two_pending(SPY_CALL);
+    cycle.does(told_end(exercised_so_many("X1", 2)));
+    is_refused(&mut cycle, "X1", 0);
+    // The settlement price is not known, so nobody knows the value.
+    let unpriced = end(SPY_CALL, "X2", 3, exercised(-150_000, None));
+    cycle.does(told_end(unpriced));
+    is_refused(&mut cycle, "X2", 1);
+    assert_eq!(held(&cycle), [2, 3]);
+
+    let mut cycle = two_pending(SPY_CALL);
+    cycle.does(told_end(exercised_so_many("X1", 2)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 3, ExpiryOutcome::Worthless)));
+    is_refused(&mut cycle, "X3", 0);
+    cycle.does(is_of(&cycle, "X1", 0));
+    is_refused(&mut cycle, "X1", 0);
+    assert_eq!(held(&cycle), [0, 0]);
+}
+
 /// A lot that was sold too much is on the other side, and the broker has reported nothing of it.
 #[test]
 fn an_outcome_closes_only_lots_of_its_own_side() {
@@ -626,6 +831,67 @@ fn an_outcome_closes_only_lots_of_its_own_side() {
     assert_eq!(said, ["X2.1 T2", "asks"]);
     let posts = ["SETTLEMENT X2.1: Cr CASH 2250, Dr POS 1500, Dr PNL:REALIZED 750"];
     assert_eq!(cycle.posts(), posts);
+}
+
+/// 13 §1, ADR-0051 point 6: a sale at the broker is of nobody when the session closes, and the outcome
+/// says how many were left. The word of the owner on the sale lets both be booked, each once, and
+/// each trade has one receipt of each kind, whichever of the two came first.
+#[test]
+fn a_sale_that_is_assigned_after_the_close_settles_both_trades_once() {
+    for is_told_first in [false, true] {
+        for restarts in [false, true] {
+            let mut cycle = holding(SPX_CALL, 2, 400);
+            cycle.enters_with(intent_in(SPX_CALL, 3));
+            fills(&mut cycle, 2, "B2", 3, 500);
+            assert_eq!(fills(&mut cycle, 77, "O", -1, 600)[0], "O.1 nobody");
+            cycle.waits(CLOSE / SECOND);
+            let outcome = || told_end(end_of(SPX_CALL, "X1", 4));
+            if is_told_first {
+                cycle.does(outcome());
+                assert_eq!(cycle.posts(), NOTHING);
+            }
+            assert_eq!(held(&cycle), [2, 3]);
+            assert!(cycle.issued.is_empty());
+            if restarts {
+                cycle.desk.restart();
+            }
+            let step = cycle.desk.step(is_of(&cycle, "O", 1));
+            assert_eq!(step.refused, None);
+            cycle.reads(&step);
+            let mut posts = cycle.posts();
+            if !is_told_first {
+                assert_eq!(held(&cycle), [2, 2]);
+                cycle.does(outcome());
+                posts.extend(cycle.posts());
+            }
+            let expected = [
+                "FILL O.1: Dr CASH 600, Cr POS 500, Cr PNL:REALIZED 100",
+                "SETTLEMENT X1.1: Dr CASH 1500, Cr POS 800, Cr PNL:REALIZED 700",
+                "SETTLEMENT X1.1: Dr CASH 1500, Cr POS 1000, Cr PNL:REALIZED 500",
+            ];
+            assert_eq!(posts, expected);
+            assert_eq!((held(&cycle), open_ends(&cycle)), (vec![0, 0], vec![]));
+            for id in ["B1", "B2", "O", "X1"] {
+                cycle.pays(id, 100);
+            }
+            // Each step before has asked the broker what it holds.
+            while cycle.desk.is_asking_for_positions() {
+                cycle.does(holds_none(SPX_CALL));
+            }
+            cycle.waits(30 * 60);
+            // The same report and the same word again bring nothing.
+            assert_eq!(cycle.does(outcome()), NOTHING);
+            let step = cycle.desk.step(is_of(&cycle, "O", 1));
+            let refused = super::sell_bound::refused(&step);
+            assert_eq!(refused.code, ReasonCode::UnknownId);
+            let issued = cycle.issued.iter();
+            let gross: Vec<_> = issued
+                .filter(|it| it.status == ReceiptStatus::Final)
+                .map(|it| it.figures.gross)
+                .collect();
+            assert_eq!(gross, [usd(700), usd(600)], "{:?}", cycle.issued);
+        }
+    }
 }
 
 /// The value of an outcome, as its record has it, and what was booked of it.
@@ -833,9 +1099,11 @@ fn a_corrected_value_reprices_the_outcome() {
     );
     assert_eq!(cycle.does(told_end(dearer)), NOTHING);
 
-    // Another quantity after the end is booked nowhere: whose it is, the owner says.
+    // Another quantity after the end is booked nowhere, and the two differ: whose it is, the owner
+    // says.
     let four = is_corrected(3, end_of(SPX_CALL, "X1", 4));
-    assert_eq!(cycle.does(told_end(four)), ["X1.3 nobody"]);
+    let differs = ["X1.3 nobody", "broker says 4, ledger 0"];
+    assert_eq!(cycle.does(told_end(four)), differs);
     assert_eq!(cycle.posts(), NOTHING);
 }
 

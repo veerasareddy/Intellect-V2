@@ -438,6 +438,18 @@ pub fn date(zone: &ZoneName, at: TsNs) -> Option<SessionDate> {
     shown.strftime("%Y%m%d").to_string().parse().ok()
 }
 
+/// The first moment of a date in a zone, and that of the date after it. `None` when no such zone
+/// exists, or a day there has no midnight.
+pub fn day_of(zone: &ZoneName, date: SessionDate) -> Option<[TsNs; 2]> {
+    let (clocks, date) = (clocks(zone)?, day(date)?);
+    let begins = |date: Date| {
+        let midnight = clocks.to_ambiguous_timestamp(date.to_datetime(Time::midnight()));
+        let midnight = midnight.unambiguous().ok()?.as_nanosecond();
+        i64::try_from(midnight).ok().map(TsNs)
+    };
+    Some([begins(date)?, begins(date.tomorrow().ok()?)?])
+}
+
 /// Whether the calendars of a zone show a Saturday or a Sunday at a moment. `None` when no such zone
 /// exists.
 pub fn is_weekend(zone: &ZoneName, at: TsNs) -> Option<bool> {

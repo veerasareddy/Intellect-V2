@@ -5,7 +5,7 @@
 use super::super::sell_bound::in_full;
 use super::hold::nameless;
 use super::ladder::{Leaving, MINUTE, no_record};
-use super::ledger::{SECOND, told_of};
+use super::ledger::{SECOND, key, told_of};
 use super::others::{owners_end, owners_sell, sell};
 use super::owner_exit::limits;
 use super::protection::manual_of;
@@ -166,6 +166,7 @@ fn t_fsm_278_a_rung_that_cannot_be_lowered_waits_for_a_record() {
 #[test]
 fn t_fsm_278_a_replacement_that_waits_is_taken_back_with_the_hold() {
     let mut trade = Leaving::covered(5, 15);
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     assert_eq!(trade.fills(1, "B", 5), ["cancel 2 REPLACEMENT"]);
     trade.bids(50);
     trade.desk.can_record = false;
@@ -187,6 +188,7 @@ fn t_fsm_278_a_replacement_that_waits_is_taken_back_with_the_hold() {
 #[test]
 fn t_fsm_280_the_cancel_of_a_sell_with_nothing_left_does_not_leave_while_the_exit_is_held() {
     let mut trade = Leaving::covered(5, 15);
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     assert_eq!(trade.fills(1, "B", 5), ["cancel 2 REPLACEMENT"]);
     trade.leaves();
     trade.waits(ACK_TIMEOUT);
@@ -310,14 +312,16 @@ fn t_fsm_280_an_exit_waits_while_the_contract_is_set_apart() {
     assert_eq!(trade.stood(), "RUNG0");
 }
 
-/// An order with the engine's own mark that it has no record of stands in the way whatever becomes
-/// of the sells (ADR-0011). So none of them is ended for an exit that cannot go.
+/// An order with the engine's own mark that cannot be imported stands in the way whatever becomes
+/// of the sells (ADR-0011). So none of them is ended for an exit that cannot go. The engine sends no
+/// order without a price that it knows, so nobody can say what this one is.
 #[test]
 fn t_fsm_280_nothing_is_ended_beside_an_order_that_has_no_record() {
     let is_there = |side, status| {
         let mut report = sell("501", 3);
         report.ids.client_ref = Some("I20000000099".parse().unwrap());
-        report.terms.as_mut().unwrap().side = side;
+        let terms = report.terms.as_mut().unwrap();
+        (terms.side, terms.price) = (side, None);
         told_of(OrderReport { status, ..report })
     };
     for (side, status) in [
@@ -603,7 +607,7 @@ fn t_fsm_281_an_exit_goes_on_only_when_no_cause_is_left() {
 /// The venue said that a target of another trade had ended, and it filled all the same. So that
 /// trade has sold 4 more than it held, and the contract is flat at the broker and in the ledger.
 /// There is nothing to sell for this trade, whatever number it still counts as its own, and the
-/// owner hears of it. M1-35 asks which trade was sold. Run 1016951 of the deep search came here.
+/// owner is asked which trade was sold (13 §1). Run 1016951 of the deep search came here.
 #[test]
 fn t_fsm_280_nothing_is_sold_when_another_trade_has_sold_it_all() {
     let mut trade = Leaving::holding(4, 4);
@@ -630,6 +634,12 @@ fn t_fsm_280_nothing_is_sold_when_another_trade_has_sold_it_all() {
     let share = ledger.get(trade.trade()).unwrap();
     assert_eq!(share.held(), 4);
     assert_eq!(ledger.held(&share.id.exposure).unwrap(), 0);
+    // The owner says that this trade was sold: there is nothing left to do for its exit.
+    let says = What::AssignSale {
+        exec_key: key("L", 1),
+        trade_id: trade.trade(),
+    };
+    assert_eq!(trade.does(says), ["DONE"]);
 }
 
 /// The word of the owner releases nothing, and a sell that is found working under its watch is
@@ -841,6 +851,11 @@ fn t_fsm_303_a_refused_cancel_is_decided_again_every_second() {
 
 const TOO_MUCH: &str = "not sent 3 SELL_WOULD_EXCEED_LONG";
 
+/// The broker sends its position without being asked.
+fn sent(qty: i64) -> What {
+    trade::positions(ReportSource::Stream, &[(CONTRACT, qty)])
+}
+
 /// Order number 3 of the exit waits for its record. It sells the 11 that the ledger has, and an
 /// answer of the broker about its positions can bound it.
 fn of_eleven() -> Leaving {
@@ -871,11 +886,12 @@ fn t_fsm_370_an_order_that_became_too_large_goes_once_more_for_the_room() {
     trade.waits(RUNG_INTERVAL);
     trade.leaves();
     trade.fills(4, "T", 1);
-    assert_eq!(trade.is_cancelled(4, 1), ["sell 10 at 0.47", "RUNG1"]);
-    trade.does(holds(9));
+    // The position of 10 goes on limiting, less the sale (13 §1).
+    assert_eq!(trade.is_cancelled(4, 1), ["sell 9 at 0.47", "RUNG1"]);
+    trade.does(holds(8));
     // The bid rises, and the next one is still not above the one that was refused (T-FSM-068).
     trade.bids(60);
-    let again = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 9 at 0.47"];
+    let again = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 8 at 0.47"];
     assert_eq!(trade.leaves(), again);
 
     // Room for one is room.
@@ -937,9 +953,10 @@ fn t_fsm_281_an_order_without_any_room_goes_as_soon_as_there_is_some() {
     assert_eq!(evidence(&trade, "room_qty"), "0");
     assert_eq!(trade.waits(MINUTE), NOTHING);
     assert_eq!(trade.bids(50), NOTHING);
-    // Until the next answer is here the ledger alone bounds it.
-    assert_eq!(trade.fills(1, "C", 1), ["sell 12 at 0.48", "RUNG0"]);
-    trade.does(holds(5));
+    // That goes on limiting until the next answer is here (13 §1).
+    assert_eq!(trade.fills(1, "C", 1), NOTHING);
+    assert_eq!(trade.does(holds(12)), ["sell 12 at 0.48", "RUNG0"]);
+    trade.does(sent(5));
     let second = ["not sent 4 SELL_WOULD_EXCEED_LONG", &waits];
     assert_eq!(trade.leaves(), second);
     trade.fills(1, "D", 1);
@@ -974,9 +991,10 @@ fn t_fsm_308_a_second_refusal_in_a_row_stays_held() {
     trade.does(holds(0));
     trade.desk.can_record = true;
     assert_eq!(trade.waits(SECOND), std::slice::from_ref(&refused));
-    // Until the next answer is here the ledger alone bounds it.
-    assert_eq!(trade.fills(1, "D", 1), ["sell 13 at 0.48", "RUNG0"]);
-    trade.does(holds(2));
+    // That goes on limiting until the next answer is here (13 §1).
+    assert_eq!(trade.fills(1, "D", 1), NOTHING);
+    assert_eq!(trade.does(holds(13)), ["sell 13 at 0.48", "RUNG0"]);
+    trade.does(sent(2));
     assert_eq!(trade.leaves(), second);
     trade.fills(1, "E", 1);
     trade.does(holds(4));
@@ -1027,8 +1045,8 @@ fn t_fsm_370_a_late_answer_on_the_position_leaves_room_for_some() {
 }
 
 /// The same when the rung works already: it stays where it is, because no lower one has room. Run
-/// 7000405 of the deep search came here. M1-35 asks for the position again. Here the test does it,
-/// and the true answer frees the exit.
+/// 7000405 of the deep search came here. The comparison asks for the position again. Here
+/// the test does it, and the true answer frees the exit.
 #[test]
 fn t_fsm_280_a_late_answer_on_the_position_holds_a_rung_until_the_next_one() {
     let mut trade = Leaving::holding(4, 5);
@@ -1231,4 +1249,36 @@ fn t_fsm_308_an_order_that_is_refused_for_another_reason_stays_held() {
         closed.takes_back("A", 10);
         assert_eq!(closed.stood(), "DONE");
     }
+}
+
+/// 13 §5b: a round is one pass from the first rung. The owner's own order is of none, and what the
+/// engine sells after it is the next one.
+#[test]
+fn each_pass_from_the_first_rung_is_a_round_of_its_own() {
+    let round = |trade: &Leaving| {
+        let exit = trade.desk.account.exit(trade.trade()).unwrap();
+        (exit.round().get(), exit.mark())
+    };
+    let mut trade = guarded(day);
+    trade.bids(48);
+    trade.leaves();
+    // Before its first order and with it.
+    assert_eq!(round(&trade), (1, OrderMark::HardStop));
+    trade.is_cancelled(2, 0);
+    assert_eq!(round(&trade), (1, OrderMark::HardStop));
+    limits(&mut trade, 60);
+    assert_eq!(round(&trade), (1, OrderMark::OwnerLimitExit));
+    trade.exits_by(StopExit::MaxHold);
+    assert_eq!(round(&trade), (2, OrderMark::MaxHold));
+
+    // The order of the owner came first and works, so no round was before.
+    let mut trade = guarded(day);
+    limits(&mut trade, 60);
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    trade.leaves();
+    assert_eq!(trade.stood(), "OWNER_ORDER");
+    assert_eq!(round(&trade), (1, OrderMark::OwnerLimitExit));
+    trade.exits_by(StopExit::MaxHold);
+    assert_eq!(round(&trade), (1, OrderMark::MaxHold));
 }

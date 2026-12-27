@@ -42,7 +42,7 @@ const settings: Settings = {
   groups: [{ key: 'system', label: 'System', sections: [{ key: 'system', label: 'System & profile', icon: 'x', summary: '', total: 2 }] }],
   fields: [field('backups.keep', 'Backups kept', '11'), field('owner.session_hours', 'Stay signed in for', '5'), field('owner.display_name', 'Your name', '1')],
 }
-const shell: Shell = { current: 'config', items: [], params: new URLSearchParams(), go: () => undefined, username: 'o', signOut: () => undefined }
+const shell: Shell = { current: 'config', items: [], params: new URLSearchParams(), go: () => undefined}
 /** The page's own check: every change is fine, unless a test says which one is not. */
 const reviewed = (errors: Readonly<Record<string, string>> = {}) => (changes: Record<string, unknown>) => Promise.resolve({
   ok: true,

@@ -5,6 +5,7 @@ use super::state::{Modes, State};
 use super::{Action, ModeController, permits};
 use intellect_core::enums::{Book, Environment};
 use intellect_core::reason::Reason;
+use intellect_core::trading_types::ManualRoute;
 use std::sync::MutexGuard;
 
 /// The modes stay as they are while this lives, and whoever presses a switch waits for its end.
@@ -26,6 +27,18 @@ impl ModeController {
     pub(crate) fn automated_book(&self) -> Book {
         automated_book(&self.settled().effective())
     }
+
+    /// The book of an order that the owner enters now, and the environment in force (16 §4).
+    pub(crate) fn manual_book(&self) -> (Book, Environment) {
+        let modes = self.settled().effective();
+        (manual_book(&modes), modes.environment)
+    }
+
+    /// How often the modes have changed since the start. Whoever keeps something that holds for one
+    /// version of them compares it.
+    pub(crate) fn version(&self) -> u64 {
+        self.settled().changes()
+    }
 }
 
 impl Gate<'_> {
@@ -33,11 +46,27 @@ impl Gate<'_> {
     pub fn automated_book(&self) -> Book {
         automated_book(&self.0.effective())
     }
+
+    pub fn manual_book(&self) -> Book {
+        manual_book(&self.0.effective())
+    }
+}
+
+/// The route alone decides it. Dry Run is about the automated entries (16 §4).
+fn manual_book(modes: &Modes) -> Book {
+    let (route, account) = match modes.environment {
+        Environment::Paper => (modes.manual_route.paper, Book::Paper),
+        Environment::Live => (modes.manual_route.live, Book::Live),
+    };
+    match route {
+        ManualRoute::Sim => Book::Dry,
+        ManualRoute::Account => account,
+    }
 }
 
 /// No strategy version has a live approval, because no command of this build gives one. So each one
 /// runs in Dry Run in the live environment, whatever the switch says (DRY-11).
-fn automated_book(modes: &Modes) -> Book {
+pub(super) fn automated_book(modes: &Modes) -> Book {
     match (modes.environment, modes.dry_run.paper) {
         (Environment::Paper, false) => Book::Paper,
         (Environment::Paper, true) | (Environment::Live, _) => Book::Dry,
@@ -48,6 +77,26 @@ fn automated_book(modes: &Modes) -> Book {
 mod tests {
     use super::*;
     use storage::read::StoredModes;
+
+    /// 16 §4: whatever Dry Run says, and a live route is the simulator until the owner changes it.
+    #[test]
+    fn the_route_alone_decides_where_an_order_of_the_owner_goes() {
+        for dry_run in [false, true] {
+            let book = |environment, route| {
+                let stored = StoredModes {
+                    environment: Some(environment),
+                    paper_dry_run: Some(dry_run),
+                    paper_manual_route: Some(route),
+                    ..StoredModes::default()
+                };
+                manual_book(&Modes::of(stored, false))
+            };
+            let paper = Environment::Paper;
+            assert_eq!(book(paper, ManualRoute::Account), Book::Paper);
+            assert_eq!(book(paper, ManualRoute::Sim), Book::Dry);
+            assert_eq!(book(Environment::Live, ManualRoute::Account), Book::Dry);
+        }
+    }
 
     #[test]
     fn dry_11_without_a_live_approval_every_entry_of_the_live_environment_is_a_dry_run() {

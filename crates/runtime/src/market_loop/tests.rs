@@ -17,7 +17,7 @@ use intellect_core::config::SettingValue;
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
 use intellect_core::id::{InstallId, PayloadHash};
-use intellect_core::market_types::{HistoryState, Unqualified};
+use intellect_core::market_types::{HistoryState, MarketSnapshot, Unqualified};
 use intellect_core::rule::TimeFrame;
 use market::quotes::qualified;
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ use tracing::Dispatch;
 use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
 use trading::signal::eval::Catalogue;
+use trading::signal::plan::Plan;
+use trading::signal::scan::BarClosed;
 
 const STOPPED_TRADE: &str = include_str!("../../../../testdata/sessions/stopped_trade.txt");
 
@@ -90,7 +92,7 @@ fn prepared(test: &str, text: &str) -> (Prepared, Bars, Arc<JournalWriter>) {
             runs: load.runs,
             accounts: Vec::new(),
         },
-        install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).unwrap(),
+        install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).ok(),
         copied: Vec::new(),
         folder,
         dir,
@@ -116,6 +118,7 @@ fn market(clock: &Arc<VirtualClock>) -> Market {
         player: None,
         not_loaded: None,
         run: None,
+        gives_up: GivesUp::default(),
     }
 }
 
@@ -751,6 +754,7 @@ fn threads(market: Work, store: Work) -> Threads {
         store: Some(spawn(store)),
         ended,
         panics,
+        is_ending: Arc::default(),
     }
 }
 
@@ -796,7 +800,7 @@ fn both_threads_end_when_nobody_can_ask_them_any_more() {
     let registry = Arc::new(Registry::shipped().unwrap());
     let (prepared, bars, journal) = prepared("nobody", day(FIRST));
     let reader = snapshot::tests::Keeps::default();
-    let run = Some((prepared, bars, journal, Box::new(reader) as _));
+    let run = Some((prepared, bars, journal, Box::new(reader) as _, None));
     let started = start(run, None, registry, clock, in_force, session);
     let (to_market, threads) = started.unwrap();
     // It was the first job.
@@ -1095,7 +1099,47 @@ fn after_the_last_message_the_feeds_fall_silent() {
         driven.play_to(second);
         assert_eq!(driven.run().time.ts_ns(), at(9, 29, second));
         assert_eq!(health(&driven), quality, "{second}");
+        // Diagnostics shows how old the last price is by the clock of the day.
+        let shown = driven.answers()[0]["quotes"][0]["age_ms"].clone();
+        let feeds = driven.market.feeds();
+        assert_eq!(feeds[0].instrument, InstrumentId::Spx);
+        assert_eq!(feeds[0].age_ms, u64::try_from(second * 1_000).ok());
+        assert_eq!(json!(feeds[0].age_ms), shown);
     }
+}
+
+/// Who reads such a day would find less in it and hear no error.
+#[test]
+fn a_day_that_is_played_through_is_played_to_its_last_message() {
+    struct Last(Arc<Mutex<TsNs>>);
+
+    impl super::Reader for Last {
+        fn plan(&self) -> Arc<Plan> {
+            Arc::default()
+        }
+
+        fn take(&mut self, market: Arc<MarketSnapshot>, _: Vec<BarClosed>) -> Result<(), RunEnded> {
+            *self.0.lock().unwrap() = market.at;
+            Ok(())
+        }
+    }
+
+    let text = format!("{FIRST}\n@15:59\n59 SPX 5991");
+    let (prepared, _bars, journal) = prepared("through", day(&text));
+    let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;
+    let last = Arc::new(Mutex::new(TsNs(0)));
+    let in_force = InForce::shipped();
+    let through = play_through(
+        (prepared.into_day(), journal, Box::new(Last(last.clone()))),
+        Arc::new(Registry::shipped().unwrap()),
+        Arc::clone(&clock),
+        in_force.clone(),
+        SharedSession::new(clock, in_force),
+        None,
+    );
+    assert_eq!(through, Through::Whole);
+    let last = *last.lock().unwrap();
+    assert!(last.0 >= at(15, 59, 59).0, "{last:?}");
 }
 
 /// A day in which the feed falls silent for longer than a minute, comes back and is lost again.

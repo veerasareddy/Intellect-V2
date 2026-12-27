@@ -176,9 +176,12 @@ fn the_window_leaves_to_the_owner_what_the_owner_manages() {
     assert!(!left_to_the_owner(&trade));
     assert_eq!(at(&mut trade, OPENS), NOTHING);
     assert!(left_to_the_owner(&trade));
-    // One that is handed back inside the window is sold at once.
+    // One that is handed back inside the window is sold at once, which is said before it.
+    let foreseen = trade.desk.account.hand_back(trade.trade());
     let mut handed_back = trade.copy();
     assert_eq!(sets(&mut handed_back, Policy::SystemManaged), CLEARS);
+    let mark = handed_back.exit().mark();
+    assert_eq!(foreseen, Some(HandBack { due: Some(mark) }));
     assert!(!left_to_the_owner(&handed_back));
     // One that holds nothing any more is nobody's.
     trade.fills(2, "S", 10);
@@ -193,6 +196,28 @@ fn the_window_leaves_to_the_owner_what_the_owner_manages() {
     trade.arrives(3);
     assert_eq!(sets(&mut trade, USER_MANAGED), ends);
     assert!(left_to_the_owner(&trade));
+    // No rule of its shield is due, so it is the window alone that would sell it.
+    let due = Some(OrderMark::LiquidationWindow);
+    let foreseen = trade.desk.account.hand_back(trade.trade());
+    assert_eq!(foreseen, Some(HandBack { due }));
+    // After the close nothing is sold any more.
+    let mut late = trade.copy();
+    at(&mut late, CLOSE);
+    assert_eq!(late.desk.account.hand_back(late.trade()), None);
+    let before = trade.desk.now;
+    at(&mut trade, before + SECOND);
+    sets(&mut trade, Policy::SystemManaged);
+    assert_eq!(trade.exit().mark(), OrderMark::LiquidationWindow);
+}
+
+/// The window only sells, so nothing is said about a short.
+#[test]
+fn a_short_is_not_sold_by_a_hand_back() {
+    let mut trade = with_a_window(Leaving::short());
+    trade.is_cancelled(3, 2);
+    sets(&mut trade, USER_MANAGED);
+    at(&mut trade, OPENS);
+    assert_eq!(trade.desk.account.hand_back(trade.trade()), None);
 }
 
 /// Only a class that ends in cash can be held for that, and only when the version of its strategy
@@ -211,8 +236,13 @@ fn the_window_leaves_what_is_held_until_the_settlement() {
     assert_eq!(at(&mut held, OPENS), NOTHING);
     // Its entry works on, and its rules and its target too.
     assert_eq!(held.order(1).wanted_dead_by(), None);
-    assert_eq!(buys(&mut held, "B", 2), ["cancel 2 REPLACEMENT"]);
+    assert_eq!(buys(&mut held, "B", 2), ["lower 2 to 6 at 1.50"]);
     assert!(!left_to_the_owner(&held));
+    // Nor would the window sell it after a hand-back.
+    let mut taken = held.copy();
+    sets(&mut taken, USER_MANAGED);
+    let foreseen = taken.desk.account.hand_back(taken.trade());
+    assert!(foreseen.is_none_or(|it| it.due.is_none()), "{foreseen:?}");
     let contract = SPX_CALL.parse().unwrap();
     let now = TsNs(START + held.desk.now);
     let quote = ladder::bid_of(48, Some(now), now);

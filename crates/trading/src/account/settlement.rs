@@ -9,10 +9,12 @@ use intellect_core::contract::{
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{EventId, TradeId};
 use intellect_core::num::{Money, Px, Qty};
+use intellect_core::scope::ExecKey;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     Delivery, ExpiryOutcome, ExpiryReport, SettlementPrice, SettlementSource,
 };
+use std::slice;
 
 /// What the broker has said about a position that ended.
 #[derive(Clone, Debug)]
@@ -203,6 +205,15 @@ pub(super) struct Judged {
     pub(super) differs: Option<Qty>,
 }
 
+/// An outcome that is not booked, or not all of it.
+#[derive(Clone, Copy)]
+struct Open<'a> {
+    outcome: &'a Outcome,
+    ending: Option<Ending>,
+    /// What no trade has of it.
+    qty: i64,
+}
+
 /// Judges the outcomes of a contract that are not booked yet, the long side and the short one each
 /// by itself.
 pub(super) fn judge(
@@ -224,7 +235,11 @@ pub(super) fn judge(
         let booked = ledger.ended_by(&outcome.report.key);
         let ended: i64 = booked.iter().map(|(_, qty)| qty).sum();
         if booked.is_empty() || ended != outcome.report.qty.get() {
-            open.push((outcome, ending));
+            open.push(Open {
+                outcome,
+                ending,
+                qty: ledger.left_of(&outcome.report),
+            });
             continue;
         }
         // It corrects the price of what is booked, and takes nothing from anybody.
@@ -246,7 +261,7 @@ pub(super) fn judge(
         let mut holders = ledger.holders(exposure);
         holders.retain(|(_, qty)| is_of_side(*qty));
         let mut ended = open.clone();
-        ended.retain(|(outcome, _)| is_of_side(outcome.report.qty.get()));
+        ended.retain(|it| is_of_side(it.qty));
         if !ended.is_empty() {
             let divided = divide(&holders, &ended);
             fits &= divided.is_some() && side != 0;
@@ -256,7 +271,7 @@ pub(super) fn judge(
     if !ledger.can_end(&parts) {
         parts.clear();
     }
-    let ended = open.iter().map(|(outcome, _)| outcome.report.qty.get());
+    let ended = open.iter().map(|it| it.qty);
     let ended = Qty::new(ended.fold(0, i64::saturating_add));
     Judged {
         parts,
@@ -264,32 +279,61 @@ pub(super) fn judge(
     }
 }
 
+/// The part of this outcome that a trade gets because the owner says that it was its: no more than
+/// it holds and than is left. `None` while the outcomes do not fit what the trades hold, or the
+/// value of this one is not known: then nothing is booked, whoever says it (ADR-0051, point 6).
+pub(super) fn named(
+    (key, trade_id): (&ExecKey, TradeId),
+    exposure: &ExposureKey,
+    ledger: &Ledger,
+    series: &OptionSeries,
+    official_close: Option<Px>,
+) -> Option<Part> {
+    let judged = judge(exposure, ledger, series, official_close);
+    if judged.differs.is_some() {
+        return None;
+    }
+    let mut outcomes = ledger.outcomes().iter();
+    let outcome = outcomes.find(|it| it.report.key == *key)?;
+    if outcome.exposure().as_ref() != Some(exposure) {
+        return None;
+    }
+    let mut holders = ledger.holders(exposure).into_iter();
+    let (_, held) = holders.find(|(holder, _)| *holder == trade_id)?;
+    let left = ledger.left_of(&outcome.report);
+    if held.signum() != left.signum() {
+        return None;
+    }
+    let part = Part {
+        trade_id,
+        outcome: outcome.clone(),
+        ending: Ending::of(&outcome.report, series, official_close)?,
+        qty: left.signum() * left.abs().min(held.abs()),
+    };
+    ledger.can_end(slice::from_ref(&part)).then_some(part)
+}
+
 /// Divides the outcomes of one side among the trades that hold it: each closes its own quantity at
 /// the same price. `None` when the quantities differ. Nobody has a part while a value is not known,
 /// or while several trades hold the contract and it did not end alike for all: then only the owner
 /// can say whose which is (ADR-0051).
-fn divide(
-    holders: &[(TradeId, i64)],
-    outcomes: &[(&Outcome, Option<Ending>)],
-) -> Option<Vec<Part>> {
+fn divide(holders: &[(TradeId, i64)], outcomes: &[Open<'_>]) -> Option<Vec<Part>> {
     let held: i64 = holders.iter().map(|(_, qty)| qty).sum();
-    let ended = outcomes.iter().map(|(outcome, _)| outcome.report.qty.get());
+    let ended = outcomes.iter().map(|it| it.qty);
     if ended.fold(0, i64::saturating_add) != held {
         return None;
     }
     let mut parts = Vec::new();
-    let alike = |(_, ending): &(_, Option<Ending>)| {
-        outcomes.first().is_some_and(|(_, first)| ending == first)
-    };
-    if holders.len() > 1 && !outcomes.iter().all(alike) {
+    let first = outcomes.first().and_then(|it| it.ending);
+    if holders.len() > 1 && outcomes.iter().any(|it| it.ending != first) {
         return Some(parts);
     }
     let mut holders = holders.to_vec();
-    for (outcome, ending) in outcomes {
-        let Some(ending) = *ending else {
+    for it in outcomes {
+        let Some(ending) = it.ending else {
             return Some(Vec::new());
         };
-        let mut left = outcome.report.qty.get();
+        let mut left = it.qty;
         for (trade_id, holds) in &mut holders {
             let qty = left.signum() * left.abs().min(holds.abs());
             if qty == 0 {
@@ -299,7 +343,7 @@ fn divide(
             *holds -= qty;
             parts.push(Part {
                 trade_id: *trade_id,
-                outcome: (*outcome).clone(),
+                outcome: it.outcome.clone(),
                 ending,
                 qty,
             });

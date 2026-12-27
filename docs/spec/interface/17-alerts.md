@@ -37,7 +37,7 @@ canonical key of §8 from the first day. The task that raises a key writes its i
 | The alerts of the ladder and of protection | §3 says so ("Open while its cause stands") |
 | `order.unknown`, `order.marketable_not_filled` | The order has left UNKNOWN; it has filled or ended |
 | `venue.disconnected`, `reconcile.mismatch` | The venue is READY again, is unlinked or is not enabled any more; the mismatch is resolved |
-| `marketdata.stale`, `recorder.stopped`, `doctor.warning` | The feed is LIVE or the instrument is disabled; the recorder writes again or the session has ended; the check passes |
+| `marketdata.stale`, `recorder.stopped`, `doctor.warning` | The feed is LIVE or the instrument is disabled; the recorder writes again or the session has ended; the check passes, and for the free disk space also when its WARN becomes FAIL or its FAIL becomes WARN (§3) |
 | `safety.halted`, `safety.degraded` | The owner's Resume; the block it names has ended |
 | `journal.flush_lag`, `latency.breach` and every other value of 20 | The value is back at its target |
 
@@ -59,6 +59,10 @@ cannot fill the list, and a CRITICAL alert always shows.
 
 **Acknowledged** means "I have seen it". It ends the repeats and takes the alert out of the count. It
 changes no order, no block and no state, and the alert stays in the list.
+It is about the text that the owner has read (ADR-0058). The page sends the count that it showed with that text, `times`. When the alert has got a new text or
+severity since that count, or has opened again, the acknowledgement is refused with `ALERT_CHANGED`, the alert goes on waiting, and the page shows the new
+text. A mere repeat raises the count and is no change. After a restart the engine does not know when the text last changed. So until the next change it
+takes the count that the alert had at the start as the moment of the last change.
 
 **A CRITICAL alert waits for the owner until it is acknowledged,** also when its cause has gone; it then says
 since when it is over, and it is not repeated. No setting changes that: `alerts.critical.ack_required`
@@ -137,7 +141,6 @@ query: nothing is deleted, here or in the journal.
 | `marketdata.recovered` | INFO | info | in-app | — |
 | `mode.dry_run_changed` | WARNING | info | in-app, Telegram | — |
 | `config.applied` | INFO | info | in-app | — |
-| `config.rejected` | WARNING | info | in-app | — |
 | `owner.password_recovered` | CRITICAL | critical | in-app, Telegram, email | that it was the owner |
 | `wealth.milestone` | INFO | info | in-app, email | — |
 | `update.applied` | INFO | info | in-app | — |
@@ -164,7 +167,8 @@ The safety, approval, sizing and recorder keys come from the states added on 202
 |---|---|---|
 | `safety.halted` | A HALT-tier invariant fired and the HALTED state latched; the message names the cause | REQ-SAF-002, 16 §7 |
 | `safety.resumed` | The owner's re-authenticated Resume command was accepted | REQ-SAF-002 |
-| `safety.degraded` | The safety state changed from NORMAL to DEGRADED; the message names the scope and the reason. The scope can be one wealth plan in one environment (`PLAN_CAPITAL_UNKNOWN`, 16 §7) | REQ-SAF-001, REQ-SAF-003 |
+| `safety.degraded` | A block of 16 §7 begins whose cause has no alert of its own ("A block and its alert", below, ADR-0058); the message names the scope and the reason. The scope can be one wealth plan in one environment (`PLAN_CAPITAL_UNKNOWN`, 16 §7) | REQ-SAF-001, REQ-SAF-003 |
+| `venue.disconnected` | Also: the broker refused the sign-in (08 T-FSM-078). The message says so (ADR-0058) | 08 §Venue connection |
 | `strategy.live_approved` | The owner approved one strategy version for live entries; the message names the version | REQ-RSH-006, 16 §8 |
 | `strategy.not_live_approved_entry_refused` | A live entry of a version without approval was refused with `STRATEGY_NOT_LIVE_APPROVED`; the version keeps running in Dry Run | REQ-RSH-006 |
 | `risk.size_below_one_contract` | Sizing rounded down to less than one contract, or the free capital of the lane's wealth plan was less than one contract needs, and the Decision ended as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`; the message names both quantities and which one decided | REQ-RSK-003, 30 §3a |
@@ -175,6 +179,28 @@ The safety, approval, sizing and recorder keys come from the states added on 202
 | `engine.unplanned_stop` | A start finds that the run before did not end by a planned stop (10 §2). It is raised when the protection sweep has ended or as soon as a venue cannot be reached, at the latest before this run writes its own mark, and says: no record since the time of the last record, and each position that had no engine-side stop since then. A lot that only waits for settlement counts as nothing open | REQ-REL-013, 10 §2 |
 | `engine.instance_lock_lost` | The lock file was deleted or replaced while the app runs. The message says that no new entry is taken, that exits go on, to look whether another Intellect window is open on this data and to close that one, and to quit and open the app again when it suits (ADR-0056) | REQ-REL-016, 21 §3 |
 | `journal.log_set_aside` | A start found a log of the database that could not be read whole. The message says that the newest records may be missing, also a kill switch, a halt or a lowered limit; to check these settings and to compare the positions with the broker's own app; that no new trade is taken until the owner presses Resume; that a limit can be changed only after that, so when one has to be lowered again, to engage the kill switch first, press Resume, then lower the limit, then release the kill switch; and the name of the file that was put aside, which is to be kept. When it could not be put aside, the message says that instead (ADR-0056) | 10 §4 |
+
+**A block and its alert (ADR-0058).** DEGRADED is worked out from the blocks that stand and has no record of its own. So its alert comes from the cause of
+the block, once per cause and scope, and most causes have an alert already:
+
+| Cause of 16 §7 | Its alert |
+|---|---|
+| Feed STALE or DOWN | `marketdata.stale` |
+| Option history below the gate | `marketdata.history_incomplete.v1` (§8) |
+| An order UNKNOWN, or a late-fill watch | `order.unknown` |
+| Reconciliation mismatch | `reconcile.mismatch` |
+| Sell overlap; spread leg exposure | `protection.sell_overlap` or `protection.over`; `spread.leg_exposure` |
+| `wealth_drift` is not zero | `wealth.capital.discrepancy.v1` (§8) |
+| Venue not READY | `venue.disconnected` |
+| Free disk space at the critical limit, or not measured | `doctor.warning`. The FAIL of the disk is a cause of its own beside its WARN: when the block begins, the alert of the warning closes and a new one opens. It says that no new trade is opened and that exits go on |
+| The lock file was taken away | `engine.instance_lock_lost` |
+| An execution whose money cannot be booked, a fill booked twice, more sold than held, an allocation that does not fit the ledger, a broker summary that is too old, committed risk above the capital, every other cause of `PLAN_CAPITAL_UNKNOWN`, the requirements of UNATTENDED_ALWAYS_ON that are not met (25 §10) | `safety.degraded` |
+| A quote that is not good enough, on a contract with exposure or a pending entry (16 §7) | `safety.degraded`, with the contract as its scope |
+| A quote that is not good enough, on any other contract | None. It makes nothing DEGRADED, and the Decision or the ticket names it |
+| The kill switch, a start or a planned stop that runs | None. The owner did it, or sees it |
+
+Like every other value of 20, a cause of `safety.degraded` is judged from what is stored, and the record of the alert is the only one that is written for it.
+A quote and the mains power are not stored. They are judged where they are held, like a measured value of 20.
 
 `strategy.approved` is a different event: the signal pipeline accepted a setup. It says nothing
 about the owner's live approval.
@@ -332,7 +358,7 @@ the 37 have no V1 equivalent.
 | 30 | `wealth.plan.milestone.v1` (TPL-WEALTH-PLAN-MILESTONE) | INFO | wealth.milestone | — |
 | 31 | `wealth.capital.discrepancy.v1` (TPL-WEALTH-CAPITAL-DISCREPANCY) | CRITICAL | — (new; wealth_drift invariant; names the plan and the environment, and says that automated entries on it are blocked, 16 §7) | — |
 | 32 | `config.version.activated.v1` (TPL-CONFIG-VERSION-ACTIVATED) | INFO | config.applied | — |
-| 33 | `config.version.rejected.v1` (TPL-CONFIG-VERSION-REJECTED) | WARNING | config.rejected | — |
+| 33 | `config.version.rejected.v1` (TPL-CONFIG-VERSION-REJECTED) | WARNING | — (never raised: the page that asked gets the refusal with its reason, and nothing has changed, ADR-0058) | — |
 | 34 | `security.broker_credential.revoked.v1` (TPL-SECURITY-BROKER_CREDENTIAL-REVOKED) | CRITICAL | — (new) | — |
 | 35 | `engine.reconciliation.incomplete.v1` (TPL-ENGINE-RECONCILIATION-INCOMPLETE) | CRITICAL | reconcile.mismatch | orphan_protected |
 | 36 | `engine.update.failed.v1` (TPL-ENGINE-UPDATE-FAILED) | WARNING | update.rolled_back | — |
@@ -358,7 +384,7 @@ as §12.2 allows):
 | `marketdata.history_recovered.v1` | INFO | REQ-MD-022; readiness back at the gate |
 | `safety.halted.v1` | CRITICAL | REQ-SAF-002; a HALT-tier invariant fired |
 | `safety.resumed.v1` | INFO | REQ-SAF-002; the owner's Resume command |
-| `safety.degraded.v1` | WARNING | REQ-SAF-001; NORMAL to DEGRADED with scope and reason |
+| `safety.degraded.v1` | WARNING | REQ-SAF-001; a block whose cause has no alert of its own, with scope and reason (§3, ADR-0058) |
 | `strategy.live_approved.v1` | INFO | REQ-RSH-006; the owner's approval of one strategy version |
 | `strategy.not_live_approved_entry_refused.v1` | INFO | REQ-RSH-006; `STRATEGY_NOT_LIVE_APPROVED` |
 | `risk.size_below_one_contract.v1` | INFO | REQ-RSK-003; `SIZE_BELOW_ONE_CONTRACT` |

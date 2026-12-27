@@ -50,6 +50,12 @@ fn age_ms<T>(value: &Timed<T>, now: TsNs) -> u64 {
     u64::try_from(age(value, now).as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Of the last price of an instrument. An index has no other.
+pub(super) fn age_of_last(books: Option<&Books>, of: InstrumentId, now: TsNs) -> Option<u64> {
+    let last = books?.quotes.values(&SeriesKey::Instrument(of)).last;
+    last.map(|last| age_ms(&last, now))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct QuoteShown {
     instrument: InstrumentId,
@@ -301,8 +307,19 @@ impl Shown {
             | Topic::Config
             | Topic::Mode
             | Topic::Safety
+            | Topic::Alerts
+            | Topic::Health
+            | Topic::Latency
             | Topic::Studio
-            | Topic::Events => Err(Refusal::unknown_id("topic", topic.to_string())),
+            | Topic::Events
+            | Topic::Orders
+            | Topic::Positions
+            | Topic::Protection
+            | Topic::Trades
+            | Topic::Receipts
+            | Topic::Decisions
+            | Topic::Scanners
+            | Topic::Risk => Err(Refusal::unknown_id("topic", topic.to_string())),
             Topic::Player => Ok(Self::Player(player.clone())),
             Topic::Quotes(symbol) => Ok(Self::Quote(QuoteShown::of(books, instrument(symbol)?))),
             Topic::Chain(symbol, expiry) => {

@@ -9,7 +9,8 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 
 const PASSWORD: &str = "correct horse battery";
-const SCANNER: &str = "spy_move_put_5m";
+/// The stored session has SPX, so this one has a preview.
+const SCANNER: &str = "spx_oss_call_2m";
 const LEDGER: HaltCause = HaltCause::LedgerUnbalancedEntries;
 
 fn made(engine: &Engine, n: u32) -> String {
@@ -31,7 +32,11 @@ pub(super) fn ready(engine: &Engine, n: u32, operation: &str) -> Value {
     let version = json!({"id": id, "version": 2});
     match operation {
         "studio.create" => json!({"kind": "SCANNER", "name": "Mine"}),
-        "studio.duplicate" | "studio.archive" => one,
+        "studio.duplicate" | "studio.archive" | "studio.preview" => one,
+        "studio.apply" => {
+            let shown = send(engine, &command(n + 1, "studio.preview", one.clone()));
+            json!({"id": id, "draft_hash": shown["draft_hash"], "base_version": null})
+        }
         "studio.save_draft" => json!({"id": id, "base_version": null, "body": body()}),
         "studio.rename" => json!({"id": id, "name": "Mine"}),
         "studio.validate" => json!({"id": id, "draft_version": 1}),
@@ -62,10 +67,10 @@ fn state(engine: &Engine, id: &str) -> Value {
     send(engine, &call("studio.definition", json!({"id": id})))["state"].take()
 }
 
-/// 16 §7. A resume brings something into the plan, as a config apply does. Everything else takes
-/// from it or leaves it.
+/// 16 §7. An apply and a resume bring something into the plan, as a config apply does. Everything
+/// else takes from it or leaves it.
 #[test]
-fn t_saf_001_in_a_halt_the_studio_does_everything_but_a_resume() {
+fn t_saf_001_in_a_halt_the_studio_does_everything_but_an_apply_and_a_resume() {
     let temp = Temp::new("halted-studio");
     let engine = temp.start();
     create_owner(&engine, 0);
@@ -84,7 +89,11 @@ fn t_saf_001_in_a_halt_the_studio_does_everything_but_a_resume() {
             let evidence = json!({"halt_reason": "ledger_unbalanced_entries"});
             assert_eq!(answer["evidence"], evidence);
             let scanner = body["id"].as_str().unwrap();
-            assert_eq!(state(&engine, scanner), "PAUSED");
+            let before = match operation.name {
+                "studio.apply" => "DRAFT",
+                _ => "PAUSED",
+            };
+            assert_eq!(state(&engine, scanner), before);
             refused.push(operation.name);
             engine.modes.healthy(LEDGER);
         }
@@ -100,7 +109,7 @@ fn t_saf_001_in_a_halt_the_studio_does_everything_but_a_resume() {
             assert_eq!(state(&engine, body["id"].as_str().unwrap()), "ACTIVE");
         }
     }
-    assert_eq!(refused, ["studio.resume"]);
+    assert_eq!(refused, ["studio.apply", "studio.resume"]);
 }
 
 fn password() -> Option<Reauth> {

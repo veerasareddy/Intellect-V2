@@ -200,6 +200,7 @@ fn market_at<const N: usize>(at: TsNs, states: [InstrumentState; N]) -> MarketSn
     MarketSnapshot {
         at,
         instruments: instruments.into(),
+        is_day_over: false,
     }
 }
 

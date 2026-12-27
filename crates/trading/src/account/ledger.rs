@@ -19,7 +19,7 @@ use intellect_core::enums::{Book, Side};
 use intellect_core::event::{AllocationChanged, Event, LedgerEntryPosted};
 use intellect_core::fees::{FeeSchedule, Fill};
 use intellect_core::id::{OrderId, TradeId};
-use intellect_core::num::{Money, Px, Qty};
+use intellect_core::num::{Money, Px, Qty, average_price};
 use intellect_core::scope::{AccountRef, ExecKey};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
@@ -112,6 +112,8 @@ struct Execution {
 enum Source {
     Order(OrderId),
     Expiry(Ending),
+    /// A sale at the broker that no order of the engine has made (13 §1).
+    Other,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +232,251 @@ impl Ledger {
             .or_else(|| shares.reduce(i64::saturating_add))
     }
 
+    /// The sales in the contract that can be of a trade and of which nobody knows whose they are,
+    /// and how much of each is in no trade. What is held falls by them at once, and what each trade
+    /// holds only when it is known which one it was.
+    pub(super) fn sales_of_nobody(
+        &self,
+        exposure: &ExposureKey,
+    ) -> impl Iterator<Item = (&ExecutionReport, i64)> {
+        let all = self.last_unmatched(&exposure.account);
+        let sales = all.filter(|it| sold_in(&it.report).as_ref() == Some(exposure));
+        let sales = sales.filter(|it| self.sellers(exposure, it).next().is_some());
+        let open = sales.map(|it| (&it.report, self.open_of(&it.report)));
+        open.filter(|(_, qty)| *qty > 0)
+    }
+
+    /// What the trades say that they hold of a contract. One that has sold more than it held says
+    /// nothing while another one holds some: the rest of its sale is of no trade (13 §1).
+    pub(super) fn allocated(&self, exposure: &ExposureKey) -> i64 {
+        let held = self.held(exposure).unwrap_or(0);
+        let live = self.in_exposure(exposure).filter(|it| !it.is_over);
+        let positive: i64 = live.map(|it| it.held().max(0)).sum();
+        if positive == 0 {
+            held
+        } else {
+            positive.max(held)
+        }
+    }
+
+    /// The sale of this name when a trade has sold more with it than it held: the trade, and how
+    /// much was too many.
+    pub(super) fn oversold(&self, key: &ExecKey) -> Option<(ExposureKey, TradeId, i64)> {
+        let mut live = self.allocations.iter().filter(|it| !it.is_over);
+        live.find_map(|it| {
+            let part = it.part(key)?;
+            let qty = it.held().max(part.qty);
+            let is_it = matches!(part.source, Source::Order(_)) && qty < 0;
+            let exposure = || it.id.exposure.clone();
+            is_it.then(|| (exposure(), it.id.trade_id, -qty))
+        })
+    }
+
+    /// The contracts with a sale of nobody, and those in which a trade has sold what another one
+    /// holds, each once.
+    pub(super) fn sold_by_nobody(&self, account: &AccountRef) -> Vec<ExposureKey> {
+        let mut all: Vec<ExposureKey> = Vec::new();
+        let short = self.allocations.iter().filter(|it| it.held() < 0);
+        for exposure in short.map(|it| &it.id.exposure) {
+            let is_oversold = self.allocated(exposure) != self.held(exposure).unwrap_or(0);
+            if is_oversold && !all.contains(exposure) {
+                all.push(exposure.clone());
+            }
+        }
+        for sale in self.last_unmatched(account) {
+            if let Some((exposure, _)) = self.unassigned(&sale.report.key)
+                && !all.contains(&exposure)
+                && self.sellers(&exposure, sale).next().is_some()
+            {
+                all.push(exposure);
+            }
+        }
+        all
+    }
+
+    /// The trades that this can be a sale of, the oldest first, and what each holds. A trade that
+    /// bought nothing until after the sale is none.
+    fn sellers(
+        &self,
+        exposure: &ExposureKey,
+        sale: &Unmatched,
+    ) -> impl Iterator<Item = (TradeId, i64)> {
+        let at = sale.report.venue_ts.unwrap_or(sale.heard);
+        let had_some = move |it: &&Allocation| {
+            let mut bought = it.executions.iter().filter(|it| it.qty > 0);
+            !it.is_over && it.held() > 0 && bought.any(|it| it.ts.0 <= at.0)
+        };
+        let sellers = self.in_exposure(exposure).filter(had_some);
+        sellers.map(|it| (it.id.trade_id, it.held()))
+    }
+
+    /// What of an execution that no order has taken is in no trade.
+    pub(super) fn open_of(&self, report: &ExecutionReport) -> i64 {
+        let parts = self
+            .allocations
+            .iter()
+            .filter_map(|it| it.part(&report.key));
+        let taken = parts.filter(|it| it.source == Source::Other);
+        let taken: i64 = taken.map(|it| it.qty.abs()).sum();
+        (report.qty.get() - taken).max(0)
+    }
+
+    /// The sale of this name, when something of it is in no trade: its contract, and how much. One
+    /// that contradicts an execution of an order is no sale of somebody else.
+    pub(super) fn unassigned(&self, key: &ExecKey) -> Option<(ExposureKey, i64)> {
+        if self.order_of(key).is_some() {
+            return None;
+        }
+        let mut all = self.last_unmatched(key.account());
+        let report = &all.find(|it| is_same(&it.report.key, key))?.report;
+        let open = self.open_of(report);
+        sold_in(report).filter(|_| open > 0).zip(Some(open))
+    }
+
+    /// A sale in the contract of which arithmetic says whose it is, with that trade and the
+    /// quantity: only one can have sold it, or everything is sold (13 §1).
+    pub(super) fn whose(&self, exposure: &ExposureKey) -> Option<(ExecKey, TradeId, i64)> {
+        let sold: i64 = self.sales_of_nobody(exposure).map(|(_, qty)| qty).sum();
+        let is_all = sold >= self.held(exposure).unwrap_or(0);
+        let mut sales = self.last_unmatched(&exposure.account);
+        sales.find_map(|it| {
+            let key = &it.report.key;
+            let (_, open) = self.unassigned(key).filter(|(of, _)| of == exposure)?;
+            let mut sellers = self.sellers(exposure, it);
+            let (trade_id, held) = sellers.next()?;
+            let is_its = is_all || sellers.next().is_none();
+            is_its.then(|| (key.clone(), trade_id, open.min(held)))
+        })
+    }
+
+    /// Takes so many of a sale out of what the trade holds: of one that no order has made, or of
+    /// one with which another trade has sold too much. The first event says how many. No other
+    /// record does, so the others follow from it, each for its trade.
+    pub(super) fn assign(
+        &mut self,
+        key: &ExecKey,
+        trade_id: TradeId,
+        qty: i64,
+    ) -> Vec<(TradeId, Event)> {
+        let from = self.oversold(key).map(|(_, from, _)| from);
+        let lent = from.and_then(|from| self.get(from)?.part(key)).cloned();
+        let last = self
+            .last_unmatched(key.account())
+            .find(|it| is_same(&it.report.key, key));
+        let of_nobody = last.map(|Unmatched { report, heard }| {
+            let px = self.bookable_px(&[trade_id], report);
+            Execution {
+                source: Source::Other,
+                first: report.key.clone(),
+                key: report.key.clone(),
+                is_sell: true,
+                qty: 0,
+                px,
+                counted_px: px,
+                ts: report.venue_ts.unwrap_or(*heard),
+                posted: None,
+                fees: None,
+            }
+        });
+        let of_an_order = lent.clone().map(|part| Execution {
+            source: Source::Other,
+            posted: None,
+            fees: None,
+            ..part
+        });
+        let sale = of_an_order.or(of_nobody);
+        let Some((sale, allocation)) = sale.zip(self.get_mut(trade_id)) else {
+            return Vec::new();
+        };
+        let known = allocation.part(key).map_or(0, |it| it.qty);
+        let mut follows = allocation.takes(Execution {
+            qty: known - qty,
+            ..sale
+        });
+        follows.rotate_right(1);
+        let mut follows: Vec<_> = follows.into_iter().map(|it| (trade_id, it)).collect();
+        if let Some((from, part)) = from.zip(lent)
+            && let Some(allocation) = self.get_mut(from)
+        {
+            let qty = part.qty + qty;
+            let now = allocation.takes(Execution { qty, ..part });
+            follows.extend(now.into_iter().map(|it| (from, it)));
+        }
+        follows
+    }
+
+    /// Lets the trades follow a correction of a sale that they have parts of. One that has ended
+    /// keeps its part.
+    fn correct(&mut self, report: &ExecutionReport) -> Vec<(TradeId, Event)> {
+        let part_in = |it: &Allocation| {
+            let part = it.part(&report.key);
+            part.filter(|it| it.source == Source::Other).cloned()
+        };
+        let all = self.allocations.iter();
+        let all = all.filter_map(|it| Some((it.id.trade_id, it.is_over, part_in(it)?)));
+        let (ended, open): (Vec<_>, Vec<_>) = all.partition(|(_, is_over, _)| *is_over);
+        let sold = -signed(report).min(0);
+        let mut left = sold + ended.iter().map(|(_, _, part)| part.qty).sum::<i64>();
+        let mut follows = Vec::new();
+        for (trade_id, _, part) in open {
+            let px = self.bookable_px(&[trade_id], report);
+            let qty = part.qty.max(-left.max(0));
+            left += qty;
+            if let Some(allocation) = self.get_mut(trade_id) {
+                let now = allocation.takes(Execution {
+                    key: report.key.clone(),
+                    qty,
+                    px,
+                    counted_px: px.or(part.counted_px),
+                    ..part
+                });
+                follows.extend(now.into_iter().map(|event| (trade_id, event)));
+            }
+        }
+        follows
+    }
+
+    /// Whether the trades took it for a sale of somebody else, and all of them can give it back.
+    fn is_lent(&self, key: &ExecKey) -> bool {
+        let of_it = |it: &Allocation| it.part(key).is_some_and(|it| it.source == Source::Other);
+        let mut all = self.allocations.iter().filter(|it| of_it(it)).peekable();
+        all.peek().is_some() && all.all(|it| !it.is_over)
+    }
+
+    /// Whether an order can still take this execution.
+    pub(super) fn can_be_taken(&self, key: &ExecKey) -> bool {
+        !self.has(key) || self.is_lent(key) && self.order_of(key).is_none()
+    }
+
+    /// Takes what this order has sold back from the trades that it was given to.
+    pub(super) fn give_back(&mut self, key: &ExecKey, order_id: OrderId) -> Vec<(TradeId, Event)> {
+        let mut follows = Vec::new();
+        if !self.is_lent(key) {
+            return follows;
+        }
+        for allocation in &mut self.allocations {
+            let part = allocation.part(key).cloned();
+            if let Some(part) = part.filter(|it| it.source == Source::Other) {
+                let now = allocation.takes(Execution {
+                    source: Source::Order(order_id),
+                    qty: 0,
+                    ..part
+                });
+                let trade_id = allocation.id.trade_id;
+                follows.extend(now.into_iter().map(|event| (trade_id, event)));
+            }
+        }
+        follows
+    }
+
+    /// What is held of the contract by the executions alone. No sale of nobody can be of more than
+    /// the trades hold.
+    pub(super) fn long(&self, exposure: &ExposureKey) -> i64 {
+        let sales: i64 = self.sales_of_nobody(exposure).map(|(_, qty)| qty).sum();
+        let held = self.held(exposure).unwrap_or(0);
+        held - sales.min(held.max(0))
+    }
+
     /// The trades that hold something of a contract, and how much.
     pub(super) fn holders(&self, exposure: &ExposureKey) -> Vec<(TradeId, i64)> {
         let holders = self.in_exposure(exposure).filter(|it| !it.is_over);
@@ -272,6 +519,23 @@ impl Ledger {
         parts.map(|part| part.qty).sum()
     }
 
+    /// Whether an execution in this contract counts whose money cannot be booked (09 §3).
+    pub(super) fn lacks_money(&self, exposure: &ExposureKey) -> bool {
+        let executions = self.in_exposure(exposure).flat_map(|it| &it.executions);
+        executions
+            .into_iter()
+            .any(|it| it.qty != 0 && it.px.is_none())
+    }
+
+    /// The time of the last execution that is booked.
+    pub(super) fn last_execution(&self) -> Option<TsNs> {
+        let last = self
+            .allocations
+            .iter()
+            .filter_map(|it| it.executions.last());
+        last.map(|it| it.ts).max_by_key(|it| it.0)
+    }
+
     /// Takes an execution of an order for the trades that share it: the trade of the order and
     /// those that continue it, the newest last.
     pub(super) fn book(
@@ -284,7 +548,11 @@ impl Ledger {
         let newest = *chain.last()?;
         let px = self.bookable_px(chain, report);
         let parts = || self.of_chain(chain).filter_map(|it| it.part(&report.key));
-        let corrects = parts().map(|part| part.key.correction_seq()).max();
+        let earlier = parts().map(|part| part.key.correction_seq());
+        // One that was given back has the same number.
+        let corrects = earlier
+            .filter(|seq| *seq < report.key.correction_seq())
+            .max();
         // What it corrects can still wait for an order, and has the time of the execution.
         let waiting = self.unmatched.iter();
         let own = waiting.filter(|it| is_at_least(&report.key, &it.report.key));
@@ -406,6 +674,14 @@ impl Ledger {
         parts.filter(|(_, qty)| *qty != 0).collect()
     }
 
+    /// What no trade has of an outcome. The parts of an earlier report of it take nothing away: this
+    /// one stands in its place.
+    pub(super) fn left_of(&self, end: &ExpiryReport) -> i64 {
+        let parts = self.allocations.iter().filter_map(|it| it.part(&end.key));
+        let own = parts.filter(|part| part.key == end.key);
+        end.qty.get() + own.map(|part| part.qty).sum::<i64>()
+    }
+
     /// Whether every amount of these ends fits the journal.
     pub(super) fn can_end(&self, parts: &[Part]) -> bool {
         parts.iter().all(|part| {
@@ -426,24 +702,30 @@ impl Ledger {
     /// Closes a part of a trade at its expiry, and gives what is to be recorded for it.
     pub(super) fn end(&mut self, part: &Part) -> Vec<Event> {
         let key = &part.outcome.report.key;
-        self.outcomes.retain(|it| it.report.key != *key);
         let Some(allocation) = self.get_mut(part.trade_id) else {
             return Vec::new();
         };
         let before = allocation.work_out();
+        // It can have a part of it already, when the owner has divided the outcome.
+        let known = allocation.part(key).filter(|known| known.key == *key);
+        let known = known.map_or(0, |known| known.qty);
         allocation.put(Execution {
             source: Source::Expiry(part.ending),
             first: key.clone(),
             key: key.clone(),
             is_sell: false,
-            qty: -part.qty,
+            qty: known - part.qty,
             px: Some(part.ending.value),
             counted_px: Some(part.ending.value),
             ts: part.outcome.ts,
             posted: None,
             fees: None,
         });
-        allocation.changed(before, key)
+        let follows = allocation.changed(before, key);
+        if self.left_of(&part.outcome.report) == 0 {
+            self.outcomes.retain(|it| it.report.key != *key);
+        }
+        follows
     }
 
     /// The lot of shares that an outcome brings, and the trade that has it when only its price is
@@ -522,18 +804,26 @@ impl Ledger {
         let mut parts = self.allocations.iter().filter_map(|it| it.part(key));
         parts.find_map(|part| match part.source {
             Source::Order(order_id) => Some(order_id),
-            Source::Expiry(_) => None,
+            Source::Expiry(_) | Source::Other => None,
         })
     }
 
-    /// Keeps an execution that no order takes. `false` when it is known.
-    pub(super) fn keep_unmatched(&mut self, report: &ExecutionReport, heard: TsNs) -> bool {
-        let is_new = !self.has(&report.key) && self.unmatched().all(|it| it.key != report.key);
-        if is_new {
-            let report = report.clone();
-            self.unmatched.push(Unmatched { report, heard });
+    /// Keeps an execution that no order takes. Gives what follows for the trades that have parts of
+    /// it, and `None` when it is known.
+    pub(super) fn keep_unmatched(
+        &mut self,
+        report: &ExecutionReport,
+        heard: TsNs,
+    ) -> Option<Vec<(TradeId, Event)>> {
+        if self.has(&report.key) || self.unmatched().any(|it| it.key == report.key) {
+            return None;
         }
-        is_new
+        let kept = report.clone();
+        self.unmatched.push(Unmatched {
+            report: kept,
+            heard,
+        });
+        Some(self.correct(report))
     }
 
     /// The executions that nobody has taken, as they were heard.
@@ -588,17 +878,32 @@ impl Ledger {
         unknown.map(|it| &it.ids)
     }
 
-    /// Only the last word on each execution counts, and one that was a mistake is nothing.
+    /// The executions that no order has taken and that are not in the trades as a whole.
     pub(super) fn open_unmatched(
         &self,
         account: &AccountRef,
     ) -> impl Iterator<Item = &ExecutionReport> {
-        let is_last = |it: &&ExecutionReport| {
+        let all = self.of_no_order(account);
+        all.filter(|it| self.open_of(it) > 0)
+    }
+
+    /// The executions that no order has taken, also those that a trade has.
+    pub(super) fn of_no_order(
+        &self,
+        account: &AccountRef,
+    ) -> impl Iterator<Item = &ExecutionReport> {
+        self.last_unmatched(account).map(|it| &it.report)
+    }
+
+    /// Only the last word on each execution counts, and one that was a mistake is nothing.
+    fn last_unmatched(&self, account: &AccountRef) -> impl Iterator<Item = &Unmatched> {
+        let is_last = |it: &&Unmatched| {
+            let key = &it.report.key;
             let mut all = self.unmatched();
-            !all.any(|other| other.key != it.key && is_at_least(&other.key, &it.key))
+            !all.any(|other| other.key != *key && is_at_least(&other.key, key))
         };
-        let executions = self.unmatched().filter(is_last);
-        executions.filter(move |it| it.qty.get() != 0 && it.key.account() == account)
+        let executions = self.unmatched.iter().filter(is_last);
+        executions.filter(move |it| it.report.qty.get() != 0 && it.report.key.account() == account)
     }
 
     /// Takes the fees that the venue reports for an execution. `None` when that is what it said
@@ -752,6 +1057,12 @@ impl Allocation {
         self.executions.iter().map(|it| it.qty).sum()
     }
 
+    /// The same at an earlier time.
+    pub(super) fn held_at(&self, at: TsNs) -> i64 {
+        let earlier = self.executions.iter().filter(|it| it.ts.0 <= at.0);
+        earlier.map(|it| it.qty).sum()
+    }
+
     /// Whether all that was bought is sold again, or the venue has taken every execution back.
     pub(super) fn is_closed(&self) -> bool {
         self.held() == 0 && !self.executions.is_empty()
@@ -851,6 +1162,14 @@ impl Allocation {
             .executions
             .partition_point(|it| it.ts.0 <= execution.ts.0);
         self.executions.insert(at, execution);
+    }
+
+    /// The same, and what follows from it.
+    fn takes(&mut self, execution: Execution) -> Vec<Event> {
+        let before = self.work_out();
+        let key = execution.key.clone();
+        self.put(execution);
+        self.changed(before, &key)
     }
 
     /// The one place that matches lots.
@@ -1080,7 +1399,7 @@ impl Execution {
     /// What an expiry delivered.
     fn shares(&self) -> Option<Shares> {
         match self.source {
-            Source::Order(_) => None,
+            Source::Order(_) | Source::Other => None,
             Source::Expiry(ending) => ending.shares,
         }
     }
@@ -1089,7 +1408,7 @@ impl Execution {
     fn kind(&self) -> EntryKind {
         let key = self.key.clone();
         match self.source {
-            Source::Order(_) => EntryKind::Fill(key),
+            Source::Order(_) | Source::Other => EntryKind::Fill(key),
             Source::Expiry(Ending { underlying, .. }) => EntryKind::Settlement { key, underlying },
         }
     }
@@ -1177,6 +1496,14 @@ fn is_at_least(one: &ExecKey, other: &ExecKey) -> bool {
     is_same(one, other) && one.correction_seq() >= other.correction_seq()
 }
 
+/// The contract of a sale, as far as the mapping knows it.
+fn sold_in(report: &ExecutionReport) -> Option<ExposureKey> {
+    let holding = report.contract.holding.clone();
+    let holding = holding.filter(|_| report.side == Side::Sell)?;
+    let account = report.key.account().clone();
+    Some(ExposureKey { account, holding })
+}
+
 /// Plus is bought, minus is sold.
 pub(super) const fn signed(report: &ExecutionReport) -> i64 {
     match report.side {
@@ -1214,7 +1541,9 @@ fn estimates(
             }
             let is_open = allocation.id.trade_id == newest && !has_fees(&execution.key);
             let order_id = match execution.source {
-                Source::Order(order_id) => order_id,
+                Source::Order(order_id) => Some(order_id),
+                // Nobody knows which sales are of one order, so each has the whole fees of one.
+                Source::Other => None,
                 Source::Expiry(ending) => {
                     // One amount for the whole outcome, whoever shares it.
                     estimates.extend(is_open.then(|| FeeReport {
@@ -1230,8 +1559,9 @@ fn estimates(
                 px: execution.px?,
             };
             if is_open {
-                let is_of_order =
-                    |(it, _): &&(&Execution, Fill)| it.source == Source::Order(order_id);
+                let is_of_order = |(it, _): &&(&Execution, Fill)| {
+                    order_id.is_some_and(|id| it.source == Source::Order(id))
+                };
                 let of_order = fills.iter().filter(is_of_order);
                 let earlier: Vec<Fill> = of_order.map(|(_, fill)| *fill).collect();
                 let side = if qty > 0 { Side::Buy } else { Side::Sell };
@@ -1264,16 +1594,4 @@ fn volume((commission, exchange): (Amount, Amount)) -> u128 {
 /// Whether the journal can hold an amount, without its sign.
 fn fits(amount: u128) -> bool {
     amount <= i64::MAX.unsigned_abs().into()
-}
-
-/// The mean price of so many contracts each, to the nearest micro-dollar: the one place that rounds
-/// a price. `None` when there are none.
-pub(super) fn average_price(parts: impl Iterator<Item = (i64, Px)>) -> Option<Px> {
-    let (qty, paid) = parts.fold((0, 0), |(all, paid), (qty, px)| {
-        (all + i128::from(qty), paid + times(qty, px))
-    });
-    // Of a short position both are below zero.
-    let (qty, paid) = (qty.abs(), paid * qty.signum());
-    let average = (2 * paid + qty).checked_div_euclid(2 * qty)?;
-    i64::try_from(average).ok().map(Px::from_micros)
 }

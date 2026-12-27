@@ -2,7 +2,7 @@
 //! source of its ids. Both note how far the journal was, so that a run can end at any record of a
 //! lap: what the core has sent waits here until the test knows which records there are.
 
-use adapters::sim::SimBroker;
+use adapters::sim::{Call, Fault, SimBroker};
 use adapters::venue::ExecutionVenue;
 use intellect_core::contract::OptionSeries;
 use intellect_core::fees::FeeSchedule;
@@ -10,8 +10,8 @@ use intellect_core::id::{EventId, IdError, IdSource, OrderId, SeededIds};
 use intellect_core::market_types::OptionState;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    DurableCommand, NativeId, NativeOrderIdentity, OrderReport, VenueCapabilities, VenueEvent,
-    VenueQuery, VenueReport,
+    DurableCommand, NativeId, NativeOrderIdentity, OrderReport, RejectClass, VenueCapabilities,
+    VenueEvent, VenueQuery, VenueReport,
 };
 use runtime::trading_core::Venue;
 use std::collections::BTreeMap;
@@ -31,12 +31,27 @@ enum Outgoing {
     Question(VenueQuery),
 }
 
+/// What becomes of the questions of the core.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answers {
+    /// Each has its answer.
+    All,
+    /// No question for the orders arrives.
+    NoOrders,
+    /// No question for the positions arrives.
+    NoPositions,
+    /// Every answer is there, and it names nothing.
+    Nothing,
+}
+
 pub struct Broker {
     pub sim: SimBroker,
     /// Its last word on each of its orders.
     pub orders: BTreeMap<String, OrderReport>,
     /// How many contracts it holds, by its last answer about all of its positions.
     pub held: Option<i64>,
+    /// How it answers questions for now.
+    pub answers: Answers,
     /// What has not left, each with the last record that there was before it.
     outgoing: Vec<(u64, Outgoing)>,
     journal: Arc<JournalWriter>,
@@ -47,11 +62,9 @@ impl Broker {
     pub fn says(&mut self) -> Option<VenueEvent> {
         let event = self.sim.next_event()?;
         match &event.report {
-            VenueReport::Order(order) if order.terms.is_some() => {
-                if let Some(id) = order.ids.host_ids.last() {
-                    self.orders.insert(id.to_string(), order.clone());
-                }
-            }
+            VenueReport::Order(order) => self.keeps(order),
+            // What nobody was told while the connection was away stands only here.
+            VenueReport::Orders { orders, .. } => orders.iter().for_each(|it| self.keeps(it)),
             VenueReport::Positions {
                 answer_to: Some(_),
                 positions,
@@ -60,6 +73,14 @@ impl Broker {
             _ => {}
         }
         Some(event)
+    }
+
+    fn keeps(&mut self, order: &OrderReport) {
+        if let Some(id) = order.ids.host_ids.last()
+            && order.terms.is_some()
+        {
+            self.orders.insert(id.to_string(), order.clone());
+        }
     }
 
     /// Brings to the broker what was sent while the journal was where `has_left` allows. The rest is
@@ -72,9 +93,24 @@ impl Broker {
             match what {
                 Outgoing::Connect(last_recorded) => self.sim.connect(last_recorded.as_ref()),
                 Outgoing::Command(command) => self.sim.send(command),
-                Outgoing::Question(query) => self.sim.ask(query),
+                Outgoing::Question(query) => self.asked(query),
             }
         }
+    }
+
+    fn asked(&mut self, query: VenueQuery) {
+        match (self.answers, &query) {
+            (Answers::NoOrders, VenueQuery::Orders { .. })
+            | (Answers::NoPositions, VenueQuery::Positions { .. }) => return,
+            (Answers::Nothing, _) => {
+                let class = RejectClass::Permanent;
+                let code = "none";
+                self.sim
+                    .fault(Call::Question, Fault::Refused { class, code });
+            }
+            _ => {}
+        }
+        self.sim.ask(query);
     }
 
     /// How many commands the core has sent since the last delivery.
@@ -107,6 +143,7 @@ impl Line {
             sim,
             orders: BTreeMap::new(),
             held: None,
+            answers: Answers::All,
             outgoing: Vec::new(),
             journal,
         };

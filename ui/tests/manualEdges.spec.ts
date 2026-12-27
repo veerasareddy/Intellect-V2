@@ -288,5 +288,5 @@ test('marks the VIX as not current when its own answer is not renewed, though it
 
 test('says beside the time zone which bars are stored history', async ({ page, engine }) => {
   await open(page, engine, 'sample-day-before-the-open')
-  await expect(chart(page).getByText(/^Times in America\/Chicago \(C[SD]T\) · Shaded bars are stored history; the others were seen live\.$/)).toBeVisible()
+  await expect(chart(page).getByText(/^Times in ET \(New York\) · Shaded bars are stored history; the others were seen live\.$/)).toBeVisible()
 })

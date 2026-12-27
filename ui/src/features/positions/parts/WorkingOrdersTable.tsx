@@ -1,4 +1,5 @@
 import type { WorkingOrder } from '@/data/positions'
+import { useCommandLock } from '@/shared/locks'
 import { formatMoney } from '@/shared/money'
 import { TradeLink } from '@/shared/TradeLink'
 import { orderStatus } from '@/shared/orderStatus'
@@ -15,6 +16,7 @@ interface WorkingOrdersTableProps {
 }
 function OrderRow({ o, busy, onModify, onCancel }: { o: WorkingOrder } & Pick<WorkingOrdersTableProps, 'busy' | 'onModify' | 'onCancel'>) {
   const status = orderStatus(o.state, o.filled_qty, o.qty)
+  const lock = useCommandLock()
   return (
     <tr className={styles.row}>
       <td><TradeLink id={o.trade_id} />{o.has_position ? null : <div className={styles.note}>no position yet</div>}</td>
@@ -30,19 +32,20 @@ function OrderRow({ o, busy, onModify, onCancel }: { o: WorkingOrder } & Pick<Wo
       <td><span className={styles.status} data-tone={status.tone} title={status.detail}>{status.label}</span></td>
       <td className={styles.route} data-live={o.route.environment.toLowerCase().startsWith('live')}>{o.route.venue} {o.route.account}</td>
       <td className={styles.actions}>
-        <button type="button" disabled={busy || o.type === 'MKT'} onClick={() => { onModify(o) }}>Modify</button>
-        <button type="button" data-danger="true" disabled={busy} onClick={() => { onCancel(o) }}>Cancel</button>
+        <button type="button" {...lock(busy || o.type === 'MKT', o.type === 'MKT' ? 'A market order has no price to change.' : undefined)} onClick={() => { onModify(o) }}>Modify</button>
+        <button type="button" data-danger="true" {...lock(busy)}onClick={() => { onCancel(o) }}>Cancel</button>
       </td>
     </tr>
   )
 }
 /** Every working single-leg order, including an entry that has not filled and so has no position yet. */
 export function WorkingOrdersTable({ orders, busy, onModify, onCancel, onCancelAll }: WorkingOrdersTableProps) {
+  const lock = useCommandLock()
   return (
     <section className={styles.panel} aria-label="Working orders">
       <header className={styles.head}>
         <h2 className={styles.title}>Working orders <span>{orders.length}</span></h2>
-        <button type="button" className={styles.cancelAll} disabled={busy || orders.length === 0} onClick={onCancelAll}>✕ Cancel all</button>
+        <button type="button" className={styles.cancelAll} {...lock(busy || orders.length === 0, orders.length === 0 ? 'No order is working.' : undefined)} onClick={onCancelAll}>✕ Cancel all</button>
       </header>
       {orders.length === 0 ? <p className={styles.empty}>No working orders.</p> : (
         <div className={styles.wrap}>

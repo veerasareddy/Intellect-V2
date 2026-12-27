@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react'
 import type { ResetPreview } from '@/data/wealth'
+import { useCommandLock } from '@/shared/locks'
 import { formatMoney } from '@/shared/money'
 import type { Dialog } from '../useOwner'
 import type { OwnerKind } from '../logic/ownerForm'
@@ -25,6 +26,7 @@ function Preview({ preview, currency }: { preview: ResetPreview | null; currency
 /** One form on the native <dialog> for the owner's three wealth actions. A reason is always required; the engine checks every rule again. */
 export function OwnerDialog({ mode, plan, currency, book, busy, problem, preview, onSubmit, onCancel }: OwnerDialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
+  const lock = useCommandLock()
   const titleId = useId()
   const [amount, setAmount] = useState('')
   const [reason, setReason] = useState('')
@@ -56,7 +58,7 @@ export function OwnerDialog({ mode, plan, currency, book, busy, problem, preview
         {problem ? <p className={styles.problem} role="alert">{problem}</p> : null}
         <div className={styles.actions}>
           <button type="button" className={styles.cancel} onClick={onCancel} disabled={busy}>Cancel</button>
-          <button type="submit" className={styles.submit} data-danger={mode === 'reset'} disabled={busy || (mode === 'reset' && preview === null)}>{busy ? 'Sending…' : mode === 'reset' ? 'Reset plan' : mode === 'withdraw' ? 'Withdraw' : 'Post adjustment'}</button>
+          <button type="submit" className={styles.submit} data-danger={mode === 'reset'} {...lock(busy || (mode === 'reset' && preview === null))}>{busy ? 'Sending…' : mode === 'reset' ? 'Reset plan' : mode === 'withdraw' ? 'Withdraw' : 'Post adjustment'}</button>
         </div>
       </form>
     </dialog>

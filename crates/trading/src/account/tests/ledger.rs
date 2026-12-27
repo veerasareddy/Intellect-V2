@@ -1219,6 +1219,7 @@ fn a_sell_of_what_has_no_cost_books_nothing_until_a_price_comes() {
     assert_eq!(entries(&step), [""; 0]);
     let open = "1 at 1.2 [E1.1 0/2 at nothing, E2.1 1/2 at 1.2]";
     assert_eq!(allocations(&step), [open]);
+    assert!(!desk.account.is_booked());
     // The next one closes only what has a cost.
     let step = desk.step(heard_of(of(2, "S2", 1, 140, 4)));
     let expected = "FILL S2.1: Dr CASH 140, Cr POS 120, Cr PNL:REALIZED 20";
@@ -1231,6 +1232,7 @@ fn a_sell_of_what_has_no_cost_books_nothing_until_a_price_comes() {
     ];
     assert_eq!(entries(&step), expected);
     assert_eq!(allocations(&step), ["0 [E1.1 0/2 at 1]"]);
+    assert!(desk.account.is_booked());
 }
 
 /// A correction to a price that cannot be booked takes the entries back. The earlier price stays in

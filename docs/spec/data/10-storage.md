@@ -189,13 +189,13 @@ own, writes it, so a hung journal writer does not block it.
 
    | Record | Why it is admitted |
    |---|---|
-   | The cancel of an entry order, also as the wish alone (08 "A wanted cancel", ADR-0057) | Less exposure (REQ-SAF-004). Without the wish an UNKNOWN entry could go on after a restart and fill |
+   | The cancel of an entry order, or by the owner of a found buy whose purpose is unknown (13 §1, ADR-0058), also as the wish alone (08 "A wanted cancel", ADR-0057) | Less exposure (REQ-SAF-004). Without the wish an UNKNOWN entry could go on after a restart and fill |
    | A protective or exit sell within the attributable long quantity | The same |
    | A buy that closes an attributable short spread leg, or the short that a late sell left (13 §5c, ADR-0053) | The same |
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
    | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312, T-FSM-367) | The excess rule (13 §1): such a sell can only make the owner short |
    | The cancel or the change of a protective sell whose quantity no longer fits the open quantity | Without it a part of the position stays uncovered, or the sell is above the long |
-   | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD` | The order fills more easily. A higher price, and every other new target price, waits for the journal |
+   | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD`: its change, or its cancel where the venue ends the old order before the new one (13 §3, ADR-0058) | The order fills more easily. A higher price, and every other new target price, waits for the journal |
    | The owner's cancel of a sell the engine sent (13 §5c) | The owner's word on an order that rests. For a sell the engine placed for itself the record also carries the policy USER_MANAGED |
    | The cancel or the change of a buy that closes a short spread leg, in a buyback already decided | The buyback clears first too (14 §7) |
    | The cancel of the owner's buy that closes the short a late sell left (13 §5c, ADR-0053) | Without it the buy could open a long |
@@ -203,7 +203,8 @@ own, writes it, so a hung journal writer does not block it.
    | The HALTED latch | 16 §7 |
    | `ModeChanged` that engages the kill switch (ADR-0057) | Less exposure. It counts at once, also without a record. Without this row a restart after a failed journal would forget it. A release is not admitted |
    | The mark of the planned stop | Without it the next start would report a crash (below) |
-   | `TradePlanned` of a trade that only memory knows and whose contracts are held already: one that continues an ended trade (08 T-FSM-139, T-FSM-313), or an EXTERNAL one (REQ-A-023). Only in the append of the sell, the buy or the owner's word (the next two rows) that needs it, and before it (ADR-0057) | Without it that record names a trade that no table has, and the next start could replay nothing of the file. It opens no position and approves no entry |
+   | `OrderCreated` of an order with the engine's own mark that was found at the broker while the journal cannot commit, so that only memory has its record (13 §1). Only in the append of its cancel, and before it. For a sell: when that cancel serves an exit already decided, or when the excess rule ends the sell because it is above the long (13 §1). For a sell and a buy: when the owner cancels it (16 §7). The engine cancels no found buy by itself (13 §1, ADR-0058) | Without it that cancel names an order that no table has. The exit would wait for the Resume, or a sell that can make the owner short would go on working until then, or the owner could not cancel a buy that can still fill. It sends nothing: the order is at the broker already |
+   | `TradePlanned` of a trade that only memory knows and whose contracts are held already: one that continues an ended trade (08 T-FSM-139, T-FSM-313), or an EXTERNAL one (REQ-A-023); for the found order of the row above also when nothing is held (ADR-0058). Only in the append of the sell, the buy, the found order (the row above, ADR-0058) or the owner's word (the next two rows) that needs it, and before it (ADR-0057) | Without it that record names a trade that no table has, and the next start could replay nothing of the file. It opens no position and approves no entry |
    | `AllocationChanged` by which the owner takes a position over, USER_MANAGED (ADR-0057) | The engine sells less by itself. Without it a restart would sell what the owner has taken over. A hand-back, and every other policy, is not admitted |
    | `ProtectionChanged` by which a flatten of the owner begins to stand, and the one by which a flatten that the journal or this file holds stands no more (ADR-0057) | Less exposure. Without the first a restart forgets the flatten; without the second it takes up one that is over, and sells what was bought since |
 
@@ -412,12 +413,15 @@ CREATE TABLE trades (
   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
   vix_at_entry TEXT,                       -- the VIX index at the entry decision, an exact decimal, copied from TradePlanned; NULL when the VIX had no live value then, or when the engine decided no entry (EXTERNAL)
   wealth_plan TEXT,                        -- the plan id fixed at entry (15 §4), copied from TradePlanned and never changed; NULL when the ticket chose none, or on a trade the engine did not open
+  abandon_reason TEXT,                     -- the reason code why the entry was never sent; NULL in every other state, and when it was sent and ended without a fill: then its order says how
+  abandon_evidence_json TEXT,              -- the evidence of that reason code (05 §5); NULL when abandon_reason is NULL
+  adjustments_json TEXT,                   -- as in config_receipts, for a trade without a decision: it has no row there. NULL when nothing was adjusted, and on every trade with a decision
   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
 
 CREATE TABLE orders (
   order_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades,
   exposure_key TEXT, allocation_id TEXT REFERENCES allocations,   -- both NULL on a native combo order: it acts on every leg of its spread (spread_legs)
-  role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG')),
+  role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG','UNKNOWN')),   -- UNKNOWN: an imported order whose purpose nobody knows (ADR-0057)
   side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
   state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
   avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
@@ -425,6 +429,16 @@ CREATE TABLE orders (
   reject_evidence_json TEXT,               -- the evidence of that reason code (05 §5), from which its text is built; NULL when reject_reason is NULL
   reject_venue_text TEXT,                  -- the venue's own words, as they arrived in OrderRejected; NULL when the venue sent none. A broker fact: no check
   wealth_plan TEXT,                        -- the trade's wealth plan, copied from OrderCreated: the plan this order's reservation counts for (30 §5); NULL when the trade has none
+  mark TEXT,                               -- the reason of 13 §2 for which the order exists, as the last change of it says; NULL on an entry and on an order whose purpose nobody knows
+  not_sent_reason TEXT,                    -- the reason code why the order was never released; NULL when it was
+  not_sent_evidence_json TEXT,             -- the evidence of that reason code (05 §5); NULL when not_sent_reason is NULL
+  unknown_cause TEXT,                      -- why nobody knew what became of the order, the last time that this was so (08 §Order); NULL when it never was
+  reject_class TEXT,                       -- TEMPORARY, PERMANENT or UNCLASSIFIED (13 §3a); NULL when reject_reason is NULL
+  cancel_code TEXT,                        -- the venue's code for the end of the order, as it arrived in OrderCancelled. A broker fact: no check
+  cancel_text TEXT,                        -- the venue's own words for it. A broker fact: no check
+  owner_reference TEXT,                    -- the broker's reference that the owner gave when the order was settled there (OrderResolvedOffPlatform)
+  owner_note TEXT,                         -- the owner's note on it
+  acked_ts INTEGER,                        -- the time of the first OrderAcked of the order (ADR-0057); NULL when the venue never acknowledged it
   CHECK ((exposure_key IS NULL) = (allocation_id IS NULL)));
 
 -- The venue contract reference each order was sent with (VenueContractRef, 05 §1), copied from its
@@ -433,6 +447,7 @@ CREATE TABLE orders (
 CREATE TABLE order_contract_refs (
   order_id TEXT NOT NULL REFERENCES orders, contract_id TEXT NOT NULL,
   native_id TEXT NOT NULL, mapping_version INTEGER NOT NULL,
+  series_version INTEGER,                  -- the version of the option series the order was built with (OrderContract, 05 §1)
   PRIMARY KEY (order_id, contract_id));
 
 -- NativeOrderIdentity (05 §1a), the part the engine allocates before submit. Journaled inside the
@@ -474,6 +489,9 @@ CREATE TABLE executions (
   side TEXT NOT NULL, qty INTEGER NOT NULL,
   px TEXT,                                  -- NULL only for an outcome at expiry whose settlement price is not known yet (09 §5a)
   ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  expiry_outcome TEXT,                      -- WORTHLESS, CASH_SETTLED, EXERCISED or ASSIGNED (09 §5a); NULL on an execution that is no outcome at expiry
+  settlement_px TEXT,                       -- the settlement price of the underlying: that of the ledger entry, before it that of the report; NULL while neither has one
+  settlement_source TEXT,                   -- BROKER_REPORT or OFFICIAL_CLOSE (09 §5a); NULL while the source is not known
   PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
 
 CREATE TABLE lots (
@@ -508,6 +526,15 @@ CREATE TABLE allocations (
   required_qty INTEGER NOT NULL,         -- = open_qty for a protected long allocation, else 0
   working_qty INTEGER NOT NULL,          -- Σ remaining qty of this allocation's live protective orders
   executable_sell_qty INTEGER NOT NULL,  -- Σ remaining over DISTINCT native sells that can still fill (ADR-0012 §1)
+  target_px TEXT,                        -- the price that the target sell has to have now; NULL when none is wanted or none can be worked out
+  target_mark TEXT,                      -- what decided that price (13 §2); NULL when target_px is NULL
+  stop_exit TEXT,                        -- the rule whose exit stands (13 §5c): HARD_STOP, MAX_HOLD, STALE_SELL_RESCUE or LIQUIDATION_WINDOW; NULL when none does
+  flatten_stands INTEGER NOT NULL DEFAULT 0,   -- 1 while the owner's flatten stands
+  limit_exit_px TEXT,                    -- the price of the owner's limit exit while it stands; NULL when none does
+  wait_reason TEXT,                      -- the reason code of what stands in the way of a protective order (08 T-FSM-045); NULL when nothing does
+  wait_evidence_json TEXT,               -- the evidence of that reason code (05 §5); NULL when wait_reason is NULL
+  failed_order_id TEXT,                  -- in SLOW_RETRY and CANNOT_PLACE the order that failed: rejected or ended by the venue, or not sent; its row says why. NULL in every other state
+  next_try_ts INTEGER,                   -- in SLOW_RETRY the time of the next try, NULL while none is set (ADR-0057); NULL in every other state
   UNIQUE (exposure_key, trade_id, leg_id));
 
 -- Quantity and risk held by live orders, so capacity and risk cannot be double-spent.
@@ -515,7 +542,7 @@ CREATE TABLE allocations (
 CREATE TABLE exposure_reservations (
   reservation_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
   order_id TEXT NOT NULL REFERENCES orders, kind TEXT NOT NULL
-    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG')),
+    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG','UNKNOWN')),
   qty INTEGER NOT NULL, risk_amount INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('HELD','RELEASED')));
 
@@ -648,10 +675,9 @@ the adapter takes the reason code from the venue's code and reads nothing from t
 text leaves the app, in an alert, a log or a support bundle, account numbers in it are masked and
 secrets redacted as anywhere else (17 §5, REQ-SEC-003).
 
-**From a fill to its protection (ADR-0057).** The table `orders` gets one more column, `acked_ts INTEGER`: the time of the first `OrderAcked` of
-the order, and NULL when the venue never acknowledged it. The two figures of 28 that say how long it took from an entry fill to the
-acknowledged protective sell need it. It is information and judges nothing. M1-57 adds it with a migration, and writes it into the table above in the
-same change, because a test compares that table with the database.
+**From a fill to its protection (ADR-0057).** `orders.acked_ts` is the time of the first `OrderAcked` of the order. It is written
+once: no later `OrderAcked`, such as the one of a change that was refused, moves it. The two figures of 28 that say how long it took from an
+entry fill to the acknowledged protective sell need it. It is information and judges nothing.
 
 **An order whose purpose nobody knows (ADR-0057).** An order with the engine's own mark and no record is imported (13 §1). Its purpose is none
 of those that `role` of `orders` and `OrderCreated` know today, so both get one more value for "unknown". A page shows it in words, never as an
@@ -659,6 +685,15 @@ entry or an exit. M1-35 adds it with a migration, and writes it into the table a
 
 **The excursion of a trade (ADR-0057).** Each record of the shield says whether its two figures hold every price since the first fill.
 `shield_state` has no column for that. A page that shows the excursion takes that word from the record, and says so when prices are missing.
+
+**The price of the instrument at a fill (ADR-0058).** The record of a fill, `ExecutionConfirmed`, gets one more field: the last price of the instrument
+that the trading core held when the report of the fill came, with that price's own time. It is missing when the feed of the instrument was
+not LIVE then, and when the fill came from the broker's history. A record of an earlier payload version does not have it, and it is read as missing. It judges
+nothing. No table holds it: the study of the trade reads the record. The field stands here in words, and the task that builds it
+writes it into the code. Until then the page shows "—".
+
+**Whether a broker refused the sign-in (ADR-0058).** `VenueStateChanged` to DISCONNECTED says whether the venue refused the sign-in (08 T-FSM-078). The list of
+events shows that word beside the venue and the state (19 §4).
 
 **The broker's account summary has no history (ADR-0040).** The engine keeps only the latest
 summary of each account, with its time (30 §3). No table holds earlier ones, so no screen shows a
@@ -823,8 +858,11 @@ through the journal. When a trade is CLOSED_FINAL and the bars after its last fi
 session is over (ADR-0057), the MarketHub emits one
 `TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
 window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
-with volume. Until then the contract stays subscribed, after those of priority 2 (11 §3). When the session is over, what is there is
-stored. A start does the same for each final trade without a window that ended since this was built. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
+with volume. Until then the contract stays subscribed, after those of priority 2 (11 §3). When the session is over, what is there of the
+bars after the last fill is stored. When the bars before the first fill are not there then, nothing is stored, the log says so, and the study says
+that the bars are not kept. A trade that began so soon after the open that the market had fewer bars before its first fill than the window asks for is no such case: it is
+stored with the bars that there were. "The session is over" means the end of the regular hours of the last session that had begun at the last fill; so a fill
+with a time just behind the close waits for no other day (ADR-0058). A start does the same for each final trade without a window that ended since this was built. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
 ended before that has no window.
 
 **How the bars are written (ADR-0054).** Each of the two rows of bars has one unit for its prices: the largest that
@@ -1125,6 +1163,8 @@ session did (11 §4b).
   the start screen names the version the file needs, or says "a newer build" when it cannot read it
   (ADR-0040, ADR-0045). A `market.db` of a newer build is set aside and refilled (§4). A recording file of
   a newer build is not read, and the screen names it.
+- A column that a later migration adds stands last in the file, and in §3 where it is read best. When only a
+  payload can fill it, the migration reads the journal with the code of the projection, in the same transaction.
 - The columns of `journal` do not change. An event's payload changes through its
   `schema_version`, and every old version stays readable.
 - After a migration of a projection table, a rebuild from the journal on the new schema must

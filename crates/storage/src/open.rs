@@ -1,31 +1,39 @@
 //! Opens `intellect.db` for its one writer: the settings of 10 §1 and the migrations of 10 §10.
 
+use crate::projection::facts;
 use rusqlite::types::{FromSql, ToSql};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction};
 use rusqlite_migration::{M, Migrations, SchemaVersion};
 use std::env::consts::OS;
 use std::fmt;
 use std::path::Path;
+use std::sync::LazyLock;
 
 const MAIN_0001: &str = include_str!("../migrations/main/0001_journal_and_config.sql");
 const MAIN_0002: &str = include_str!("../migrations/main/0002_update_state.sql");
 const MAIN_0003: &str = include_str!("../migrations/main/0003_decisions_definitions_and_state.sql");
 const MAIN_0004: &str = include_str!("../migrations/main/0004_trades_orders_and_ledger.sql");
+const MAIN_0005: &str = include_str!("../migrations/main/0005_orders_of_unknown_purpose.sql");
+const MAIN_0006: &str = include_str!("../migrations/main/0006_facts_of_orders_and_trades.sql");
 
 /// In the order of their numbers. The file holds in `user_version` how many it has.
-pub(crate) const MAIN: &[M] = &[
-    M::up(MAIN_0001),
-    M::up(MAIN_0002),
-    M::up(MAIN_0003),
-    M::up(MAIN_0004),
-];
+pub(crate) static MAIN: LazyLock<Vec<M<'static>>> = LazyLock::new(|| {
+    vec![
+        M::up(MAIN_0001),
+        M::up(MAIN_0002),
+        M::up(MAIN_0003),
+        M::up(MAIN_0004),
+        M::up(MAIN_0005),
+        M::up_with_hook(MAIN_0006, |tx: &Transaction| Ok(facts::fill(tx)?)),
+    ]
+});
 
 /// The connection of the journal writer, on a file that has every migration of this build. The
 /// file is created if it is missing. One that lacks a migration is refused: only the update by hand
 /// migrates it, because a copy comes first (REQ-REL-012).
 pub(crate) fn write_connection(path: &Path) -> Result<Connection, OpenError> {
     let mut db = writable(Connection::open(path)?)?;
-    let migrations = Migrations::from_slice(MAIN);
+    let migrations = Migrations::from_slice(&MAIN);
     let version = migrations.current_version(&db)?;
     if matches!(version, SchemaVersion::Inside(version) if version.get() < MAIN.len()) {
         return Err(OpenError::OlderVersion);
@@ -266,13 +274,21 @@ mod tests {
     /// A statement of 10, with the comment above it and the one behind its end.
     fn statement(start: &str) -> String {
         let (before, after) = SPEC.split_once(&format!("\n{start}")).unwrap();
-        let (statement, after) = after.split_once(");").unwrap();
-        let behind = after.lines().next().unwrap();
+        // A comment can hold the same characters as the end.
+        let is_end = |line: &str| line.split("--").next().unwrap().trim_end().ends_with(");");
+        let mut statement = String::new();
+        for line in after.lines() {
+            statement.push_str(line);
+            if is_end(line) {
+                break;
+            }
+            statement.push('\n');
+        }
         let above = before.lines().rev();
         let mut above: Vec<&str> = above.take_while(|line| line.starts_with("--")).collect();
         above.reverse();
         above.push(start);
-        format!("\n{}{statement});{behind}\n", above.join("\n"))
+        format!("\n{}{statement}\n", above.join("\n"))
     }
 
     #[test]
@@ -284,15 +300,37 @@ mod tests {
         }
         let of_0003 = "decisions trade_windows alert_inbox definitions definition_versions \
                        definition_refs evaluation_plans plan_members";
-        let of_0004 = "trades orders order_contract_refs native_order_ids native_host_ids \
-                       executions lots broker_positions allocations exposure_reservations \
-                       ledger_entries ledger_lines receipts shield_state config_receipts";
-        for (migration, tables) in [(MAIN_0003, of_0003), (MAIN_0004, of_0004)] {
+        let of_0004 = "trades order_contract_refs native_order_ids native_host_ids executions \
+                       lots broker_positions allocations ledger_entries ledger_lines receipts \
+                       shield_state config_receipts";
+        let of_0005 = "orders exposure_reservations";
+        let all = [
+            (MAIN_0003, of_0003),
+            (MAIN_0004, of_0004),
+            (MAIN_0005, of_0005),
+        ];
+        let added = MAIN_0006.lines().filter(|line| line.starts_with("ALTER"));
+        let mut added: Vec<_> = added.collect();
+        for (migration, tables) in all {
             for table in tables.split(' ') {
-                let statement = statement(&format!("CREATE TABLE {table} ("));
+                let mut statement = statement(&format!("CREATE TABLE {table} ("));
+                let start = format!("ALTER TABLE {table} ADD COLUMN ");
+                added.retain(|line| {
+                    let Some(column) = line.strip_prefix(&start) else {
+                        return true;
+                    };
+                    // The line of 10 with this column, and its comment.
+                    let column = format!("\n  {}, ", column.strip_suffix(';').unwrap());
+                    let (before, after) = statement.split_once(&column).expect(&column);
+                    let (comment, after) = after.split_once('\n').unwrap();
+                    assert!(comment.trim_start().starts_with("-- "), "{comment}");
+                    statement = format!("{before}\n{after}");
+                    false
+                });
                 assert!(migration.contains(&statement), "{statement}");
             }
         }
+        assert_eq!(added, [""; 0]);
         for index in ["native_host_ids_lookup", "journal_differences"] {
             let statement = statement(&format!("CREATE INDEX {index} ON "));
             assert!(MAIN_0004.contains(&statement), "{statement}");
@@ -536,7 +574,7 @@ mod tests {
         let temp = Temp::new("older");
         for version in 1..MAIN.len() {
             let mut db = Connection::open(temp.file()).unwrap();
-            let migrations = Migrations::from_slice(MAIN);
+            let migrations = Migrations::from_slice(&MAIN);
             migrations.to_version(&mut db, version).unwrap();
             drop(db);
             let before = fs::read(temp.file()).unwrap();
@@ -554,13 +592,13 @@ mod tests {
     fn a_migrated_file_has_every_version_and_no_log_beside_it() {
         let temp = Temp::new("migrated");
         let mut db = Connection::open(temp.file()).unwrap();
-        let migrations = Migrations::from_slice(MAIN);
+        let migrations = Migrations::from_slice(&MAIN);
         migrations.to_version(&mut db, 1).unwrap();
         db.pragma_update(None, "journal_mode", "wal").unwrap();
         add_journal_row(&db);
         drop(db);
 
-        migrate(&temp.file(), MAIN).unwrap();
+        migrate(&temp.file(), &MAIN).unwrap();
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
         let db = Connection::open(temp.file()).unwrap();
         assert_eq!(pragma::<String>(&db, "journal_mode"), "delete");
@@ -570,9 +608,56 @@ mod tests {
 
         // Unlike the writer, it makes no file.
         fs::remove_file(temp.file()).unwrap();
-        let error = migrate(&temp.file(), MAIN).unwrap_err();
+        let error = migrate(&temp.file(), &MAIN).unwrap_err();
         assert!(matches!(error, OpenError::Sqlite(_)), "{error}");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    /// The fifth migration builds two tables again. Every row of them, and every row that refers to
+    /// one, stands afterwards, and the references are still checked.
+    #[test]
+    fn the_orders_of_a_file_are_kept_when_their_table_is_built_again() {
+        let temp = Temp::new("orders");
+        let mut db = writable(Connection::open(temp.file()).unwrap()).unwrap();
+        let migrations = Migrations::from_slice(&MAIN);
+        migrations.to_version(&mut db, 4).unwrap();
+        let fill = "\
+            INSERT INTO trades VALUES ('t', 'PAPER', 'ibkr', 'paper', 'D', NULL, 'o', 'p', NULL, \
+                NULL, NULL, NULL, NULL, NULL, 'SPX', 'SINGLE', 's', NULL, NULL, 1, NULL, NULL, \
+                NULL, NULL, NULL, 1); \
+            INSERT INTO allocations VALUES ('a', 'k', 't', NULL, 'SINGLE', 'p', 0, NULL, 'n', 0, \
+                0, 0); \
+            INSERT INTO orders VALUES ('1', 't', 'k', 'a', 'ENTRY', 'BUY', 'LMT', 3, '1.5', 's', \
+                1, '1.4', 5, 6, 'r', 'e', 'v', 'w'); \
+            INSERT INTO orders VALUES ('2', 't', 'k', 'a', 'EXIT', 'SELL', 'MKT', 2, NULL, 's', \
+                0, NULL, 7, 8, NULL, NULL, NULL, NULL); \
+            INSERT INTO order_contract_refs VALUES ('1', 'c', 'n', 1); \
+            INSERT INTO native_order_ids VALUES ('2', 'ibkr', 'paper', 'D', '7', '1', 'I'); \
+            INSERT INTO exposure_reservations VALUES ('1', 'a', '1', 'ENTRY_BUY', 3, 9, 'HELD');";
+        db.execute_batch(fill).unwrap();
+        let tables = [
+            "orders",
+            "order_contract_refs",
+            "native_order_ids",
+            "exposure_reservations",
+        ];
+        let all = |db: &Connection| tables.map(|table| rows(db, table));
+        let before = all(&db);
+
+        migrations.to_version(&mut db, 5).unwrap();
+        assert_eq!(all(&db), before);
+        assert_eq!(rows(&db, "pragma_foreign_key_check"), [[]; 0]);
+        for table in tables.iter().skip(1) {
+            let sql = format!("UPDATE {table} SET order_id = '3'");
+            let message = refused(&db, &sql, []);
+            assert!(message.starts_with("FOREIGN KEY"), "{table}: {message}");
+        }
+        for (table, column) in [("orders", "role"), ("exposure_reservations", "kind")] {
+            let set = |value| format!("UPDATE {table} SET {column} = '{value}'");
+            assert!(db.execute(&set("UNKNOWN"), []).unwrap() > 0);
+            let message = refused(&db, &set("OTHER"), []);
+            assert!(message.starts_with("CHECK"), "{table}: {message}");
+        }
     }
 
     #[test]

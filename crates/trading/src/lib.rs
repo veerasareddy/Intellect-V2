@@ -11,5 +11,6 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod account;
+pub mod alert_policy;
 pub mod risk;
 pub mod signal;

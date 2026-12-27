@@ -23,6 +23,8 @@ struct Group {
     /// Only tests with this in their name run. Fewer tests can miss a mutant and never catch one
     /// that all of them would miss.
     tests: &'static str,
+    /// Tests with one of these in their name do not run.
+    skips: &'static [&'static str],
     /// A run that finds fewer changes than this has lost some.
     least: usize,
     equivalents: &'static [Equivalent],
@@ -34,14 +36,18 @@ const GROUPS: [Group; 2] = [
         name: "signal",
         modules: &["signal"],
         tests: "signal::",
+        skips: &[],
         least: 155,
         equivalents: &[],
     },
-    // The protection is one of the exit rules: it makes the target.
+    // The protection is one of the exit rules: it makes the target. The searches through the events
+    // of one order take half of the time and test no exit rule. A mutant that only they would catch
+    // shows as missed.
     Group {
         name: "exits",
         modules: &["account/ladder", "account/protection", "account/shield"],
         tests: "",
+        skips: &["orders::search::"],
         least: 100,
         equivalents: &[],
     },
@@ -107,6 +113,10 @@ fn run_group(
     all.args(["--", "--lib"]);
     if !group.tests.is_empty() {
         all.arg(group.tests);
+    }
+    if !group.skips.is_empty() {
+        all.arg("--");
+        all.args(group.skips.iter().flat_map(|skip| ["--skip", skip]));
     }
     // Only the slow tests gain by the first. Overflows and debug assertions are found as in every
     // test. Nobody steps through a mutant, so none carries what a debugger wants.
@@ -399,6 +409,7 @@ mod tests {
         name: "some",
         modules: &["signal", "account/ladder"],
         tests: "signal::",
+        skips: &[],
         least: LEAST,
         equivalents: &[],
     };

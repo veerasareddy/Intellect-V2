@@ -1,29 +1,48 @@
-import { useCallback, useEffect, useState } from 'react'
-import { fetchDecision, fetchDecisions, fetchScanners, fetchTape, type Decision, type Scanner, type TapeRow } from '@/data/decisions'
+import { useCallback, useMemo, useState } from 'react'
+import { decisionLogEngine, type DecisionLogEngine } from '@/data/decisionLog'
+import { marketEngine } from '@/data/market'
+import { fitted, useAsked } from '@/shared/useAsked'
+import { useAskedOnChange } from '@/shared/useAskedOnChange'
 import { usePageActive } from '@/shared/usePageActive'
-import { mapResult, useFeed, type Feed } from '@/shared/useFeed'
-const POLL_MS = 3000
-export function useScanners(active: boolean): Feed<readonly Scanner[]> {
-  const load = useCallback(async () => mapResult(await fetchScanners(), (d) => d.scanners), [])
-  return useFeed(load, POLL_MS, usePageActive() && active)
+import { useNews } from './news'
+
+/** The market around the instrument is prices, which the engine does not count as use of the session. */
+export const CONTEXT_MS = 5000
+
+/** The two engines the Decisions tab reads; null in a browser, where there is none. */
+export function useEngines() {
+  const [engines] = useState(() => {
+    const log = decisionLogEngine()
+    const market = marketEngine()
+    return log === null || market === null ? null : { log, market }
+  })
+  return engines
 }
-export function useTape(active: boolean): Feed<readonly TapeRow[]> {
-  const load = useCallback(async () => mapResult(await fetchTape(), (d) => d.tape), [])
-  return useFeed(load, POLL_MS, usePageActive() && active)
+export type Engines = NonNullable<ReturnType<typeof useEngines>>
+
+/** The scanners, the signals and the decisions of one instrument, and the market around it. */
+export function useLog({ log, market }: Engines, symbol: string) {
+  const active = usePageActive()
+  const news = useNews()
+  const context = useCallback(async () => fitted(await market.context(symbol), (c) => c.symbol === symbol), [market, symbol])
+  const decisions = useCallback(
+    async () => fitted(await log.decisions(symbol), (list) => list.decisions.every((d) => d.instrument === symbol)),
+    [log, symbol],
+  )
+  return {
+    context: useAsked(context, CONTEXT_MS, active),
+    scanners: useAskedOnChange(log.scanners, news.scanners, active),
+    // A signal is told of on `scanners`, what became of it on `decisions`.
+    tape: useAskedOnChange(log.tape, news.scanners + news.decisions, active),
+    decisions: useAskedOnChange(decisions, news.decisions, active),
+  }
 }
-export function useDecisionLog(active: boolean): Feed<readonly Decision[]> {
-  const load = useCallback(async () => mapResult(await fetchDecisions(), (d) => d.decisions), [])
-  return useFeed(load, POLL_MS, usePageActive() && active)
-}
-type Detail = { readonly state: 'loading' } | { readonly state: 'failed' } | { readonly state: 'ready'; readonly decision: Decision }
-/** One decision, fetched when an id is chosen. A decision never changes once recorded, so it is read once. */
-export function useDecisionDetail(id: string | null): Detail {
-  const [detail, setDetail] = useState<{ id: string; value: Detail } | null>(null)
-  useEffect(() => {
-    if (id === null) return
-    let alive = true
-    void fetchDecision(id).then((r) => { if (alive) setDetail({ id, value: r.ok ? { state: 'ready', decision: r.data.decision } : { state: 'failed' } }) })
-    return () => { alive = false }
-  }, [id])
-  return detail !== null && detail.id === id ? detail.value : { state: 'loading' }
+
+/** One decision. It is asked again when a decision changes: its trade can begin while it is looked at. */
+export function useDecision(log: DecisionLogEngine, id: string | null) {
+  const ask = useMemo(
+    () => (id === null ? null : async () => fitted(await log.decision(id), (d) => d.decision_id === id)),
+    [log, id],
+  )
+  return useAskedOnChange(ask, useNews().decisions, usePageActive())
 }

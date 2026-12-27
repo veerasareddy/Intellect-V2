@@ -6,7 +6,7 @@ use crate::config_authority::InForce;
 use crate::market_loop::Reader;
 use crate::mode_controller::ModeController;
 use crate::signals::{self, Signals, Waits};
-use crate::trading_core::{self, ToCore};
+use crate::trading_core::{self, Stopped, ToCore};
 use adapters::sim::{SimBroker, SimSettings};
 use intellect_core::enums::Environment;
 use intellect_core::id::SeededIds;
@@ -47,9 +47,9 @@ pub(crate) struct OfRun<'a> {
 /// All that can fail has not failed. The threads come later, as in a normal start.
 pub(crate) struct Trading {
     to_core: ToCore,
-    parts: trading_core::Parts,
-    of_core: Arc<VirtualClock>,
-    signals: Signals,
+    pub(crate) parts: trading_core::Parts,
+    pub(crate) of_core: Arc<VirtualClock>,
+    pub(crate) signals: Signals,
     time: Arc<VirtualClock>,
 }
 
@@ -148,6 +148,16 @@ impl Trading {
         let core = running.to_core.clone();
         let reader = signals::start_played(self.signals, (core, turns), modes, self.time)?;
         Ok((Box::new(reader), running))
+    }
+
+    /// The same without a thread, for a backtest: the core ends with the reader.
+    pub(crate) fn on_this_thread(self) -> Result<Box<dyn Reader>, NotLoaded> {
+        let modes = self.parts.modes.clone();
+        let core = trading_core::OnThisThread::new(&self.to_core, self.parts, self.of_core);
+        let core = core.map_err(|Stopped| wrong(&"the trading core has not started"))?;
+        let core = (self.to_core, core);
+        let reader = signals::OnThisThread::new(self.signals, core, modes, self.time);
+        Ok(Box::new(reader))
     }
 }
 

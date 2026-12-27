@@ -5,12 +5,14 @@
 //! change that lowers what can happen counts at once, one that allows more only when it is durable.
 //! So a slow or a failed journal never holds the kill switch or a halt up.
 //!
-//! The limit until M1-49 writes `emergency.log`: a change that got no record is lost at a restart,
-//! which then finds the freer state from before it. The log names each such change.
+//! While the journal cannot commit, the trading core writes what lowers what can happen into the
+//! emergency log. Without a core a change that got no record is lost at a restart, which then finds
+//! the freer state from before it. The log names each such change.
 //!
 //! It is called on the threads of the callers, never through the core, which can wait for the
 //! journal. Nobody waits while the state is locked.
 
+mod failing;
 mod gate;
 mod permits;
 mod state;
@@ -18,6 +20,7 @@ mod stopping;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub(crate) use failing::does_not_commit;
 pub use permits::Action;
 
 use crate::engine::{EngineError, SubscriberId, Subscription};
@@ -28,7 +31,7 @@ use api::ops::session::OwnerFinishSetup;
 use api::ops::transport::Topic;
 use api::types::system::{Mode, Safety, SetDryRun, SetKillSwitch};
 use intellect_core::enums::Environment;
-use intellect_core::event::{Event, ModeChanged, OwnerProfileChanged};
+use intellect_core::event::{Event, ModeChanged, OwnerProfileChanged, Record};
 use intellect_core::id::{CommandId, IdSource, IdempotencyKey};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::Clock;
@@ -83,6 +86,17 @@ impl Unrecorded {
     }
 }
 
+/// What the journal says about the key of a command.
+pub(crate) enum KeyInJournal {
+    New,
+    /// A record has it, and the command that caused the record, when it names one.
+    Recorded(Option<CommandId>),
+    /// A record has it that cannot be read.
+    Damaged,
+    /// It cannot be looked up.
+    Unknown,
+}
+
 /// A cause to halt (20), as the parts of the engine find one.
 pub(crate) trait Halting {
     /// `None` when the platform goes on.
@@ -121,8 +135,31 @@ impl ModeController {
     /// it adds nothing.
     pub fn halt(&self, cause: HaltCause) {
         let mut state = self.lock();
+        state.unchecked.retain(|one| *one != cause);
         state.halt(cause, &*self.0.clock);
         self.settle(&mut state);
+    }
+
+    /// The check of this cause could not be done, which halts like the cause itself (20).
+    pub(crate) fn halt_unchecked(&self, cause: HaltCause) {
+        let mut state = self.lock();
+        if !state.unhealthy.contains(&cause) {
+            state.halt(cause, &*self.0.clock);
+            state.unchecked.push(cause);
+        }
+        self.settle(&mut state);
+    }
+
+    /// The check of this cause was done and found nothing. That makes it healthy only when nobody
+    /// has found the cause itself. The halt stays until the owner's Resume.
+    pub(crate) fn passes(&self, cause: HaltCause) {
+        let mut state = self.lock();
+        let unchecked = state.unchecked.iter().position(|one| *one == cause);
+        if let Some(at) = unchecked {
+            state.unchecked.remove(at);
+            state.unhealthy.retain(|one| *one != cause);
+            self.settle(&mut state);
+        }
     }
 
     /// Halts when a record could not be made or read. A part of the engine that stops for good says
@@ -167,12 +204,23 @@ impl ModeController {
         permits::judge(action, &self.settled())
     }
 
+    /// The one in force.
+    pub(crate) fn environment(&self) -> Environment {
+        self.lock().effective().environment
+    }
+
     pub(crate) fn mode(&self) -> Mode {
         self.settled().mode()
     }
 
     pub(crate) fn safety(&self) -> Safety {
         self.settled().safety(&self.0.registry)
+    }
+
+    /// Every cause since the last Resume, also one that has no record yet.
+    pub(crate) fn halt_causes(&self) -> Vec<HaltCause> {
+        let halts = self.settled().effective().halts;
+        halts.into_iter().map(|(cause, _)| cause).collect()
     }
 
     /// `mode.set_kill_switch`. It is engaged in every state and without a question; a release asks.
@@ -305,6 +353,9 @@ impl ModeController {
         password: Result<(), Reason>,
         halts: u64,
     ) -> Result<Accepted, EngineError> {
+        if let Some(accepted) = self.resume_through_the_core(id, key, &password, halts)? {
+            return Ok(accepted);
+        }
         let change = Change {
             operation: "safety.resume",
             events: vec![(key, Event::ModeChanged(ModeChanged::Resume))],
@@ -457,22 +508,52 @@ impl ModeController {
         }))
     }
 
+    /// What the journal says about the key of a command of another component. A database that cannot
+    /// be read halts (10 §8a).
+    pub(crate) fn look_up(&self, key: &IdempotencyKey) -> Result<KeyInJournal, EngineError> {
+        Ok(
+            match self.read_or_halt(|reader| reader.record_by_key(key))? {
+                Ok(None) => KeyInJournal::New,
+                Ok(Some((_, record))) => {
+                    let caused_by = record.causation_id;
+                    let id = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
+                    KeyInJournal::Recorded(id)
+                }
+                Err(error) if error.is_of_a_damaged_row() => KeyInJournal::Damaged,
+                Err(_) => KeyInJournal::Unknown,
+            },
+        )
+    }
+
+    /// Every record that carries this key, for a command whose answer names what it made.
+    pub(crate) fn records_with(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Option<Vec<Record>>, EngineError> {
+        self.read(|reader| reader.records_by_key(key))
+    }
+
     /// `None` says that the database cannot be read. That halts.
     fn read<A>(
         &self,
         read: impl FnOnce(&Reader) -> Result<A, ReadError>,
     ) -> Result<Option<A>, EngineError> {
+        Ok(self.read_or_halt(read)?.ok())
+    }
+
+    fn read_or_halt<A>(
+        &self,
+        read: impl FnOnce(&Reader) -> Result<A, ReadError>,
+    ) -> Result<Result<A, ReadError>, EngineError> {
         let found = {
             let reader = self.0.reader.lock();
             let reader = reader.unwrap_or_else(PoisonError::into_inner);
             read(reader.as_ref().ok_or(EngineError::Stopped)?)
         };
-        Ok(found
-            .inspect_err(|error| {
-                tracing::error!("the modes halt: {error}");
-                self.halt(HaltCause::DatabaseIntegrity);
-            })
-            .ok())
+        Ok(found.inspect_err(|error| {
+            tracing::error!("the modes halt: {error}");
+            self.halt(HaltCause::DatabaseIntegrity);
+        }))
     }
 
     pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, EngineError> {

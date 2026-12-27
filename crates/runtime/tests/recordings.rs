@@ -12,7 +12,8 @@ mod memory_store;
 use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use in_force::put_in_force;
-use intellect_core::id::SeededIds;
+use intellect_core::event::EventType;
+use intellect_core::id::{PayloadHash, SeededIds};
 use intellect_core::reason::ReasonCode;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::Duration;
+use storage::read::Reader;
 
 /// From the folder of this crate, in which `cargo test` runs.
 const FOLDER: &str = "../../ui/tests/fixtures";
@@ -67,7 +69,7 @@ enum Before {
     SignedOut,
     /// The same, and the sample day (33 §5) is played from its first moment on.
     Playing,
-    /// The same as `Playing`, but the day stands still at its first moment.
+    /// The same as `Playing`, but the day stands still in its first second. The venue has answered.
     Loaded,
     /// The same as `Loaded`, with a capital that reaches one contract (M1-44).
     LoadedForATrade,
@@ -139,6 +141,64 @@ const STUDIO: [&str; 4] = [
     r#"{"op":"studio.catalogue","request":{}}"#,
 ];
 
+const DECISIONS: &str = concat!(
+    r#"{"op":"decisions.list","request":{"instrument":"SPX","outcome":null,"#,
+    r#""before":null,"limit":200}}"#,
+);
+const TRADES: &str = concat!(
+    r#"{"op":"trades.list","request":{"day":null,"book":null,"side":null,"#,
+    r#""strategy":null,"scanner":null,"result":null,"before":null}}"#,
+);
+
+/// With the fields that the page names: a recording is found by the whole line.
+const DEFINITIONS: &str = r#"{"op":"studio.definitions","request":{"kind":null,"state":null}}"#;
+const MODE: &str = r#"{"op":"mode.get","request":{}}"#;
+
+/// The figures of the book PAPER, for each choice of the days.
+const FIGURES: [&str; 3] = [
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":1}}"#,
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":7}}"#,
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":null}}"#,
+];
+
+/// The same of the book DRY, in which a played day is.
+const FIGURES_OF_THE_DAY: [&str; 3] = [
+    r#"{"op":"stats.single","request":{"book":"DRY","days":null}}"#,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":7}}"#,
+];
+
+/// The Trade Story page asks again when one of these has news, and lets them go when it is left. The
+/// topic `mode` it shares with the top bar.
+const STORY_TOPICS: [&str; 2] = [
+    r#"{"op":"subscribe","topics":["trades","decisions","scanners"]}"#,
+    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners"]}"#,
+];
+
+/// What the Trade Story page asks before it knows an id.
+const STORY: [&str; 11] = [
+    STORY_TOPICS[0],
+    r#"{"op":"market.context","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"scanners.list","request":{}}"#,
+    r#"{"op":"signals.tape","request":{"limit":200}}"#,
+    DECISIONS,
+    concat!(
+        r#"{"op":"decisions.list","request":{"instrument":"SPY","outcome":null,"#,
+        r#""before":null,"limit":200}}"#,
+    ),
+    concat!(
+        r#"{"op":"decisions.list","request":{"instrument":"QQQ","outcome":null,"#,
+        r#""before":null,"limit":200}}"#,
+    ),
+    TRADES,
+    concat!(
+        r#"{"op":"trades.list","request":{"day":"20270310","book":null,"side":null,"#,
+        r#""strategy":null,"scanner":null,"result":null,"before":null}}"#,
+    ),
+    MODE,
+    STATUS,
+];
+
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -167,8 +227,11 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
     ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
 }
 
+/// The venue answers after a quarter of a second, and the core looks at each tenth.
+const ANSWERED: i64 = 300_000_000;
+
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 22] = [
+const RECORDINGS: [(&str, Before, Script); 25] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -216,18 +279,19 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         engine.command("player.control", r#"{"action":"PLAY"}"#);
         engine.command("player.control", r#"{"action":"PAUSE"}"#);
         engine.command("player.control", r#"{"action":"PLAY"}"#);
-        // This capital reaches no contract, so none of the eleven signals is a trade. The day is a
-        // second ahead of the clock: the step.
+        // This capital reaches no contract, so none of the eleven signals is a trade. The step went
+        // from where the day stood to the next whole second, so far is the day ahead of the clock.
+        let at = |hour, minute, second| at_ns(hour, minute, second) + ANSWERED;
         for (hour, minute) in [(10, 21), (10, 23), (11, 43), (11, 45), (11, 49), (12, 57)] {
-            engine.told(at_ns(hour, minute, 59), 1);
+            engine.told(at(hour, minute, 59), 1);
         }
         for minute in [1, 7, 17, 21, 33] {
-            engine.told(at_ns(13, minute, 59), 1);
+            engine.told(at(13, minute, 59), 1);
         }
         // The last message of the day comes at 16:00:59: the day is over, and SPX and VIX fall
         // silent.
-        engine.told(at_ns(16, 1, 14), 2);
-        engine.later(at_ns(16, 1, 20));
+        engine.told(at(16, 1, 14), 2);
+        engine.later(at(16, 1, 20));
         engine.command("player.control", r#"{"action":"PAUSE"}"#);
         engine.confirmed(LEAVE);
         // The mark of the stop.
@@ -235,28 +299,27 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
     }),
     // The trade of the day from its signal to its receipt, and the signals around it.
     ("player-trade.json", Before::LoadedForATrade, |engine| {
-        engine.sign_in();
-        engine.command("player.control", r#"{"action":"PLAY"}"#);
-        engine.told(at_ns(10, 22, 0), 1);
-        engine.told(at_ns(10, 24, 0), 1);
-        // The venue answers after a quarter of a second, and the core looks at each tenth.
-        engine.told(at_ns(11, 44, 0), 5);
-        engine.told(at_ns(11, 44, 0) + 300_000_000, 1);
-        // The entry is filled and its target goes out.
-        engine.told(at_ns(11, 45, 57), 12);
-        engine.told(at_ns(11, 45, 57) + 300_000_000, 2);
-        engine.told(at_ns(11, 46, 0), 1);
-        engine.told(at_ns(11, 50, 0), 1);
-        // The target is filled, and the trade is closed.
-        engine.told(at_ns(11, 55, 42), 8);
-        engine.told(at_ns(11, 55, 42) + 300_000_000, 4);
-        engine.later(at_ns(11, 56, 0));
-        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.trades_once();
         engine.confirmed(LEAVE);
         // The mark of the stop.
         engine.awaited(&Topic::Events, 1);
     }),
-    // Every page is visited while the day stands at its first moment.
+    // The same day, and the Trade Story page is opened after the trade.
+    ("trade-story.json", Before::LoadedForATrade, |engine| {
+        engine.trades_once();
+        engine.tells_the_story();
+    }),
+    // The same day with a capital that reaches no contract: two reasons and no trade.
+    ("trade-story-no-trade.json", Before::Loaded, |engine| {
+        engine.sign_in();
+        engine.command("player.control", r#"{"action":"PLAY"}"#);
+        for (hour, minute) in [(10, 22), (10, 24), (11, 44), (11, 46), (11, 50)] {
+            engine.told(at_ns(hour, minute, 0), 1);
+        }
+        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.tells_the_story();
+    }),
+    // Every page is visited while the day stands in its first second.
     ("player-pages.json", Before::Loaded, |engine| {
         engine.sign_in();
         engine.send_all(&OPENED);
@@ -264,6 +327,10 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         engine.send_all(&WITHOUT_OPTIONS);
         engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
+        engine.send_all(&STORY_TOPICS);
+        engine.send(MODE);
+        engine.send_all(&FIGURES);
+        engine.send_all(&FIGURES_OF_THE_DAY);
     }),
     // The normal start after a LOAD that could not be loaded.
     ("player-not-loaded.json", Before::NotLoaded, |engine| {
@@ -301,6 +368,25 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         engine.about("studio.definition", copy);
         engine.send_all(&STUDIO[1..3]);
     }),
+    // From a template to a scanner that runs, and one that no stored session can try out.
+    (
+        "studio-preview-and-apply.json",
+        Before::SignedOut,
+        |engine| {
+            engine.sign_in();
+            engine.send_all(&STUDIO[..2]);
+            engine.make(CALL);
+            let apply = |hash: &Value| {
+                format!(r#"{{"id":"{CALL}","draft_hash":{hash},"base_version":null}}"#)
+            };
+            engine.command("studio.apply", &apply(&"0".repeat(64).into()));
+            let hash = engine.of_it("studio.preview", CALL)["draft_hash"].clone();
+            engine.command("studio.apply", &apply(&hash));
+            engine.make("spy_move_put_5m");
+            engine.of_it("studio.preview", "spy_move_put_5m");
+            engine.send(STUDIO[1]);
+        },
+    ),
     // What runs is edited, paused, resumed, archived and brought back.
     (
         "studio-in-force-first-records-by-the-test.json",
@@ -472,6 +558,7 @@ impl Drop for Temp {
 }
 
 struct Recorder {
+    data: PathBuf,
     engine: Engine,
     clock: Arc<VirtualClock>,
     /// The newest of each topic, also when it has ended.
@@ -574,19 +661,102 @@ impl Recorder {
     /// Waits for the four records of the first moment: the feeds of SPX and VIX each warm up and go
     /// live. An event is told after its commit, and nothing else says when that is.
     fn day_has_begun(&self) {
-        let has_begun = || {
-            let open = self.engine.subscribe(Topic::Events).unwrap();
-            let events = open.messages.recv_timeout(Duration::from_secs(10)).unwrap();
-            self.engine.unsubscribe(open.id).unwrap();
-            events.matches("FeedQualityChanged").count() >= 4
-        };
+        self.has_stored(EventType::FeedQualityChanged, 4);
+    }
+
+    /// The connection to the venue is ready after its first answers. The day goes on so far, or the
+    /// recording would tell of it at any moment of its first step or minute.
+    fn venue_has_answered(&mut self) {
+        self.day_has_begun();
+        self.command("player.control", r#"{"action":"PLAY"}"#);
+        self.later(ANSWERED);
+        self.has_stored(EventType::VenueStateChanged, 5);
+        self.command("player.control", r#"{"action":"PAUSE"}"#);
+    }
+
+    /// Waits until the journal of the day has this many events of a type. It reads the file, because
+    /// a subscriber who is there when an event comes changes the `seq` of every later message.
+    fn has_stored(&self, kind: EventType, count: usize) {
+        let journal = Reader::open(&self.run()).unwrap();
         for _ in 0..1_000 {
-            if has_begun() {
+            // A call to the market plays the day up to now.
+            self.engine.dispatch(FEEDS).unwrap();
+            let records = journal.records_after(0).unwrap();
+            let of_it = records
+                .iter()
+                .filter(|(_, it)| it.event.event_type() == kind);
+            if of_it.count() >= count {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("the day has not begun");
+        panic!("not {count} times {kind:?}");
+    }
+
+    /// The folder of the day that is played, which is named after the data directory.
+    fn run(&self) -> DataDir {
+        let hash = PayloadHash::of(self.data.as_os_str().as_encoded_bytes());
+        let hash = hash.as_bytes().iter().map(|byte| format!("{byte:02x}"));
+        let name = format!("intellect-run-{}-", hash.collect::<String>());
+        let entries = fs::read_dir(std::env::temp_dir()).unwrap();
+        let mut paths = entries.map(|entry| entry.unwrap().path());
+        let is_it = |path: &PathBuf| {
+            let found = path.file_name().unwrap().to_string_lossy();
+            found.starts_with(&name)
+        };
+        DataDir::open(Some(&paths.find(is_it).unwrap())).unwrap()
+    }
+
+    /// Signs in and plays the day until its one trade is closed.
+    fn trades_once(&mut self) {
+        self.sign_in();
+        self.command("player.control", r#"{"action":"PLAY"}"#);
+        self.told(at_ns(10, 22, 0), 1);
+        self.told(at_ns(10, 24, 0), 1);
+        // The venue answers after a quarter of a second, and the core looks at each tenth.
+        self.told(at_ns(11, 44, 0), 5);
+        self.told(at_ns(11, 44, 0) + 300_000_000, 1);
+        // The entry is filled and its target goes out.
+        self.told(at_ns(11, 45, 57), 12);
+        self.told(at_ns(11, 45, 57) + 300_000_000, 2);
+        self.told(at_ns(11, 46, 0), 1);
+        self.told(at_ns(11, 50, 0), 1);
+        // The target is filled, and the trade is closed.
+        self.told(at_ns(11, 55, 42), 8);
+        self.told(at_ns(11, 55, 42) + 300_000_000, 4);
+        self.later(at_ns(11, 56, 0));
+        self.command("player.control", r#"{"action":"PAUSE"}"#);
+    }
+
+    /// What the page asks at once, then the newest Decision of each reason and every trade.
+    fn tells_the_story(&mut self) {
+        self.send_all(&STORY);
+        self.send_all(&FIGURES);
+        self.send_all(&FIGURES_OF_THE_DAY);
+        self.send(DEFINITIONS);
+        let decisions = self.unrecorded(DECISIONS)["decisions"].take();
+        let mut reasons = BTreeSet::new();
+        for decision in decisions.as_array().unwrap() {
+            if reasons.insert(decision["ended_by"]["reason_code"].to_string()) {
+                self.asks("decisions.get", "decision_id", &decision["decision_id"]);
+            }
+        }
+        let trades = self.unrecorded(TRADES)["trades"].take();
+        for trade in trades.as_array().unwrap() {
+            for op in ["trades.get", "trades.timeline", "trades.study"] {
+                self.asks(op, "trade_id", &trade["trade_id"]);
+            }
+            let receipt = &trade["receipt"]["receipt_id"];
+            self.asks("receipts.get", "receipt_id", receipt);
+        }
+    }
+
+    fn asks(&mut self, op: &str, field: &str, id: &Value) {
+        self.send(&format!(r#"{{"op":"{op}","request":{{"{field}":{id}}}}}"#));
+    }
+
+    fn unrecorded(&mut self, line: &str) -> Value {
+        serde_json::from_str(&self.answer(line)).unwrap()
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {
@@ -762,6 +932,7 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         Engine::start_locked(lock, &starting, &data, clock, ids, store, restart).unwrap()
     };
     let mut recorder = Recorder {
+        data: data.path().to_owned(),
         engine: start(Restart::Normal),
         clock: clock.clone(),
         subscriptions: BTreeMap::new(),
@@ -796,6 +967,8 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
             recorder.login(PASSWORD);
             if before == Before::Playing {
                 recorder.command("player.control", r#"{"action":"PLAY"}"#);
+            } else {
+                recorder.venue_has_answered();
             }
         }
         if before == Before::NotLoaded {

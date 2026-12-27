@@ -1,10 +1,9 @@
-// The running system: the contract check at start, and commands that change the system. Each command
-// is a deliberate user action, confirmed in the UI.
+// The running system: the contract check at start, how far the start is, and option readiness.
 import { z } from 'zod'
 import type { DataState, SystemVersion } from '@/contract/types'
 import { CONTRACT_VERSION } from '@/contract/version'
 import { contractSchema, createBridge, insideApp, type Transport } from './bridge'
-import { getJson, postJson, type ApiResult } from './http'
+import { getJson } from './http'
 import { STATUS } from './owner'
 
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
@@ -75,18 +74,6 @@ export function engineCheck(inside: () => boolean = insideApp, transport?: Trans
 
 export const checkEngine = engineCheck()
 
-const ack = z.object({ status: z.string().optional(), message: z.string().optional() })
-
-export const restartSystem = (): Promise<ApiResult<z.infer<typeof ack>>> => postJson('/api/system/restart', {}, ack)
-
-export const stopSystem = (): Promise<ApiResult<z.infer<typeof ack>>> => postJson('/api/system/stop', {}, ack)
-
-/** `enabled` goes in the query string: the endpoint reads it there, and ignores a body. */
-export const setDryRun = (enabled: boolean): Promise<ApiResult<z.infer<typeof ack>>> =>
-  postJson(`/api/system/dry-run?enabled=${String(enabled)}`, {}, ack)
-
-/** Engage or release the kill switch: new entries stop, exits and cancels keep working. The flag goes in the query string, as for Dry Run. */
-export const setKillSwitch = (engaged: boolean): Promise<ApiResult<z.infer<typeof ack>>> => postJson(`/api/system/kill-switch?engaged=${String(engaged)}`, {}, ack)
 const readiness = z.object({
   symbol: z.string(),
   strikes_total: z.number(),
@@ -105,13 +92,3 @@ const readiness = z.object({
 export type OptionReadiness = z.infer<typeof readiness>
 
 export const fetchOptionReadiness = () => getJson('/api/health/option-readiness', readiness)
-
-/** True when the app's own page can be fetched, i.e. the frontend server is back after a restart. */
-export async function isFrontendReachable(): Promise<boolean> {
-  try {
-    await fetch('/', { method: 'HEAD', cache: 'no-store' })
-    return true
-  } catch {
-    return false
-  }
-}

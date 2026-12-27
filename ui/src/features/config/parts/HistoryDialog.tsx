@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { fetchHistory, type SettingsHistory } from '@/data/settings'
 import { etDateTime } from '@/shared/etTime'
 import { failureText } from '@/shared/failureText'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import styles from './Dialog.module.css'
 type State = { readonly status: 'loading' } | { readonly status: 'ready'; readonly versions: SettingsHistory } | { readonly status: 'failed'; readonly message: string }
@@ -11,6 +12,7 @@ const show = (v: string | boolean): string => (typeof v === 'boolean' ? (v ? 'on
 export function HistoryDialog({ open, version, aside, onClose, onRestore }: Props) {
   const ref = useModal(open)
   const [state, setState] = useState<State>({ status: 'loading' })
+  const lock = useCommandLock()
   useEffect(() => {
     if (!open) return
     let alive = true
@@ -33,7 +35,7 @@ export function HistoryDialog({ open, version, aside, onClose, onRestore }: Prop
                 {v.current ? <span className={styles.current}>in force</span> : null}
                 <span className={styles.meta}>{etDateTime(v.saved_at)} · {v.changes} {v.changes === 1 ? 'change' : 'changes'}</span>
                 <span>{v.note}</span>
-                <button type="button" className={styles.restore} disabled={v.current} aria-label={`Restore version ${String(v.version)}`} onClick={(e) => { e.preventDefault(); onRestore(v.version) }}>Restore</button>
+                <button type="button" className={styles.restore} {...lock(v.current, v.current ? 'This version is in force.' : undefined)}aria-label={`Restore version ${String(v.version)}`} onClick={(e) => { e.preventDefault(); onRestore(v.version) }}>Restore</button>
               </summary>
               {v.changed.length === 0 ? <p className={styles.note}>Nothing recorded as changed.</p> : <ul className={styles.list}>{v.changed.map((c) => <li key={c.id}>{c.label}{c.item_label !== null && !c.label.includes(c.item_label) ? ` (${c.item_label})` : ''}: {show(c.from)} → {show(c.to)}</li>)}</ul>}
             </details>

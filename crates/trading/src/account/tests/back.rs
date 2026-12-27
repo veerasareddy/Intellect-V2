@@ -1,8 +1,9 @@
 //! An end that was wrong: a correction takes it back, or the order comes back by itself.
 
 use super::hold::under;
+use super::ledger::heard_of;
 use super::trade::{Cycle, NOTHING, ends, fill, holds};
-use super::unknown::settled_with_the_broker;
+use super::unknown::{acknowledged, settled_with_the_broker};
 use super::*;
 use intellect_core::event::{OrderCancelled, ReceiptIssued};
 
@@ -59,6 +60,8 @@ fn a_sold(number: u32, qty: i64) -> What {
 }
 
 const MISSING: OrderState = OrderState::Unknown(UnknownCause::ExecutionsMissing);
+/// It was made larger at the broker, and nobody knows by how much.
+const LARGER: OrderState = OrderState::Unknown(UnknownCause::ChangeUnanswered);
 
 fn missing(desk: &Desk, order_id: OrderId, counted_qty: u32) -> Event {
     let cause = UnknownCause::ExecutionsMissing;
@@ -773,8 +776,9 @@ fn a_filled_order_does_not_come_back_twice_for_one_smaller_total() {
     desk.step(heard(VenueReport::Execution(less)));
     desk.step(answered(order_id, ReportedStatus::Filled, 7));
     assert_eq!(desk.state(order_id), OrderState::Filled);
+    // More than it ended with says only that somebody made it larger (T-FSM-369).
     desk.step(filled("d", 1));
-    assert_eq!(desk.state(order_id), OrderState::Filled);
+    assert_eq!(desk.state(order_id), LARGER);
     assert_eq!(desk.sums(order_id), (8, 0, 0));
 }
 
@@ -1046,18 +1050,148 @@ fn t_fsm_312_an_execution_finds_its_order_by_an_id_that_came_with_the_last_word(
 }
 
 /// Corrections have taken a part of it back, and the venue calls it filled with the rest. What
-/// comes after that is counted, and nothing of the order can work.
+/// comes after that is counted, and it shows that somebody has made the order larger.
 #[test]
-fn a_filled_order_does_not_come_back_by_an_execution() {
+fn t_fsm_369_an_execution_above_the_end_that_the_venue_named_asks_again() {
     let (mut desk, order_id, _, status) = ended_sells().last().unwrap();
     desk.step(a_sold(2, 1));
     desk.step(answered(order_id, status, 1));
     assert_eq!(desk.state(order_id), OrderState::Filled);
     assert_eq!(desk.sums(order_id), (1, 0, 0));
     let step = desk.step(sold("late", 1));
-    assert!(matches!(events(&step)[..], [Event::ExecutionConfirmed(_)]));
-    assert_eq!(desk.state(order_id), OrderState::Filled);
+    let [Event::ExecutionConfirmed(_), Event::OrderUnknown(_)] = events(&step)[..] else {
+        panic!("{step:?}");
+    };
+    assert_eq!(desk.state(order_id), LARGER);
     assert_eq!(desk.sums(order_id), (2, 0, 0));
+}
+
+fn more(qty: u32) -> OrderTerms {
+    terms(Side::Sell, qty, 160)
+}
+
+/// The engine's sell of 4 of the 7 that are held has filled.
+fn sold_four_of_seven() -> (Desk, OrderId) {
+    let mut cycle = Cycle::holding(7);
+    cycle.protects(4);
+    let order_id = cycle.orders[1];
+    cycle.desk.step(said(order_id, ReportedStatus::Working, 0));
+    cycle.fills(2, "S1", -4, 160, 2);
+    assert_eq!(cycle.desk.state(order_id), OrderState::Filled);
+    (cycle.desk, order_id)
+}
+
+/// Why the engine has asked the venue to cancel the order.
+fn cancels(desk: &Desk, order_id: OrderId) -> Vec<CancelCause> {
+    let events = desk.journal.iter().map(|record| &record.event);
+    let causes = events.filter_map(|event| match event {
+        Event::OrderCancelRequested(it) if it.order_id == order_id => Some(it.cause),
+        _ => None,
+    });
+    causes.collect()
+}
+
+fn has_room(desk: &Desk, order_id: OrderId) -> i64 {
+    let bound = desk.account.bound();
+    let trade_id = desk.account.order(order_id).unwrap().created().trade_id;
+    let share = desk.account.trades.ledger.get(trade_id).unwrap();
+    bound.room(share, OrderPurpose::Exit(OrderMark::OwnerFlatten), None)
+}
+
+/// Scenario 115: the venue shows it working for 7, with 4 filled or without a count. The rest
+/// counts at once and is cancelled, also after a restart.
+#[test]
+fn t_fsm_367_a_filled_sell_that_was_made_larger_counts_again_and_is_cancelled() {
+    for filled in [Some(4), None] {
+        for restarts in [false, true] {
+            let (mut desk, order_id) = sold_four_of_seven();
+            assert_eq!(has_room(&desk, order_id), 3);
+            if restarts {
+                desk.restart();
+            }
+            let word = OrderReport {
+                filled: filled.map(Qty::new),
+                ..shown(order_id, ReportSource::Stream, more(7), 0)
+            };
+            desk.step(told(word));
+            assert_eq!(cancels(&desk, order_id), [CancelCause::CameBack]);
+            assert_eq!(desk.sums(order_id), (4, 3, 0));
+            let order = desk.account.order(order_id).unwrap();
+            assert!(order.came_back());
+            assert_eq!(order.terms().qty.get(), 7);
+            assert_eq!(has_room(&desk, order_id), 0);
+        }
+    }
+}
+
+/// Fewer filled than the ledger has is an old word, and so is one that shows nothing open.
+#[test]
+fn t_fsm_367_an_old_word_brings_no_filled_order_back() {
+    let (mut desk, order_id) = sold_four_of_seven();
+    for (qty, filled) in [(7, 3), (7, 0), (4, 4), (4, 3), (7, 7)] {
+        let word = shown(order_id, ReportSource::Stream, more(qty), filled);
+        assert_eq!(desk.step(told(word)), Step::default(), "{qty} {filled}");
+    }
+    assert_eq!(desk.state(order_id), OrderState::Filled);
+}
+
+/// Scenario 115: an execution above the 4 comes first. Nobody knows how much more can fill, so no
+/// second sell goes out and the trade does not end before the answer.
+#[test]
+fn t_fsm_369_an_execution_above_the_order_asks_the_venue_and_leaves_no_room() {
+    for (restarts, is_known) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut desk, order_id) = sold_four_of_seven();
+        let step = desk.step(heard_of(fill(2, "S2", -1, 160, 3)));
+        let is_unknown = |it: &&Event| matches!(it, Event::OrderUnknown(_));
+        assert_eq!(events(&step).iter().filter(is_unknown).count(), 1);
+        assert_eq!(step.queries.len(), 1, "it is asked for at once");
+        assert_eq!(desk.state(order_id), LARGER);
+        if is_known {
+            desk.step(What::Acknowledge(acknowledged(order_id, 0)));
+            assert_eq!(desk.state(order_id), OrderState::UnknownOwnerAcknowledged);
+        }
+        if restarts {
+            desk.restart();
+        }
+        assert!(has_room(&desk, order_id) <= 0);
+        // A reason that lists the sells names it with all that is still held.
+        let reason = desk.account.bound().sell_overlap(&super::trade::exposure());
+        let EvidenceValue::Items(sells) = &reason.evidence["sells"] else {
+            panic!("{reason:?}");
+        };
+        let name = super::super::sell_bound::in_full(order_id);
+        assert_eq!(sells.len(), 1);
+        assert_eq!(sells[0]["order"], EvidenceValue::Text(name));
+        assert_eq!(sells[0]["qty"], EvidenceValue::Integer(2));
+
+        let mut works = desk.copy();
+        let word = shown(order_id, ReportSource::Query, more(7), 5);
+        works.step(told(word));
+        assert_eq!(cancels(&works, order_id), [CancelCause::CameBack]);
+        assert_eq!(works.sums(order_id), (5, 2, 0));
+        assert_eq!(has_room(&works, order_id), 0);
+
+        desk.step(named_answer(order_id, ReportedStatus::Filled, 5));
+        assert_eq!(desk.sums(order_id), (5, 0, 0));
+        assert_eq!(has_room(&desk, order_id), 2);
+    }
+}
+
+/// All that was held is sold by it. The trade stays open until the venue has answered.
+#[test]
+fn t_fsm_369_a_trade_does_not_end_while_a_sell_of_it_can_be_larger() {
+    let mut cycle = Cycle::holding(7);
+    cycle.exits(4);
+    cycle.fills(2, "S1", -4, 420, 2);
+    cycle.fills(2, "S2", -3, 420, 3);
+    let waits = cycle.does(holds(0));
+    assert!(!waits.contains(&"T1 FLAT_PENDING_FINAL".to_owned()));
+    cycle.is_whole(2, 7);
+    let ends = cycle.does(holds(0));
+    assert!(
+        ends.contains(&"T1 FLAT_PENDING_FINAL".to_owned()),
+        "{ends:?}"
+    );
 }
 
 /// Every execution of a filled order is in the ledger, so no message says anything new.

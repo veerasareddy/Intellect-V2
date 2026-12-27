@@ -272,6 +272,56 @@ fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_073_alerts_inbox_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_073_alerts_inbox::<InProcess>()
+}
+
+#[test]
+fn t_api_074_alerts_ack_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_074_alerts_ack::<InProcess>()
+}
+
+#[test]
+fn t_api_162_topic_alerts_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_162_topic_alerts::<InProcess>()
+}
+
+#[test]
+fn t_api_079_health_summary_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_079_health_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_080_health_invariants_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_080_health_invariants::<InProcess>()
+}
+
+#[test]
+fn t_api_081_health_latency_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_081_health_latency::<InProcess>()
+}
+
+#[test]
+fn t_api_082_doctor_run_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_082_doctor_run::<InProcess>()
+}
+
+#[test]
+fn t_api_083_doctor_report_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_083_doctor_report::<InProcess>()
+}
+
+#[test]
+fn t_api_163_topic_health_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_163_topic_health::<InProcess>()
+}
+
+#[test]
+fn t_api_164_topic_latency_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_164_topic_latency::<InProcess>()
+}
+
+#[test]
 fn t_api_007_system_restart_in_process() -> Result<(), Failure> {
     contract_suite::stop::t_api_007_system_restart::<InProcess>()
 }
@@ -362,6 +412,126 @@ fn t_api_149_topic_bars_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_037_positions_list_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<InProcess>()
+}
+
+#[test]
+fn t_api_038_positions_limit_exit_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_038_positions_limit_exit::<InProcess>()
+}
+
+#[test]
+fn t_api_039_positions_flatten_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_039_positions_flatten::<InProcess>()
+}
+
+#[test]
+fn t_api_040_positions_flatten_all_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_040_positions_flatten_all::<InProcess>()
+}
+
+#[test]
+fn t_api_041_positions_set_policy_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_041_positions_set_policy::<InProcess>()
+}
+
+#[test]
+fn t_api_168_positions_assign_execution_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_168_positions_assign_execution::<InProcess>()
+}
+
+#[test]
+fn t_api_029_orders_preflight_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_029_orders_preflight::<InProcess>()
+}
+
+#[test]
+fn t_api_030_orders_place_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_030_orders_place::<InProcess>()
+}
+
+#[test]
+fn t_api_031_orders_modify_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_031_orders_modify::<InProcess>()
+}
+
+#[test]
+fn t_api_032_orders_cancel_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_032_orders_cancel::<InProcess>()
+}
+
+#[test]
+fn t_api_033_orders_cancel_all_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_033_orders_cancel_all::<InProcess>()
+}
+
+#[test]
+fn t_api_095_orders_trace_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_095_orders_trace::<InProcess>()
+}
+
+#[test]
+fn t_api_094_orders_owner_resolution_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_094_orders_owner_resolution::<InProcess>()
+}
+
+#[test]
+fn t_api_042_trades_list_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<InProcess>()
+}
+
+#[test]
+fn t_api_043_trades_get_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<InProcess>()
+}
+
+#[test]
+fn t_api_044_trades_timeline_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<InProcess>()
+}
+
+#[test]
+fn t_api_115_trades_study_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<InProcess>()
+}
+
+#[test]
+fn t_api_045_receipts_get_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<InProcess>()
+}
+
+#[test]
+fn t_api_046_portfolio_summary_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_150_topic_orders_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<InProcess>()
+}
+
+#[test]
+fn t_api_151_topic_positions_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<InProcess>()
+}
+
+#[test]
+fn t_api_153_topic_protection_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<InProcess>()
+}
+
+#[test]
+fn t_api_154_topic_trades_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<InProcess>()
+}
+
+#[test]
+fn t_api_155_topic_receipts_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<InProcess>()
+}
+
+#[test]
 fn t_api_098_studio_catalogue_in_process() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<InProcess>()
 }
@@ -409,6 +579,16 @@ fn t_api_119_studio_discard_draft_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_105_studio_validate_in_process() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<InProcess>()
+}
+
+#[test]
+fn t_api_106_studio_preview_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_106_studio_preview::<InProcess>()
+}
+
+#[test]
+fn t_api_107_studio_apply_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_107_studio_apply::<InProcess>()
 }
 
 #[test]
@@ -469,4 +649,64 @@ fn t_apireq_010_every_operation_in_process() -> Result<(), Failure> {
 #[test]
 fn t_a_018_refusals_in_process() -> Result<(), Failure> {
     contract_suite::t_a_018_refusals::<InProcess>()
+}
+
+#[test]
+fn t_api_054_scanners_list_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<InProcess>()
+}
+
+#[test]
+fn t_api_129_signals_tape_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<InProcess>()
+}
+
+#[test]
+fn t_api_055_decisions_list_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<InProcess>()
+}
+
+#[test]
+fn t_api_056_decisions_get_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<InProcess>()
+}
+
+#[test]
+fn t_api_158_topic_decisions_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<InProcess>()
+}
+
+#[test]
+fn t_api_159_topic_scanners_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<InProcess>()
+}
+
+#[test]
+fn t_api_057_stats_single_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<InProcess>()
+}
+
+#[test]
+fn t_api_047_portfolio_growth_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<InProcess>()
+}
+
+#[test]
+fn t_api_061_dashboard_summary_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_130_risk_settings_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<InProcess>()
+}
+
+#[test]
+fn t_api_013_venues_list_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<InProcess>()
+}
+
+#[test]
+fn t_api_185_topic_risk_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<InProcess>()
 }

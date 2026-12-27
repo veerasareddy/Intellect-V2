@@ -1,5 +1,6 @@
 import type { OpenSpread } from '@/data/spreads'
 import { money, netText } from '../logic/format'
+import { PayoffChart } from '../ticket/PayoffChart'
 import { CloseControls } from './CloseControls'
 import { ExitControls } from './ExitControls'
 import { LiveLegs } from './LiveLegs'
@@ -25,7 +26,10 @@ export function OpenDetail({ s, actions }: { s: OpenSpread; actions: RowActions 
     <div className={styles.detail}>
       <div className={styles.top}>
         <div className={styles.legs}><LiveLegs legs={s.legs} currency={s.currency} name={s.trade_id} position /></div>
-        <Facts s={s} />
+        <div className={styles.side}>
+          <Facts s={s} />
+          <PayoffChart points={s.payoff} spot={s.spot} breakevens={s.breakevens} currency={s.currency} maxProfit={s.max_profit} maxLoss={s.max_loss} />
+        </div>
       </div>
       <div className={styles.controls}>
         <ExitControls s={s} busy={actions.busy || s.state !== 'OPEN'} problem={actions.problemFor(s.trade_id)} onSave={(tp, sl) => { actions.saveExits(s.trade_id, tp, sl) }} />

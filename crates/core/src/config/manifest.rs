@@ -1099,6 +1099,25 @@ pub const MANIFEST: &[Entry] = &[
         activation: Activation::Hot,
         ui_widget: Widget::Number,
     },
+    Entry {
+        id: "manual.preflight_token_ttl_s",
+        section: "Owner Profile",
+        label: "Time a checked order stays valid",
+        help: "The checks of an order that you enter yourself count for this long. After that \
+               Intellect refuses the order until it has checked it again. With a longer time an \
+               order can go out on checks that are already old.",
+        level: Level::Advanced,
+        value_type: ValueType::Seconds(Range {
+            min: 2,
+            max: Some(60),
+            default: Shipped::One(10),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
 ];
 
 /// What each fixed label of 16 §6 means.
@@ -1304,6 +1323,8 @@ pub struct Settings {
     pub backups_keep: u32,
     /// `owner.session_hours`
     pub owner_session_hours: u32,
+    /// `manual.preflight_token_ttl_s`
+    pub manual_preflight_token_ttl_s: Duration,
 }
 
 impl Settings {
@@ -1407,6 +1428,7 @@ impl Settings {
             sim_latency_ms: millis(values, "sim.latency_ms")?,
             backups_keep: count(values, "backups.keep")?,
             owner_session_hours: count(values, "owner.session_hours")?,
+            manual_preflight_token_ttl_s: seconds(values, "manual.preflight_token_ttl_s")?,
         })
     }
 }

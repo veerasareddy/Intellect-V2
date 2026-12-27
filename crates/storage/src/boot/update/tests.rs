@@ -234,7 +234,7 @@ impl<'a> Start<'a> {
         Self {
             build: Some(build),
             fits: true,
-            migrations: MAIN,
+            migrations: &MAIN,
             before: &|_| Ok(()),
         }
     }

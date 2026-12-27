@@ -63,7 +63,7 @@ type Fake =ReturnType<typeof fake>
 const ends: (() => void)[] = []
 afterEach(() => { ends.splice(0).forEach((end) => { end() }) })
 
-const shell: Shell = { current: 'player', params: new URLSearchParams(), items: [], go: vi.fn(), username: 'Owner', signOut: vi.fn() }
+const shell: Shell = { current: 'player', params: new URLSearchParams(), items: [], go: vi.fn() }
 
 export async function mount(engine: Fake, page: ReactNode = <PlayerPage />): Promise<HTMLElement> {
   // jsdom has no modal dialog.

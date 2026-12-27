@@ -10,7 +10,6 @@ interface SidebarProps {
 export function Sidebar({ current, onSelect }: SidebarProps) {
   return (
     <nav className={styles.sidebar} aria-label="Pages">
-      <div className={styles.brand}>INTELLECT</div>
       {PAGES.map(({ key, label }) => (
         <button
           key={key}

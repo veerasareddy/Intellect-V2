@@ -243,6 +243,13 @@ mod ordered {
     impl Error for ActError {}
 
     impl SimBroker {
+        /// How much of this order can still fill by its own books, whatever it has told by now.
+        pub fn rest_of(&self, order: OrderId) -> i64 {
+            let mut orders = self.orders.iter();
+            let known = orders.find(|known| known.order_id == order && known.works());
+            known.map_or(0, |known| known.qty() - known.filled())
+        }
+
         /// Orders what becomes of the next call of this kind that has nothing ordered yet.
         pub fn fault(&mut self, call: Call, fault: Fault) {
             let mut fate = Fate::default();

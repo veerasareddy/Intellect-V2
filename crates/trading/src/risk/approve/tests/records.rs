@@ -169,8 +169,9 @@ fn t_rsk_004_what_was_bought_after_the_own_time_of_the_summary_counts() {
 #[test]
 fn t_rsk_005_two_trades_without_an_amount_both_count() {
     let mut bench = Bench::new();
-    for _ in 0..2 {
-        let order_id = bench.enters(manual("0.40", 5), Book::Paper).order_id;
+    // Nothing new is bought in the contract once an execution there cannot be booked.
+    let entries = [(); 2].map(|()| bench.enters(manual("0.40", 5), Book::Paper).order_id);
+    for order_id in entries {
         bench.fills(order_id, 5, "-1.00");
     }
     let costs: Vec<_> = bench.at_risk(0).open.iter().map(|it| it.paid).collect();

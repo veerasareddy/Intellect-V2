@@ -837,6 +837,7 @@ mod tests {
             sim_latency_ms: Duration::from_millis(250),
             backups_keep: 14,
             owner_session_hours: 12,
+            manual_preflight_token_ttl_s: Duration::from_secs(10),
         };
         assert_eq!(Settings::of(&shipped), Some(settings.clone()));
         assert_eq!(LANE_VOG_MIN_BARS, 200);

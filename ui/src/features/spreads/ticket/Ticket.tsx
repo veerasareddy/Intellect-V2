@@ -9,7 +9,7 @@ import { useTicket } from './useTicket'
 import styles from './Ticket.module.css'
 interface Props { readonly setup: SpreadSetup; readonly realMoney: boolean; readonly onPlaced: (tradeId: string | null) => void }
 /**
- * The spread ticket (REQ-UI-028), always on the page: pick a structure, the strikes, the price and how much to risk, and see the spread the
+ * The spread ticket (REQ-UI-028, D-39), opened from Quick spread in a side drawer: pick a structure, the strikes, the price and how much to risk, and see the spread the
  * engine builds from the live chain with what it makes and loses at expiry. Two presses send it, as one combo order. The page only asks.
  */
 export function Ticket({ setup, realMoney, onPlaced }: Props) {
@@ -19,7 +19,7 @@ export function Ticket({ setup, realMoney, onPlaced }: Props) {
   const result = shown.status === 'ready' ? shown.result : null
   return (
     <section className={styles.ticket} data-real={realMoney} aria-label="New spread">
-      <h2 className={styles.title}>{realMoney ? 'REAL ORDER · ' : ''}New spread</h2>
+      {realMoney ? <h2 className={styles.title}>REAL ORDER · New spread</h2> : null}
       <div className={styles.scroll}>
         <StructurePicker setup={setup} value={t.form.structure} onChange={(structure) => { t.change({ structure, shift: 0 }) }} />
         <StrikeFields setup={setup} form={t.form} onChange={t.change} onSymbol={t.changeSymbol} />

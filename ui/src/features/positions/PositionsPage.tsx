@@ -15,7 +15,6 @@ import { TargetDistance } from './parts/TargetDistance'
 import { useActions } from './useActions'
 import { usePositions } from './usePositions'
 import styles from './PositionsPage.module.css'
-const envLabel = (environment: string): string => (environment.toLowerCase().startsWith('live') ? 'LIVE' : 'PAPER')
 function Chips({ system, stale }: { system: Positions['system']; stale: boolean }) {
   return (
     <>
@@ -50,7 +49,7 @@ export function PositionsPage() {
   const data = feed.state === 'ready' ? feed.value : null
   return (
     <div className={styles.page}>
-      <PageHeader title="Positions Dashboard" environment={data ? envLabel(data.system.environment) : undefined} subtitle={data ? `Updated ${etClock(data.generated_at)} · ${String(data.summary.positions)} ${data.summary.positions === 1 ? 'position' : 'positions'}` : 'Connecting…'}>
+      <PageHeader title="Positions Dashboard" subtitle={data ? `Updated ${etClock(data.generated_at)} · ${String(data.summary.positions)} ${data.summary.positions === 1 ? 'position' : 'positions'}` : 'Connecting…'}>
         {data ? <Chips system={data.system} stale={feed.state === 'ready' && feed.stale} /> : null}
       </PageHeader>
       {feed.state === 'failed' ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The positions could not be loaded. The page tries again every 2 seconds. Nothing on this page is current.</div> : null}

@@ -75,7 +75,7 @@ pub(super) fn day(_: u64, _: Kind) -> ShieldSettings {
     }
 }
 
-fn with_extension_loss(version: u64, kind: Kind) -> ShieldSettings {
+pub(super) fn with_extension_loss(version: u64, kind: Kind) -> ShieldSettings {
     ShieldSettings {
         extension_loss: Some(percent(8)),
         ..day(version, kind)
@@ -89,7 +89,7 @@ fn without_extension(version: u64, kind: Kind) -> ShieldSettings {
     }
 }
 
-fn with_breakeven(version: u64, kind: Kind) -> ShieldSettings {
+pub(super) fn with_breakeven(version: u64, kind: Kind) -> ShieldSettings {
     ShieldSettings {
         max_hold_action: MaxHoldAction::BreakevenPlus,
         ..day(version, kind)
@@ -102,6 +102,7 @@ pub(super) type Settings = fn(u64, Kind) -> ShieldSettings;
 pub(super) fn guarded(settings: Settings) -> Leaving {
     let mut trade = Leaving::new();
     trade.desk.shield = settings;
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     let of_the_engine = Intent {
         entry: of_a_strategy(),
         ..intent(10)
@@ -178,7 +179,7 @@ fn exit(trade: &Leaving) -> Option<(StopExit, bool)> {
 }
 
 /// The old target ends, and the new one works.
-fn target_moves(trade: &mut Leaving, number: usize) -> Vec<String> {
+pub(super) fn target_moves(trade: &mut Leaving, number: usize) -> Vec<String> {
     assert_eq!(trade.leaves(), NOTHING);
     let placed = trade.is_cancelled(number, 0);
     trade.arrives(number + 1);
@@ -1421,6 +1422,12 @@ fn t_fsm_272_an_old_rung_stays_until_every_stop_rule_is_judged() {
     ageless.desk.market_time = |_, _| None;
     assert_eq!(ageless.bids(49), NOTHING);
 
+    // Only `emergency.log` takes records, and not this one (10 §2). It works on, and a stop has it.
+    let mut unrecorded = trade.copy();
+    unrecorded.desk.only_less_risk = true;
+    assert_eq!(unrecorded.bids(49), NOTHING);
+    assert_eq!(unrecorded.bids(48), takes_over);
+
     // No rule asks for it any more.
     assert_eq!(trade.bids(49), ["cancel 3 REPLACEMENT"]);
     assert!(is_owed(&trade), "{:?}", protection(&trade));
@@ -1611,4 +1618,77 @@ fn t_fsm_060_the_age_counts_from_the_first_fill() {
     assert_eq!(state(&trade), ShieldState::Armed);
     trade.waits(1);
     assert_eq!(state(&trade), ShieldState::TimeStopGreen);
+}
+
+/// What the pages show of a shield: the price of its hard stop and the rule that comes next, with
+/// the minutes from the first fill to it. The hard stop is no next rule, because it comes at any
+/// time.
+#[test]
+fn a_shield_says_where_it_sells_and_which_rule_comes_next() {
+    let says = |trade: &Leaving| {
+        let shield = trade.desk.account.shield(trade.trade()).unwrap();
+        let next = shield.next_rule().map(|next| {
+            let minutes = next.due.map(|due| (due.0 - START - SECOND) / MINUTE);
+            (next.mark, minutes)
+        });
+        (shield.hard_stop_px(), next)
+    };
+    // 60 % below 1.20.
+    let at = |mark, minutes| (Some(px(48)), Some((mark, minutes)));
+    let longest = at(OrderMark::MaxHold, Some(60));
+    let mut trade = guarded(day);
+    bids_at(&mut trade, MINUTE, 120);
+    assert_eq!(says(&trade), at(OrderMark::TimeStopProfitLock, Some(15)));
+    bids_at(&mut trade, 7 * MINUTE, 119);
+    assert_eq!(says(&trade), at(OrderMark::ShieldReprice, Some(15)));
+    trade.bids(84);
+    assert_eq!(says(&trade), at(OrderMark::SoftStop, Some(15)));
+    // Red: the soft stop waits for a price.
+    bids_at(&mut trade, 15 * MINUTE, 119);
+    assert_eq!(says(&trade), at(OrderMark::SoftStop, None));
+    // 30 % below 1.20 is 0.84.
+    trade.bids(84);
+    assert_eq!(says(&trade), longest);
+    // An exit runs.
+    trade.bids(48);
+    assert_eq!(says(&trade), (Some(px(48)), None));
+
+    // Green: the loss inside the extension, as long as that lasts and where the rule is on.
+    for (settings, inside) in [
+        (
+            with_extension_loss as Settings,
+            at(OrderMark::ExtensionLoss, None),
+        ),
+        (day, longest),
+    ] {
+        let mut trade = guarded(settings);
+        bids_at(&mut trade, 15 * MINUTE, 120);
+        target_moves(&mut trade, 2);
+        bids_at(&mut trade, 16 * MINUTE, 121);
+        assert_eq!(says(&trade), inside);
+        bids_at(&mut trade, 20 * MINUTE, 121);
+        assert_eq!(says(&trade), longest);
+    }
+
+    // A time stop at the same time as the longest hold is none.
+    let at_once = |version, kind| ShieldSettings {
+        max_hold: minutes(15),
+        ..day(version, kind)
+    };
+    let mut trade = guarded(at_once);
+    bids_at(&mut trade, MINUTE, 120);
+    assert_eq!(says(&trade), at(OrderMark::MaxHold, Some(15)));
+
+    // At the time stop nobody knows the price, so it stays armed. It is not announced again.
+    let mut trade = guarded(day);
+    is_at(&mut trade, 15 * MINUTE);
+    trade.waits(0);
+    assert_eq!(state(&trade), ShieldState::Armed);
+    assert_eq!(says(&trade).1, Some((OrderMark::MaxHold, Some(60))));
+
+    // The longest hold only moved the target, so nothing is left but the hard stop.
+    let mut trade = guarded(with_breakeven);
+    bids_at(&mut trade, 60 * MINUTE, 119);
+    trade.waits(0);
+    assert_eq!(says(&trade), (Some(px(48)), None));
 }

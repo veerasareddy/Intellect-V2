@@ -5,10 +5,10 @@ use super::ModeController;
 use super::state::{Start, State};
 use crate::sessions::{market_sessions, shown};
 use crate::stop::Asked;
-use api::types::system::{Halt, HaltCondition, RunningStop, SystemState};
+use api::types::system::{Halt, HaltCondition, MarketSessions, RunningStop, SystemState};
 use api::types::text::Word;
-use intellect_core::event::{Event, ModeChanged};
-use intellect_core::id::{CommandId, IdempotencyKey};
+use intellect_core::event::{Event, ModeChanged, Record};
+use intellect_core::id::{CommandId, EventId, IdempotencyKey};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{HaltCause, OpenOrderAtStop, PositionAtStop};
@@ -122,6 +122,13 @@ impl ModeController {
         let Some(waiting) = state.mark.and_then(|ticket| state.waiting(ticket)) else {
             return Mark::Durable;
         };
+        if let Some(failing) = &state.failing {
+            return match failing.has(state.marked()) {
+                true => Mark::Durable,
+                false if failing.has_lost_the_mark() => Mark::Lost,
+                false => Mark::Waits,
+            };
+        }
         match state.journal.is_none() || state.will_not_be_durable(waiting) {
             true => Mark::Lost,
             false => Mark::Waits,
@@ -132,6 +139,16 @@ impl ModeController {
     /// is about to be, so the mark is not the last record.
     pub(crate) fn seal(&self) -> bool {
         let mut state = self.settled();
+        if let Some(failing) = &state.failing {
+            // The run ends behind the mark in the emergency log, and nothing goes to the journal.
+            let mut pending = state.pending.iter().filter(|one| one.counts_unrecorded());
+            let has_all = pending.all(|one| failing.has(one.records.as_ref()));
+            let is_closed = state.engaging == 0 && has_all && failing.has(state.marked());
+            if is_closed {
+                state.journal = None;
+            }
+            return is_closed;
+        }
         let is_quiet = state.engaging == 0 && state.pending.is_empty();
         let (Some(journal), Some(seq), true) = (&state.journal, state.last_mark, is_quiet) else {
             return false;
@@ -162,7 +179,7 @@ impl ModeController {
 
     /// Publishes the sessions when one has opened or closed since the last look.
     pub(crate) fn sees_the_sessions(&self) {
-        let sessions = market_sessions(&self.0.registry, self.0.clock.ts_ns());
+        let sessions = self.sessions();
         let sessions = serde_json::to_string(&sessions.instruments).unwrap_or_default();
         let mut state = self.lock();
         if mem::replace(&mut state.sessions, sessions.clone()) != sessions {
@@ -171,11 +188,16 @@ impl ModeController {
         self.settle(&mut state);
     }
 
+    /// Those of now, for a page that has no topic.
+    pub(crate) fn sessions(&self) -> MarketSessions {
+        market_sessions(&self.0.registry, self.0.clock.ts_ns())
+    }
+
     pub(super) fn system(&self, state: &State) -> SystemState {
         let registry = &self.0.registry;
         SystemState {
             platform_mode: Word(state.platform_mode()),
-            sessions: market_sessions(registry, self.0.clock.ts_ns()),
+            sessions: self.sessions(),
             stop: state.stop.as_ref().map(|stop| RunningStop {
                 began: shown(registry, stop.began),
                 restarts: stop.restarts,
@@ -207,6 +229,18 @@ impl State {
                 healthy: false,
             }],
         })
+    }
+
+    /// The record of the mark that waits.
+    fn marked(&self) -> Option<&Vec<Record>> {
+        let ticket = self.mark?;
+        let mut pending = self.pending.iter();
+        pending.find(|one| one.ticket == ticket)?.records.as_ref()
+    }
+
+    pub(super) fn has_the_mark(&self, records: &[EventId]) -> bool {
+        let mut marked = self.marked().into_iter().flatten();
+        marked.any(|mark| records.contains(&mark.event_id))
     }
 
     /// A mark that the journal has not taken never gets there: the run goes on, or another mark

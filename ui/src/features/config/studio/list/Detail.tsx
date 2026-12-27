@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import type { DefinitionRow } from '@/contract/types'
+import { useCommandLock } from '@/shared/locks'
 import styles from '../Studio.module.css'
 import { ArchiveDialog } from './ArchiveDialog'
 import { History } from './History'
@@ -16,8 +17,9 @@ interface Common { readonly studio: Studio; readonly row: DefinitionRow; readonl
 
 function Rename({ studio, row, disabled }: Common) {
   const [name, setName] = useState(row.name)
+  const lock = useCommandLock()
   const save = (e: SyntheticEvent): void => { e.preventDefault(); void rename(studio, row.id, name) }
-  return <form className={styles.rename} onSubmit={save}><input aria-label="Name" value={name} maxLength={60} onChange={(e) => { setName(e.target.value) }} /><button type="submit" className={styles.quiet} disabled={disabled || name.trim() === row.name}>Rename</button></form>
+  return <form className={styles.rename} onSubmit={save}><input aria-label="Name" value={name} maxLength={60} onChange={(e) => { setName(e.target.value) }} /><button type="submit" className={styles.quiet} {...lock(disabled || name.trim() === row.name, name.trim() === row.name ? 'Type another name first.' : undefined)}>Rename</button></form>
 }
 
 /** Escape closes the menu and leaves the focus on what opened it. */
@@ -41,19 +43,21 @@ function Actions({ studio, row, disabled, onSelect, heading }: ActionsProps) {
   const ask = (what: 'archive' | 'restore'): void => { remember(); setAsking(what) }
   const close = (): void => { setAsking(null) }
   const copy = (): void => { void duplicate(studio, row.id).then(({ id }) => { if (id !== null && alive.current) onSelect(id) }) }
+  const lock = useCommandLock()
+  const { disabled: off, title } = lock(disabled)
   return (
     <div className={styles.actions}>
       {row.state === 'ACTIVE' || row.state === 'PAUSED' ? (
         // One button that stays and only says it is off, so that the focus stays on it.
-        <button type="button" className={styles.primary} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) void toggle(studio, row) }}>{row.state === 'ACTIVE' ? 'Pause' : 'Resume'}</button>
+        <button type="button" className={styles.primary} aria-disabled={off || undefined} title={title} onClick={() => { if (!off) void toggle(studio, row) }}>{row.state === 'ACTIVE' ? 'Pause' : 'Resume'}</button>
       ) : null}
-      {row.state === 'ARCHIVED' ? <button type="button" className={styles.primary} disabled={disabled} onClick={() => { ask('restore') }}>Restore…</button> : (
+      {row.state === 'ARCHIVED' ? <button type="button" className={styles.primary} {...lock(disabled)} onClick={() => { ask('restore') }}>Restore…</button> : (
         <details className={styles.menu} onKeyDown={closeOnEscape}>
           <summary>More</summary>
           <div className={styles.menuBody}>
             <Rename key={row.name} studio={studio} row={row} disabled={disabled} />
-            <button type="button" className={styles.quiet} disabled={disabled} onClick={copy}>Duplicate</button>
-            <button type="button" className={styles.quiet} disabled={disabled} onClick={() => { ask('archive') }}>Archive…</button>
+            <button type="button" className={styles.quiet} {...lock(disabled)} onClick={copy}>Duplicate</button>
+            <button type="button" className={styles.quiet} {...lock(disabled)}onClick={() => { ask('archive') }}>Archive…</button>
           </div>
         </details>
       )}

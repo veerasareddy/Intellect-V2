@@ -2,7 +2,6 @@
 // V2 engine's own commands, so every rule (preflight, protection, ledger, wealth) is the V2 one.
 import * as A from './adapter'
 import { analyticsWire } from './analytics'
-import { contextWire } from './context'
 import { portfolioWire } from './portfolio'
 import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
@@ -11,7 +10,6 @@ import { handleSpreads } from './spreadCommands'
 import { handleSettings } from './settingsCommands'
 import { handleStudio } from './studioCommands'
 import { handleWealth } from './wealthCommands'
-import { decisionWire, scannerWire, storyWire, tapeWire } from './story'
 import { studyWire } from './tradeStudy'
 import { EXPIRY } from '@engine/market'
 import healthFull from './fixtures/health_full.json'
@@ -36,10 +34,6 @@ function fresh<T>(v: T): T {
   return walk(v) as T
 }
 
-let lastEvent = 0
-export const actionLog: string[] = []
-const did = (what: string) => { actionLog.unshift(`${new Date().toLocaleTimeString()} ${what}`); lastEvent = Date.now() }
-export const changedAt = () => lastEvent
 
 
 export function handle(method: string, path: string, q: URLSearchParams, raw: unknown): MockResponse | undefined {
@@ -52,10 +46,6 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   if (POST && path === '/api/auth/login') return ok({ token: btoa(JSON.stringify({ sub: 'veera', role: 'owner' })), username: 'veera', display_name: 'Veera', environment: 'paper' })
   // ── system ──
   if (GET && path === '/api/system/app-version') return ok(A.envelope({ version: 'v2.0 · mock engine', git_sha: 'mock', boot_id: 'mock', in_docker: false, seed_date: 'unknown' }))
-  if (POST && path === '/api/system/dry-run') { const en = q.get('enabled') === 'true'; const prev = A.safety().dry_run; E.command('set_dry_run', { environment: 'paper', enabled: en, confirm: true }); did(`Dry Run ${en ? 'ON' : 'OFF'}`); return ok(A.envelope({ message: `Dry Run ${en ? 'enabled' : 'disabled'} (mock)`, dry_run: en, previous: prev })) }
-  if (POST && path === '/api/system/kill-switch') { const on = q.get('engaged') === 'true'; const r = E.command('set_kill_switch', { engaged: on }); did(`Kill switch ${on ? 'ON' : 'OFF'}`); return r.ok ? ok(A.envelope({ message: `Kill switch ${on ? 'engaged' : 'released'}`, kill_switch: on })) : fail(r.status, r.message) }
-  if (POST && path === '/api/system/restart') { did('restart (mock)'); return ok({ status: 'ok', message: 'MOCK — restart simulated' }) }
-  if (POST && path === '/api/system/stop') return ok({ status: 'ok', message: 'MOCK — stop not performed' })
   if (GET && path === '/api/health/full') return ok(healthLive())
   if (GET && path === '/api/health/pipeline') return ok(pipeline())
   if (GET && path === '/api/health/option-readiness') return ok(A.optionReadiness((q.get('symbol') ?? E.focus).toUpperCase()))
@@ -64,28 +54,11 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   // ── manual orders ──
   // ── spreads ──
   // ── portfolio, wealth, trades ──
-  if (GET && path === '/api/trades') return ok(A.trades())
   if (GET && path === '/api/portfolio') return ok(portfolioWire())
   if (GET && path === '/api/analytics') return ok(analyticsWire(q.get('range'), q.get('book')))
-  if (GET && path === '/api/market/context') { const wire = contextWire((q.get('symbol') ?? E.focus).toUpperCase()); return wire ? ok(wire) : fail(404, 'That instrument is not watched, or has no option chain.') }
   if (GET && path === '/api/positions') return ok(positionsWire())
   const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
-  if (GET && path === '/api/scanners') return ok({ scanners: A.engine.scannersView().map(scannerWire) })
-  if (GET && path === '/api/signals/tape') return ok({ tape: A.engine.tape.slice(0, Number(q.get('limit') ?? 50)).map(tapeWire) })
-  if (GET && path === '/api/decisions') {
-    const outcome = q.get('outcome'), scanner = q.get('scanner')
-    const all = A.engine.decisions.filter((d) => (!outcome || d.outcome === outcome) && (!scanner || d.source === scanner))
-    return ok({ decisions: all.slice(0, Number(q.get('limit') ?? 100)).map(decisionWire), total: all.length })
-  }
-  if (GET && path.startsWith('/api/decisions/')) {
-    const found = A.engine.decisions.find((d) => d.decisionId === decodeURIComponent(path.slice('/api/decisions/'.length)))
-    return found ? ok({ decision: decisionWire(found) }) : fail(404, 'No such decision')
-  }
-  if (GET && path.startsWith('/api/trades/') && path.endsWith('/story')) {
-    const story = storyWire(decodeURIComponent(path.slice('/api/trades/'.length, -'/story'.length)))
-    return story ? ok(story) : fail(404, 'No such trade')
-  }
   if (GET && path.startsWith('/api/trades/') && path.endsWith('/study')) {
     const study = studyWire(decodeURIComponent(path.slice('/api/trades/'.length, -'/study'.length)))
     return study ? ok(study) : fail(404, 'No such trade')

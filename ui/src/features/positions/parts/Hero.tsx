@@ -1,4 +1,5 @@
 import type { PositionRow, Positions } from '@/data/positions'
+import { useCommandLock } from '@/shared/locks'
 import { MetricTile } from '@/shared/MetricTile'
 import { pnlTone } from '@/shared/tone'
 import { totalText } from '../logic/money'
@@ -9,6 +10,7 @@ const toneOf = (pnl: number, count: number): 'good' | 'bad' | 'muted' => (count 
 /** The page at a glance, and the two buttons that act on everything: close all positions, cancel all orders. */
 export function Hero({ summary: s, rows, busy, onFlattenAll, onCancelAll }: HeroProps) {
   const deployed = rows.length === 0 ? '—' : `${totalText(s.deployed, rows, { whole: true })} → ${totalText(s.value_now, rows, { whole: true })}`
+  const lock = useCommandLock()
   return (
     <section className={styles.hero} aria-label="Positions at a glance">
       <MetricTile value={totalText(s.net_pnl, rows, { sign: true })} label="Net P/L" tone={toneOf(s.net_pnl, rows.length)} sub="measured at the bid" />
@@ -18,8 +20,8 @@ export function Hero({ summary: s, rows, busy, onFlattenAll, onCancelAll }: Hero
       <MetricTile value={rows.length === 0 ? '—' : totalText(s.if_targets_fill, rows, { sign: true, whole: true })} label="If targets fill" tone={rows.length === 0 ? 'muted' : 'good'} />
       <MetricTile value={timeToClose(s.seconds_to_close, s.market_open)} label="Time left" tone={s.market_open ? 'neutral' : 'muted'} />
       <div className={styles.buttons}>
-        <button type="button" className={styles.close} disabled={busy || rows.length === 0} onClick={onFlattenAll}>Close all</button>
-        <button type="button" className={styles.cancel} disabled={busy || s.working_orders === 0} onClick={onCancelAll}>✕ Cancel all</button>
+        <button type="button" className={styles.close} {...lock(busy || rows.length === 0, rows.length === 0 ? 'No position is open.' : undefined)} onClick={onFlattenAll}>Close all</button>
+        <button type="button" className={styles.cancel} {...lock(busy || s.working_orders === 0, s.working_orders === 0 ? 'No order is working.' : undefined)}onClick={onCancelAll}>✕ Cancel all</button>
       </div>
     </section>
   )

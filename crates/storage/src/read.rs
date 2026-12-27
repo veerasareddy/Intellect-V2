@@ -1,6 +1,12 @@
 //! The read side: read-only connections (10 §1) and what other crates read through them. Under the
 //! write-ahead log a reader never blocks the writer.
 
+mod alerts;
+mod faults;
+
+pub use alerts::{AlertedOrder, StoredAlert};
+pub use faults::{Broken, Fault};
+
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
@@ -17,6 +23,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, Transactio
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
+
+pub mod trading;
 
 /// A connection that cannot change the file. A missing file is an error and is not created.
 pub(crate) fn read_connection(path: &Path) -> Result<Connection, OpenError> {
@@ -114,6 +122,12 @@ impl Reader {
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
         self.record(&by_key(), [key.as_bytes()])
+    }
+
+    /// Every record that carries this key, the oldest first.
+    pub fn records_by_key(&self, key: &IdempotencyKey) -> Result<Vec<Record>, ReadError> {
+        let records = self.records(&all_by_key(), [key.as_bytes()])?;
+        Ok(records.into_iter().map(|(_, record)| record).collect())
     }
 
     /// So many of the newest records up to this `seq`, the newest first.
@@ -221,19 +235,7 @@ impl Reader {
 
     /// The records that this query for some of `STORED_ROWS` finds, each with its `seq`.
     fn records(&self, sql: &str, values: impl Params) -> Result<Vec<(u64, Record)>, ReadError> {
-        let not_read = |error| ReadError(Cause::Journal(error));
-        let mut query = self.0.prepare(sql).map_err(not_read)?;
-        let rows = query.query_map(values, |row| {
-            Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
-        });
-        let mut records = Vec::new();
-        for row in rows.map_err(not_read)? {
-            let (seq, record) = row.map_err(not_read)?;
-            let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
-            let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
-            records.push((seq, record));
-        }
-        Ok(records)
+        records(&self.0, sql, values)
     }
 
     /// Both reads are in one transaction, so what is committed between them is in neither.
@@ -290,6 +292,26 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
 const ACCOUNT_STREAMS: &str =
     "SELECT DISTINCT stream FROM journal WHERE stream >= 'acct:' AND stream < 'acct;'";
 
+fn records(
+    db: &Connection,
+    sql: &str,
+    values: impl Params,
+) -> Result<Vec<(u64, Record)>, ReadError> {
+    let not_read = |error| ReadError(Cause::Journal(error));
+    let mut query = db.prepare(sql).map_err(not_read)?;
+    let rows = query.query_map(values, |row| {
+        Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
+    });
+    let mut records = Vec::new();
+    for row in rows.map_err(not_read)? {
+        let (seq, record) = row.map_err(not_read)?;
+        let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
+        let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
+        records.push((seq, record));
+    }
+    Ok(records)
+}
+
 /// The last of `STORED_ROWS` up to a `seq`.
 fn newest() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2")
@@ -327,9 +349,18 @@ fn whole_stream() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 ORDER BY stream_seq")
 }
 
+/// All of `STORED_ROWS` that belong to one trade or decision, found through the index of those ids.
+fn of_correlation() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE correlation_id = ?1 ORDER BY seq")
+}
+
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
 fn by_key() -> String {
-    format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq LIMIT 1")
+    format!("{} LIMIT 1", all_by_key())
+}
+
+fn all_by_key() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq")
 }
 
 /// SQLite could not read a row, or the row holds what the writer never stores.
@@ -347,6 +378,8 @@ enum Cause {
     Definitions(rusqlite::Error),
     Journal(rusqlite::Error),
     Trading(rusqlite::Error),
+    Alerts(rusqlite::Error),
+    Books(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
         seq: u64,
@@ -372,6 +405,8 @@ impl fmt::Display for ReadError {
             }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
             Cause::Trading(error) => write!(f, "cannot read the decisions and trades: {error}"),
+            Cause::Alerts(error) => write!(f, "cannot read the alerts: {error}"),
+            Cause::Books(error) => write!(f, "cannot check the books: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
             Cause::NotARecord { seq, error } => write!(
                 f,
@@ -383,6 +418,14 @@ impl fmt::Display for ReadError {
 }
 
 impl std::error::Error for ReadError {}
+
+impl ReadError {
+    /// Whether the row was found and does not hold what was stored in it. Any other error leaves
+    /// open whether it is there.
+    pub const fn is_of_a_damaged_row(&self) -> bool {
+        matches!(self.0, Cause::Checksum { .. } | Cause::NotARecord { .. })
+    }
+}
 
 /// What names a scanner or a strategy, at any version.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -869,6 +912,8 @@ mod tests {
         assert_eq!(find(8), Some((2, record(2, 8))));
         assert_eq!(find(9), Some((3, record(3, 9))));
         assert_eq!(find(6), None);
+        let all = reader.records_by_key(&IdempotencyKey::from_bytes([8; 32]));
+        assert_eq!(all.unwrap(), [record(2, 8), record(4, 8)]);
 
         // Every command asks, and the journal only grows.
         let index = "SEARCH journal USING INDEX journal_idempotency (idempotency_key=?)";

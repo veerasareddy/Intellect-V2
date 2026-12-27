@@ -9,26 +9,34 @@
 //! An engine that plays a session is the same one with other records, another clock and a feed
 //! (`player`).
 
+mod preview;
 mod settings;
 mod starting;
 
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::definitions::{self, Definition, Definitions};
+use crate::failure;
+use crate::health::{self, Health, ToHealth};
 use crate::log;
 use crate::market_loop::{self, Drive, Market, Threads, day, shown_time};
 use crate::mode_controller::{Action, ModeController, halted_by};
+use crate::notify::{self, Inbox, Notify, ToNotify};
 use crate::owner::recovery::{self, When};
 use crate::owner::session::SharedSession;
-use crate::owner::store::SecretStore;
+use crate::owner::store::{SecretStore, StoreError};
 use crate::owner::{Owner, SecretError};
+use crate::owner_commands::OwnerCommands;
 use crate::player::desk::{OfRun, Running, Trading};
 use crate::player::{
     self, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
 };
+use crate::preview::PreviewError;
 use crate::publisher::Publisher;
 use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
+use crate::trades::{self, Newest, Shown, Sources, Trades};
 use crate::trading_core;
+use crate::trading_core::owner::Word;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_request};
 use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
@@ -41,13 +49,17 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::read::events::journal_event;
+use api::read::overview::no_venue_linked;
+use api::read::trades::TradesError;
 use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
     DefinitionRequest, DefinitionsRequest, StudioCreated, StudioRestore, StudioTemplates,
 };
-use api::types::system::{SafetyResume, StopRequest};
+use api::types::system::{AckAlert, AlertsRequest, DashboardSummary, SafetyResume, StopRequest};
 use api::types::text::NoFields;
-use api::types::trading::{JournalEvent, RecentEvents};
+use api::types::trading::{
+    AssignExecution, Flatten, JournalEvent, LimitExit, RecentEvents, SetPolicy,
+};
 use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
@@ -102,6 +114,9 @@ type End =
 pub struct Engine {
     core: ToCore,
     market: ToThread<Market>,
+    trades: ToThread<Trades>,
+    health: ToHealth,
+    notify: ToNotify,
     /// It is asked here and never through the core, which can wait for the journal.
     modes: ModeController,
     session: SharedSession,
@@ -114,6 +129,8 @@ pub struct Engine {
     /// The session that is played, `None` after a normal start.
     loaded: Option<Loaded>,
     control: Mutex<Control>,
+    commands: OwnerCommands,
+    previews: preview::Previews,
     stop: Arc<PlannedStop>,
     left: Left,
 }
@@ -199,10 +216,12 @@ impl Engine {
         day::clear(dir.path());
         let registry = Arc::new(Registry::shipped().map_err(StartError::Registry)?);
         let (jobs, queue) = sync_channel(REQUESTS);
+        let (to_notify, to_do) = ToNotify::new();
         let (run, why) = match begin {
             Begin::Normal(why) => (None, why),
             Begin::Play(load, session) => {
-                match begin_run(load, session, dir, &lock, &jobs, &clock, &registry) {
+                let wakes = (&jobs, &to_notify);
+                match begin_run(load, session, dir, &lock, wakes, &clock, &registry) {
                     Ok(run) => (Some(run), None),
                     Err(error) => {
                         log::mark(None);
@@ -227,7 +246,7 @@ impl Engine {
             None => {
                 let time = Arc::clone(&clock);
                 // No trading core runs yet (M1-50).
-                let wake = (&jobs, trading_core::ToCore::default());
+                let wake = (&jobs, &to_notify, trading_core::ToCore::default());
                 let records = Records::open(lock, dir, starting, &time, ids, wake, Vec::new())?;
                 let parts = Parts::start(&records, dir, &time, &clock, &registry, false)?;
                 (records, parts, time, None, None)
@@ -237,9 +256,13 @@ impl Engine {
             session,
             modes,
             definitions,
+            mut notify,
+            tables,
         } = parts;
+        notify.core = run.as_ref().map(|(.., trades)| trades.to_core());
+        let notify = Notify::begin(notify, &to_notify).map_err(StartError::Alerts)?;
         let loaded = run.as_ref().map(|(prepared, ..)| prepared.loaded.clone());
-        let of_run = run.as_ref().map(|(prepared, ..)| prepared.install_id);
+        let of_run = run.as_ref().and_then(|(prepared, ..)| prepared.install_id);
         let install_id = of_run.or(records.install_id);
         let in_force = records.authority.in_force();
         let state = match install_id {
@@ -248,13 +271,31 @@ impl Engine {
         };
         let journal = Arc::clone(&records.journal);
         let to_core = ToThread::new(jobs);
+        let (to_health, health_jobs) = health::way();
+        let observes = (Arc::clone(&journal), Arc::clone(&time), modes.clone());
         let left = Left::default();
+        let of_trading = run.as_ref().map(|(.., trades)| trades.to_core());
+        let seen = Newest::default();
+        let of_trades = Sources {
+            reader: open_reader(run.as_ref().map_or(dir, |(prepared, ..)| &prepared.dir))?,
+            journal: Arc::clone(&journal),
+            registry: Arc::clone(&registry),
+            clock: Arc::clone(&time),
+            modes: modes.clone(),
+            session: session.clone(),
+            view: of_trading.as_ref().map(trading_core::ToCore::view),
+            in_force: in_force.clone(),
+            market: seen.clone(),
+            core: to_core.clone(),
+            labels: definitions.labels(),
+        };
+        let commands = OwnerCommands::new(of_trading.clone(), modes.clone());
         let stop = Arc::new(PlannedStop::new(Around {
             modes: modes.clone(),
             registry: Arc::clone(&registry),
             time: Arc::clone(&time),
             clock: Arc::clone(&clock),
-            core: run.as_ref().map(|(.., trades)| trades.to_core()),
+            core: of_trading.clone(),
             is_played: loaded.is_some(),
             leaves_for: leaves_for(to_core.clone(), dir.path().to_owned(), Arc::clone(&left)),
             stays: stays(dir.path().to_owned(), Arc::clone(&left)),
@@ -278,6 +319,7 @@ impl Engine {
             events: Publisher::new(Topic::Events.to_string()),
             said: 0,
             next_subscriber: 0,
+            notify: to_notify.clone(),
         };
         // Before the core: these threads end by themselves, and those of a run with `trading`, so
         // everything is closed when the core does not start.
@@ -286,7 +328,13 @@ impl Engine {
             Some((prepared, bars, trades)) => {
                 let (reader, running) = trades.start().map_err(StartError::Thread)?;
                 trading = Some(running);
-                Some((prepared, bars, journal, reader))
+                Some((
+                    prepared,
+                    bars,
+                    journal,
+                    Box::new(Shown::to(reader, &seen)) as Box<_>,
+                    Some(modes.clone()),
+                ))
             }
             None => None,
         };
@@ -299,6 +347,27 @@ impl Engine {
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
         let core = (to_core.clone(), thread);
+        let (trades, trades_thread) = trades::start(of_trades).map_err(StartError::Thread)?;
+        let end_trades = trades.clone();
+        let notifies = notify.start(to_do).map_err(StartError::Thread)?;
+        let alerts = (to_notify.clone(), notifies);
+        let (journal, time, of_modes) = observes;
+        let health = Health::new(health::Parts {
+            journal,
+            reader: tables,
+            modes: of_modes,
+            core: of_trading,
+            market: market.clone(),
+            notify: to_notify.clone(),
+            session: session.clone(),
+            clock: Arc::clone(&clock),
+            time,
+            is_played: loaded.is_some(),
+            registry: Arc::clone(&registry),
+            data: dir.path().to_owned(),
+        });
+        let health = health.start(health_jobs).map_err(StartError::Thread)?;
+        let ends_health = to_health.clone();
         let ended = (market.clone(), market_threads);
         let stop_ends = Arc::clone(&stop);
         let stop_thread = stop.start().map_err(StartError::Thread)?;
@@ -309,15 +378,25 @@ impl Engine {
             owner: Arc::new(owner),
             core: to_core,
             market,
+            trades,
+            health: to_health,
+            notify: to_notify,
             modes,
             session,
             registry,
             end: Arc::new(LazyLock::new(Box::new(move || {
+                ended.1.wait_for_no_commit();
                 // It reads the journal and asks the core, so it ends before them. A panic of it is
                 // in the log, and it has nothing that the others need.
                 stop_ends.end();
                 let _ = stop_thread.join();
-                let ended = end(ended, trading, core);
+                // The same holds for this one. It has nothing in its hands that must be kept.
+                ends_health.end();
+                let _ = health.join();
+                // Its reader closes before the journal, and it waits for neither of the two.
+                let _ = end_trades.0.send(None);
+                let _ = trades_thread.join();
+                let ended = end(ended, trading, alerts, core);
                 // The folder of the run, and then the lock on the owner's data.
                 drop(held);
                 ended
@@ -325,6 +404,8 @@ impl Engine {
             ended: OnceLock::new(),
             loaded,
             control: Mutex::default(),
+            commands,
+            previews: preview::Previews::of(dir.path().to_owned()),
             stop,
             left,
         };
@@ -508,6 +589,37 @@ impl Engine {
                 let command = CommandEnvelope::<SafetyResume>::read(request)?;
                 return written(&self.resume(command, halts)?);
             }
+            Some("alerts.inbox") => {
+                let asked: AlertsRequest = read_request(request)?;
+                let page = self.notify.ask(move |notify| notify.page(&asked))?;
+                return written(&page.map_err(not_read)?);
+            }
+            Some("alerts.ack") => {
+                let command = CommandEnvelope::<AckAlert>::read(request)?;
+                let done = self
+                    .notify
+                    .ask(move |notify| notify.acknowledges(command))??;
+                return written(&done);
+            }
+            Some("health.summary") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.health.ask(|health| health.summary())?);
+            }
+            Some("health.invariants") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.health.ask(|health| health.invariants())?);
+            }
+            Some("health.latency") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.health.ask(|health| health.latency())?);
+            }
+            Some("doctor.run") => {
+                return written(&self.run_doctor(CommandEnvelope::read(request)?)?);
+            }
+            Some("doctor.report") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.health.ask(|health| health.report())?);
+            }
             Some("studio.catalogue") => {
                 let NoFields {} = read_request(request)?;
                 return written(&self.core.ask(|core| core.studio.definitions.catalogue())?);
@@ -549,6 +661,19 @@ impl Engine {
                     command_id: done.command_id,
                 });
             }
+            Some("studio.preview") => {
+                return written(&*self.preview(CommandEnvelope::read(request)?)?);
+            }
+            Some("studio.apply") => {
+                let command = CommandEnvelope::read(request)?;
+                let done = self.core.ask(|core| {
+                    let permitted = core.modes.permits(Action::StudioStart);
+                    core.studio(|own| own.apply(command, permitted, Capacity::NoLimit, &[]))
+                })??;
+                return written(&Accepted {
+                    command_id: done.command_id,
+                });
+            }
             Some("studio.restore") => return self.restore(CommandEnvelope::read(request)?),
             Some("market.quotes") => return self.of_market(request, Market::quotes),
             Some("market.expiries") => return self.of_market(request, Market::expiries),
@@ -562,6 +687,74 @@ impl Engine {
             Some("market.strikes") => return self.of_market(request, Market::strikes),
             Some("market.context" | "tracking.market_context") => {
                 return self.of_market(request, Market::context);
+            }
+            Some("positions.list") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.trades.ask(Trades::positions)??);
+            }
+            Some("positions.limit_exit") => return self.owner_orders::<LimitExit>(request),
+            Some("positions.flatten") => return self.owner_orders::<Flatten>(request),
+            Some("positions.set_policy") => return self.owner_orders::<SetPolicy>(request),
+            Some("positions.assign_execution") => {
+                return self.owner_orders::<AssignExecution>(request);
+            }
+            Some("positions.flatten_all") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.flatten_all(command)?);
+            }
+            Some("orders.preflight") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&*self.commands.preflight(command)?);
+            }
+            Some("orders.place") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.place(command)?);
+            }
+            Some("orders.modify") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.modify(command)?);
+            }
+            Some("orders.cancel") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.cancel(command)?);
+            }
+            Some("orders.cancel_all") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.cancel_all(command)?);
+            }
+            Some("orders.trace") => return self.of_trades(request, Trades::order_trace),
+            Some("orders.owner_resolution") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.resolve(&self.owner, command)?);
+            }
+            Some("portfolio.summary") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.trades.ask(Trades::portfolio)??);
+            }
+            Some("dashboard.summary") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.dashboard()?);
+            }
+            Some("venues.list") => {
+                let NoFields {} = read_request(request)?;
+                return written(&no_venue_linked());
+            }
+            Some("risk.settings") => return self.of_trades(request, Trades::risk_settings),
+            Some("stats.single") => return self.of_trades(request, Trades::statistics),
+            Some("portfolio.growth") => return self.of_trades(request, Trades::growth),
+            Some("trades.list") => return self.of_trades(request, Trades::list),
+            Some("trades.get") => return self.of_trades(request, Trades::trade),
+            Some("trades.timeline") => return self.of_trades(request, Trades::timeline),
+            Some("receipts.get") => return self.of_trades(request, Trades::receipt),
+            Some("scanners.list") => return self.of_trades(request, Trades::scanners),
+            Some("signals.tape") => return self.of_trades(request, Trades::tape),
+            Some("decisions.list") => return self.of_trades(request, Trades::decisions),
+            Some("decisions.get") => return self.of_trades(request, Trades::decision),
+            Some("trades.study") => {
+                let ask = |contract, fills| {
+                    self.ask_market(move |market| market.window(&contract, fills))
+                };
+                return written(&trades::study(&self.trades, read_request(request)?, ask)?);
             }
             Some("player.sessions") => {
                 let NoFields {} = read_request(request)?;
@@ -583,6 +776,30 @@ impl Engine {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
             }
         }
+    }
+
+    /// `doctor.run`. The secret store can wait for a person, so nobody waits for the checks: the
+    /// report comes with the topic `health` and stands in `doctor.report`.
+    fn run_doctor(&self, command: CommandEnvelope<NoFields>) -> Result<Accepted, EngineError> {
+        let key = command.idempotency_key;
+        if self.health.ask(move |health| health.may_run(key))? {
+            let (owner, health) = (Arc::clone(&self.owner), self.health.clone());
+            let work = move || {
+                let store = owner.check_store();
+                // The engine can have ended meanwhile, and nobody asks any more.
+                let _ = health.ask(move |health| health.doctor_has_found(store));
+            };
+            let begun = thread::Builder::new().name("doctor".to_owned()).spawn(work);
+            if let Err(error) = begun {
+                tracing::error!("no thread for Doctor: {error}");
+                let refused = Err(StoreError::Refused);
+                self.health
+                    .ask(move |health| health.doctor_has_found(refused))?;
+            }
+        }
+        Ok(Accepted {
+            command_id: command.command_id,
+        })
     }
 
     /// Whether a locked app serves this request. Of `player.control` it serves only the way out of
@@ -855,6 +1072,32 @@ impl Engine {
         written(&self.ask_market(work)??)
     }
 
+    fn of_trades<Q, A>(
+        &self,
+        request: Value,
+        answer: fn(&mut Trades, Q) -> Result<A, EngineError>,
+    ) -> Result<String, EngineError>
+    where
+        Q: DeserializeOwned + Send + 'static,
+        A: Serialize + Send + 'static,
+    {
+        let request = read_request(request)?;
+        written(&self.trades.ask(move |trades| answer(trades, request))??)
+    }
+
+    fn owner_orders<B: DeserializeOwned + Into<Word>>(
+        &self,
+        request: Value,
+    ) -> Result<String, EngineError> {
+        let command = CommandEnvelope::<B>::read(request)?;
+        written(&self.commands.order(command)?)
+    }
+
+    fn dashboard(&self) -> Result<DashboardSummary, EngineError> {
+        let readiness = self.ask_market(|market| market.readiness())??;
+        self.trades.ask(move |trades| trades.dashboard(readiness))?
+    }
+
     /// After a panic the market thread goes on without its data. So the request in which it
     /// panicked is asked once more, and its answer is that everything is down.
     fn ask_market<A: Send + 'static>(
@@ -894,6 +1137,18 @@ impl Engine {
                 self.core.ask(move |core| core.subscribe(&topic))??
             }
             Topic::System | Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
+            Topic::Orders
+            | Topic::Positions
+            | Topic::Protection
+            | Topic::Trades
+            | Topic::Receipts
+            | Topic::Decisions
+            | Topic::Scanners
+            | Topic::Risk => self.trades.ask(move |trades| trades.subscribe(&topic))??,
+            Topic::Alerts => self.notify.ask(Notify::subscribe)??,
+            Topic::Health | Topic::Latency => {
+                self.health.ask(move |health| health.subscribe(&topic))??
+            }
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -904,6 +1159,9 @@ impl Engine {
         match at {
             Place::Core => self.core.ask(move |core| core.unsubscribe(number)),
             Place::Market => self.ask_market(move |market| market.unsubscribe(number)),
+            Place::Trades => self.trades.ask(move |trades| trades.unsubscribe(number)),
+            Place::Notify => self.notify.ask(move |notify| notify.unsubscribe(number)),
+            Place::Health => self.health.ask(move |health| health.unsubscribe(number)),
             Place::Modes => {
                 self.modes.unsubscribe(number);
                 Ok(())
@@ -923,6 +1181,18 @@ impl Engine {
                 at: Place::Modes,
                 number,
             }) => self.modes.resync(number)?,
+            Some(SubscriberId {
+                at: Place::Trades,
+                number,
+            }) => self.trades.ask(move |trades| trades.resync(number))??,
+            Some(SubscriberId {
+                at: Place::Notify,
+                number,
+            }) => self.notify.ask(move |notify| notify.resync(number))??,
+            Some(SubscriberId {
+                at: Place::Health,
+                number,
+            }) => self.health.ask(move |health| health.resync(number))??,
             other => self.core.ask(move |core| core.resync(other))??,
         };
         if sent {
@@ -1057,9 +1327,14 @@ impl<T: Owned> ToThread<T> {
         result.recv().map_err(|_| EngineError::Stopped)
     }
 
+    /// Hands work over for which nobody waits. `false`: there is no room for it.
+    pub(crate) fn tell(&self, work: impl FnOnce(&mut T) + Send + 'static) -> bool {
+        self.0.try_send(Some(Box::new(work))).is_ok()
+    }
+
     /// The same for a caller that waits no longer than this. `None`: there is no answer, and the
     /// work may still be done.
-    fn ask_for<A: Send + 'static>(
+    pub(crate) fn ask_for<A: Send + 'static>(
         &self,
         limit: Duration,
         work: impl FnOnce(&mut T) -> A + Send + 'static,
@@ -1067,6 +1342,16 @@ impl<T: Owned> ToThread<T> {
         let (job, result) = job(work);
         self.0.try_send(Some(job)).ok()?;
         result.recv_timeout(limit).ok()
+    }
+
+    /// Wakes the thread. It never waits: without room the thread is at work.
+    pub(crate) fn wake(&self) {
+        drop(self.0.try_send(Some(Box::new(|_: &mut T| ()))));
+    }
+
+    /// Ends the thread behind the jobs that wait.
+    pub(crate) fn end(&self) {
+        let _ = self.0.send(None);
     }
 }
 
@@ -1102,6 +1387,7 @@ impl IdSource for SharedIds {
 fn end(
     (to_market, market): (ToThread<Market>, Threads),
     trading: Option<Running>,
+    (to_notify, notify): (ToNotify, JoinHandle<()>),
     (to_core, core): (ToCore, JoinHandle<Result<(), JournalError>>),
 ) -> Result<(), ShutdownError> {
     // An error says that the thread has ended already, or that the market thread hangs behind a
@@ -1109,9 +1395,12 @@ fn end(
     let _ = to_market.0.try_send(None);
     // While the journal is still there. The market can be waiting for it.
     let trading = trading.map_or(Ok(()), |mut trading| trading.end());
+    // It writes into the journal, which the core closes.
+    to_notify.end();
+    let notify = notify.join();
     let _ = to_core.0.send(None);
     let core = core.join();
-    let ended = match (core, market.wait().and(trading)) {
+    let ended = match (core, market.wait().and(trading).and(notify)) {
         (Ok(Err(error)), _) => Err(ShutdownError::Journal(Arc::new(error))),
         (Ok(Ok(())), Ok(())) => Ok(()),
         _ => Err(ShutdownError::Panicked),
@@ -1180,6 +1469,9 @@ enum Place {
     Core,
     Market,
     Modes,
+    Trades,
+    Notify,
+    Health,
 }
 
 impl SubscriberId {
@@ -1188,8 +1480,23 @@ impl SubscriberId {
         Self { at, number }
     }
 
+    pub(crate) fn of_trades(number: u64) -> Self {
+        let at = Place::Trades;
+        Self { at, number }
+    }
+
     pub(crate) fn of_modes(number: u64) -> Self {
         let at = Place::Modes;
+        Self { at, number }
+    }
+
+    pub(crate) fn of_notify(number: u64) -> Self {
+        let at = Place::Notify;
+        Self { at, number }
+    }
+
+    pub(crate) fn of_health(number: u64) -> Self {
+        let at = Place::Health;
         Self { at, number }
     }
 }
@@ -1272,26 +1579,35 @@ impl Subscription {
 }
 
 /// The records of one data directory, opened for this engine: those of the owner, or of a run.
-struct Records {
-    journal: Arc<JournalWriter>,
+pub(crate) struct Records {
+    pub(crate) journal: Arc<JournalWriter>,
     /// For the queries.
     reader: Reader,
     ids: SharedIds,
-    authority: ConfigAuthority,
+    pub(crate) authority: ConfigAuthority,
     /// Of the owner that the journal knows. That of a run knows none.
     install_id: Option<InstallId>,
+    /// The last record of the run before.
+    found: u64,
 }
 
+/// Those that the writer of the journal wakes after each commit: the core, Notify and the trading
+/// core.
+type Wakes<'a> = (
+    &'a SyncSender<Option<Job<Core>>>,
+    &'a ToNotify,
+    trading_core::ToCore,
+);
+
 impl Records {
-    /// The writer wakes the core through `jobs` after each commit, and tells the trading core of it.
     /// A new journal begins with `first`.
-    fn open(
+    pub(crate) fn open(
         lock: InstanceLock,
         dir: &DataDir,
         starting: &Starting,
         clock: &Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
-        (jobs, trading): (&SyncSender<Option<Job<Core>>>, trading_core::ToCore),
+        (jobs, to_notify, trading): Wakes<'_>,
         first: Vec<Record>,
     ) -> Result<Self, StartError> {
         let (build, trial) = (starting.build.clone(), config_authority::try_stored);
@@ -1307,20 +1623,27 @@ impl Records {
                 wrong.journal
             );
         }
-        let core = jobs.clone();
-        // Without room the core is at work, and it looks for new records after each job.
+        let (core, notify) = (ToThread::new(jobs.clone()), to_notify.clone());
+        let (to_core, of_the_file) = (trading.clone(), trading.clone());
+        // Both look for new records after each job.
         let wake = move |answer| {
             trading.answered(answer);
-            drop(core.try_send(Some(Box::new(|_: &mut Core| ()))));
+            core.wake();
+            notify.wake();
         };
         let journal = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD, wake);
         let journal = Arc::new(journal.map_err(StartError::of)?);
+        let emergency = failure::open(dir, &journal, move |told| of_the_file.told(told))?;
+        to_core.writes_to(Arc::new(emergency));
+        // Behind what the emergency log had: the mark of the run before can be among that.
+        let found = journal.durable_seq();
         let handed = journal.hand_over(first);
         let stored = handed.and_then(|seqs| journal.wait_durable(seqs.end.saturating_sub(1)));
         stored.map_err(StartError::of)?;
         let reader = open_reader(dir)?;
         let install_id = reader.owner().map_err(StartError::Owner)?;
-        // Every record has drawn one id, and that of the owner the install id too.
+        // Every record has drawn one id, and that of the owner the install id too. An alert has its
+        // id from elsewhere, so some places are left out, and no id comes twice.
         ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
         let mut ids = SharedIds(Arc::new(Mutex::new(ids)));
         if let Some(build) = build.filter(|_| is_new) {
@@ -1337,6 +1660,7 @@ impl Records {
             reader,
             ids,
             install_id,
+            found,
         })
     }
 }
@@ -1348,16 +1672,19 @@ fn open_reader(dir: &DataDir) -> Result<Reader, StartError> {
 
 /// What stands on the records of an engine, before its core does. A normal start and a played
 /// session make it here.
-struct Parts {
-    session: SharedSession,
-    modes: ModeController,
-    definitions: Definitions,
+pub(crate) struct Parts {
+    pub(crate) session: SharedSession,
+    pub(crate) modes: ModeController,
+    pub(crate) definitions: Definitions,
+    notify: notify::Parts,
+    /// For the invariants, which read beside everybody else.
+    tables: Reader,
 }
 
 impl Parts {
     /// `dir` and `time` are those of the records. The sign-in is always that of the owner, on
     /// `clock`, the clock of the computer.
-    fn start(
+    pub(crate) fn start(
         records: &Records,
         dir: &DataDir,
         time: &Arc<dyn Clock>,
@@ -1388,10 +1715,29 @@ impl Parts {
             modes.clone(),
             Arc::clone(registry),
         );
+        let journal = &records.journal;
+        let inbox = match is_played {
+            true => Inbox::of_run(dir, journal),
+            false => Inbox::of_owner(dir, journal, records.found),
+        };
+        let notify = notify::Parts {
+            inbox: inbox.map_err(StartError::Inbox)?,
+            journal: Arc::clone(journal),
+            facts: open_reader(dir)?,
+            clock: Arc::clone(time),
+            // Its own source: when it works is chance, and the ids of the others are not.
+            ids: Box::new(RandomIds),
+            registry: Arc::clone(registry),
+            modes: modes.clone(),
+            session: session.clone(),
+            core: None,
+        };
         Ok(Self {
             session,
             modes,
             definitions: definitions.map_err(StartError::Definitions)?,
+            notify,
+            tables: open_reader(dir)?,
         })
     }
 }
@@ -1399,21 +1745,35 @@ impl Parts {
 /// Everything that can fail for the sake of a session comes here, while the owner's own lock is
 /// still in the hand of the caller. So a normal start can follow. Only the threads come later, as
 /// in a normal start.
-///
-/// The run has a new database, and in it no mode of the owner: the ModeController begins it with those
-/// of 33 §5, point 3. It holds the shipped settings, or a copy of those of the owner and of what is
-/// ACTIVE among their definitions.
 fn begin_run(
     load: Load,
     session: Session,
     dir: &DataDir,
     lock: &InstanceLock,
-    jobs: &SyncSender<Option<Job<Core>>>,
+    wakes: (&SyncSender<Option<Job<Core>>>, &ToNotify),
     clock: &Arc<dyn Clock>,
     registry: &Arc<Registry>,
-) -> Result<(Records, Parts, Prepared, day::Bars, Trading), NotLoaded> {
+) -> Result<Begun, NotLoaded> {
     log::mark(Some(session.name));
-    let (mut prepared, bars) = Prepared::new(load, session, dir, lock)?;
+    let (prepared, bars) = Prepared::new(load, session, dir, lock)?;
+    begin(prepared, bars, wakes, clock, registry)
+}
+
+/// A run before its first moment.
+pub(crate) type Begun = (Records, Parts, Prepared, day::Bars, Trading);
+
+/// The run itself, of the player or of a backtest (33 §4).
+///
+/// It has a new database, and in it no mode of the owner: the ModeController begins it with those of
+/// 33 §5, point 3. It holds the shipped settings, or a copy of those of the owner and of what is
+/// ACTIVE among their definitions.
+pub(crate) fn begin(
+    mut prepared: Prepared,
+    bars: day::Bars,
+    (jobs, to_notify): (&SyncSender<Option<Job<Core>>>, &ToNotify),
+    clock: &Arc<dyn Clock>,
+    registry: &Arc<Registry>,
+) -> Result<Begun, NotLoaded> {
     let records = |error| NotLoaded::Records(Box::new(error));
     let own = InstanceLock::take(&prepared.dir).map_err(JournalError::Instance);
     let own = own.map_err(|error| records(StartError::of(error)))?;
@@ -1422,7 +1782,7 @@ fn begin_run(
     let (none, ids) = (Starting::of(None), Box::new(SeededIds::new(SEED)));
     let first = mem::take(&mut prepared.copied);
     let to_core = trading_core::ToCore::default();
-    let wake = (jobs, to_core.clone());
+    let wake = (jobs, to_notify, to_core.clone());
     let opened = Records::open(own, &prepared.dir, &none, &time, ids, wake, first);
     let opened = opened.map_err(records)?;
     let parts = Parts::start(&opened, &prepared.dir, &time, clock, registry, true);
@@ -1445,8 +1805,12 @@ fn begin_run(
         plan: parts.definitions.plan(),
         to_core,
     })?;
-    let PlayerSession { kind, date, .. } = &prepared.loaded.session;
-    let (name, date) = (session.name, date.0);
+    let PlayerSession {
+        session: name,
+        kind,
+        date,
+    } = &prepared.loaded.session;
+    let date = date.0;
     tracing::info!("the session {name} of {date} is loaded, and it is {kind:?}");
     Ok((opened, parts, prepared, bars, trading))
 }
@@ -1484,6 +1848,7 @@ pub(crate) struct Core {
     /// The `seq` in the journal of the newest record that `events` has said.
     said: u64,
     next_subscriber: u64,
+    notify: ToNotify,
 }
 
 impl Core {
@@ -1504,7 +1869,9 @@ impl Core {
         SystemStatus {
             data_state: DataState::Ready,
             owner: Some(self.owner),
+            alerts_waiting: self.notify.waiting(),
             session,
+            sessions: Some(self.modes.sessions()),
         }
     }
 
@@ -1534,6 +1901,8 @@ impl Core {
         self.events.remove_all();
         self.modes.end_subscriptions();
         self.studio_topic.remove_all();
+        // It sees that the session is over.
+        self.notify.wake();
     }
 
     /// Whether a session may be loaded now, and played with these (33 §5, points 1 and 3).
@@ -1684,6 +2053,17 @@ impl Core {
         answer
     }
 
+    /// A trade of this strategy has begun or ended.
+    pub(crate) fn say_open_trades(&mut self, strategy: &str) {
+        self.end_over_session();
+        if self.studio_topic.has_nobody() {
+            return;
+        }
+        if let Some(change) = self.studio.counted(&self.reader, strategy) {
+            self.studio_topic.delta(self.clock.ts_ns(), change);
+        }
+    }
+
     /// Nobody listens any longer when the session has ended by itself.
     fn end_over_session(&mut self) {
         if self.session.with(|open| open.is_none()) {
@@ -1811,10 +2191,14 @@ pub enum EngineError {
     NotRead(ConfigReadError),
     /// What is stored about the scanners and the strategies cannot be read.
     DataNotRead(ReadError),
+    /// What is stored about the trades cannot be read or shown.
+    TradesNotRead(TradesError),
     /// The answer could not be written as JSON.
     NotWritten(serde_json::Error),
     /// The system did not give what a hash or a recovery code needs.
     Secret(SecretError),
+    /// A stored session could not be replayed for a preview.
+    NotReplayed(PreviewError),
 }
 
 impl From<Refusal> for EngineError {
@@ -1845,8 +2229,10 @@ impl fmt::Display for EngineError {
             Self::NotSubscribed => f.write_str("the subscription has ended"),
             Self::NotRead(error) => write!(f, "the configuration cannot be read: {error}"),
             Self::DataNotRead(error) => error.fmt(f),
+            Self::TradesNotRead(error) => error.fmt(f),
             Self::NotWritten(error) => write!(f, "the answer cannot be written: {error}"),
             Self::Secret(error) => error.fmt(f),
+            Self::NotReplayed(error) => error.fmt(f),
         }
     }
 }
@@ -1901,6 +2287,10 @@ pub enum StartError {
     Modes(ReadError),
     /// The scanners and the strategies, or the plan that follows from them.
     Definitions(definitions::StartError),
+    /// Nobody would hear of anything, so nothing starts.
+    Alerts(ReadError),
+    /// The inbox of the alerts, or that of a run, cannot be opened.
+    Inbox(String),
     /// A file of `content/` that ships inside the app cannot be read.
     Registry(RegistryError),
     /// The system did not start a thread of the engine.
@@ -1908,7 +2298,7 @@ pub enum StartError {
 }
 
 impl StartError {
-    fn of(error: JournalError) -> Self {
+    pub(crate) fn of(error: JournalError) -> Self {
         match error {
             JournalError::Instance(InstanceError::AlreadyRunning) => Self::AlreadyRunning,
             JournalError::Open(error @ OpenError::Sqlite(_)) => {
@@ -1944,6 +2334,8 @@ impl fmt::Display for StartError {
             Self::Definitions(error) => {
                 write!(f, "the scanners and strategies cannot be read: {error}")
             }
+            Self::Alerts(error) => write!(f, "the alerts cannot be read: {error}"),
+            Self::Inbox(error) => write!(f, "the inbox of the alerts cannot be opened: {error}"),
             Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
             Self::Thread(error) => write!(f, "cannot start a thread of the engine: {error}"),
         }
@@ -1957,6 +2349,7 @@ impl std::error::Error for StartError {}
 pub(crate) mod tests {
     mod modes;
     mod planned_stop;
+    pub(crate) mod publish;
     mod settings;
     mod studio;
 
@@ -1966,13 +2359,14 @@ pub(crate) mod tests {
     use crate::memory_store::MemoryStore;
     use crate::publisher::MESSAGES;
     use api::types::market::PlayedWith;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied};
-    use intellect_core::id::PayloadHash;
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, VenueStateChanged};
     use intellect_core::reason::Kind;
+    use intellect_core::scope::VenueId;
     use intellect_core::time::VirtualClock;
-    use intellect_core::trading_types::HaltCause;
+    use intellect_core::trading_types::{HaltCause, VenueState};
     use serde_json::json;
     use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{TryRecvError, channel};
@@ -2015,13 +2409,43 @@ pub(crate) mod tests {
             (stored.version, stored.body)
         }
 
-        /// The hash over every column of every row of the journal.
-        fn journal(&self) -> PayloadHash {
-            let folder = self.0.path().join("rebuilt");
-            fs::create_dir(&folder).unwrap();
-            let rebuilt = storage::rebuild::rebuild(&self.0, &folder).unwrap();
-            let journal = rebuilt.tables.iter().find(|table| table.table == "journal");
-            journal.unwrap().live.unwrap()
+        /// The records of the journal without the alerts, which `alerts` has. Those come from a
+        /// thread of their own, whenever it gets the time, and their ids are random.
+        fn journal(&self) -> Vec<Record> {
+            let records = Reader::open(&self.0).unwrap().records_after(0).unwrap();
+            let records = records.into_iter().map(|(_, record)| record);
+            let is_alert = |record: &Record| matches!(record.event, Event::AlertIntentCreated(_));
+            records.filter(|record| !is_alert(record)).collect()
+        }
+
+        /// The alerts that the journal says were created, closed and acknowledged: three sets,
+        /// without what the thread that wrote them has added, their ids and its times. The record
+        /// that an alert stands for is named by its key, because its id has another place in the
+        /// source after a restart.
+        fn alerts(&self) -> [BTreeSet<String>; 3] {
+            let records = Reader::open(&self.0).unwrap().records_after(0).unwrap();
+            let named = |id| {
+                let mut records = records.iter();
+                let of_it = records.find(|(_, record)| record.event_id == id);
+                of_it.map(|(_, record)| record.idempotency_key)
+            };
+            let mut alerts = HashMap::new();
+            let mut sets = [const { BTreeSet::new() }; 3];
+            for (_, record) in &records {
+                let (id, set) = match &record.event {
+                    Event::AlertIntentCreated(it) => {
+                        let stands_for = named(it.last_event_id);
+                        let says = (&it.key, &it.scope, it.severity, &it.text, it.times);
+                        alerts.insert(it.alert_id, format!("{says:?} {stands_for:?}"));
+                        (it.alert_id, 0)
+                    }
+                    Event::AlertClosed(it) => (it.alert_id, 1),
+                    Event::AlertAcknowledged(it) => (it.alert_id, 2),
+                    _ => continue,
+                };
+                sets[set].insert(alerts[&id].clone());
+            }
+            sets
         }
 
         /// Changes the content of the database while no engine runs.
@@ -2178,6 +2602,14 @@ pub(crate) mod tests {
         engine.market.ask(work).unwrap()
     }
 
+    /// Does this work on the thread of the trades.
+    pub fn in_the_trades<A: Send + 'static>(
+        engine: &Engine,
+        work: impl FnOnce(&mut Trades) -> A + Send + 'static,
+    ) -> A {
+        engine.trades.ask(work).unwrap()
+    }
+
     /// Does this work on the definitions, as the core does a command.
     pub fn on_the_definitions<A: Send + 'static>(
         engine: &Engine,
@@ -2225,6 +2657,13 @@ pub(crate) mod tests {
         take_the_next_id(engine, &mut ids, now);
     }
 
+    /// One id comes twice, so the journal fails (10 §2).
+    pub fn fail_the_journal(engine: &Engine) {
+        let twice = vec![foreign(), foreign()];
+        let handed = engine.core.ask(|core| core.journal.hand_over(twice));
+        handed.unwrap().unwrap();
+    }
+
     fn take_the_next_id(engine: &Engine, ids: &mut SeededIds, at: TsNs) {
         let event_id = EventId::draw(ids, at).unwrap();
         commit(
@@ -2236,9 +2675,38 @@ pub(crate) mod tests {
         );
     }
 
-    /// How many records the journal has.
+    /// How many records the journal has, with the alerts of all of them.
     pub fn journaled(engine: &Engine) -> u64 {
+        alerts_are_written(engine);
         engine.core.ask(|core| core.journal.durable_seq()).unwrap()
+    }
+
+    /// Returns when every record that is durable now has its alerts, and these are durable too.
+    pub fn alerts_are_written(engine: &Engine) {
+        // The thread looks after each job, so the second one comes after a look.
+        engine.notify.ask(|_| ()).unwrap();
+        engine.notify.ask(|_| ()).unwrap();
+        let waited = engine.core.ask(|core| {
+            let seqs = core.journal.hand_over(Vec::new())?;
+            core.journal.wait_durable(seqs.end - 1)
+        });
+        // A journal that has failed writes none.
+        let _ = waited.unwrap();
+    }
+
+    /// The thread of the alerts sleeps until the value is dropped.
+    pub fn hold_the_alerts(engine: &Engine) -> impl Sized + use<> {
+        let (wakes, sleeps) = channel::<()>();
+        let (says, begins) = channel();
+        let notify = engine.notify.clone();
+        thread::spawn(move || {
+            notify.ask(move |_| {
+                says.send(()).unwrap();
+                let _ = sleeps.recv();
+            })
+        });
+        begins.recv().unwrap();
+        wakes
     }
 
     /// The platform halts, and what was wrong is over at once.
@@ -2518,8 +2986,8 @@ pub(crate) mod tests {
 
     /// Two settings, between them a refused draft and the owner, and queries, one request at a
     /// time. The clock moves before each setting. If `restart` says so, the engine starts again
-    /// once without an owner and once with one.
-    fn run(name: &str, seed: u64, restart: bool) -> PayloadHash {
+    /// once without an owner and once with one. It gives the records and the alerts.
+    fn run(name: &str, seed: u64, restart: bool) -> (Vec<Record>, [BTreeSet<String>; 3]) {
         let temp = Temp::new(name);
         let clock = clock();
         let start = || start(&temp, seed, Arc::clone(&clock)).unwrap();
@@ -2538,24 +3006,109 @@ pub(crate) mod tests {
         }
         engine.shutdown().unwrap();
         assert_eq!(temp.stored(), (3, body_with(16)));
-        // The fourth record has the fifth id of the source: the install has one too.
+        let journal = temp.journal();
+        let [.., last] = &journal[..] else {
+            panic!("{journal:?}");
+        };
+        assert_eq!(journal.len(), 4);
+        assert_eq!(last.idempotency_key, format!("{:064x}", 6).parse().unwrap());
+        // The fourth record has the fifth id of the source: the install has one too. A start goes on
+        // behind the alerts that stand in the journal by then: one after the first version, and
+        // for the second start the same one.
         let mut ids = SeededIds::new(seed);
-        ids.continue_at(4);
-        let fifth = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
-        let key = format!("{:064x}", 6).parse().unwrap();
-        let found = Reader::open(&temp.0).unwrap().record_by_key(&key);
-        let (seq, record) = found.unwrap().unwrap();
-        assert_eq!((seq, record.event_id), (4, fifth));
-        temp.journal()
+        ids.continue_at(if restart { 5 } else { 4 });
+        let expected = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
+        assert_eq!(last.event_id, expected);
+        (journal, temp.alerts())
+    }
+
+    /// A lost broker is told and acknowledged, and the next start does not find it again.
+    #[test]
+    fn t_a_012_the_same_facts_create_close_and_acknowledge_the_same_alerts() {
+        let run = |name: &str| {
+            let temp = Temp::new(name);
+            let clock = clock();
+            let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
+            change(&engine, 1, 15);
+            let event_id = EventId::draw(&mut SeededIds::new(70), TsNs(NOW)).unwrap();
+            let lost = VenueStateChanged {
+                venue: VenueId::Ibkr,
+                state: VenueState::Down,
+            };
+            let lost = Record {
+                event_id,
+                stream: Stream::System,
+                idempotency_key: IdempotencyKey::of(event_id.as_bytes()),
+                event: Event::VenueStateChanged(lost),
+                ..foreign()
+            };
+            let handed = engine.core.ask(|core| core.journal.append(lost)).unwrap();
+            handed.unwrap();
+            alerts_are_written(&engine);
+            alerts_are_written(&engine);
+            let page = serde_json::from_value(json!({"before": null})).unwrap();
+            let page = engine.notify.ask(move |notify| notify.page(&page));
+            let page = serde_json::to_value(page.unwrap().unwrap()).unwrap();
+            let alert = &page["alerts"][0];
+            assert_eq!(alert["waits_for_owner"], true, "{page:#}");
+            let body = json!({"alert_id": alert["alert_id"]});
+            let key = format!("{:064x}", 9);
+            let seen = json!({"command_id": id(9), "idempotency_key": key, "body": body});
+            let seen = CommandEnvelope::read(seen).unwrap();
+            let seen = engine.notify.ask(move |notify| notify.acknowledges(seen));
+            seen.unwrap().unwrap();
+            engine.shutdown().unwrap();
+            start(&temp, 7, clock).unwrap().shutdown().unwrap();
+            temp.alerts()
+        };
+        let sets = run("alerts-1");
+        assert_eq!(sets.each_ref().map(BTreeSet::len), [2, 1, 1], "{sets:#?}");
+        for (n, other) in (2..5).map(|n| (n, run(&format!("alerts-{n}")))) {
+            assert_eq!(other, sets, "run {n}");
+        }
     }
 
     #[test]
     fn t_a_012_the_same_requests_clock_and_seed_give_the_same_journal_rows() {
-        let journal = run("run-1", 7, true);
-        assert_eq!(run("run-2", 7, true), journal);
-        // The ids go on exactly where the journal ended.
-        assert_eq!(run("run-3", 7, false), journal);
-        assert_ne!(run("run-4", 8, true), journal);
+        let (journal, alerts) = run("run-1", 7, true);
+        assert_eq!(run("run-2", 7, true), (journal.clone(), alerts.clone()));
+        assert_ne!(run("run-4", 8, true).0, journal);
+        // One for each version that a change has made.
+        assert_eq!(alerts.each_ref().map(BTreeSet::len), [2, 0, 0]);
+        // Without a restart the ids have other places in the source, and nothing else differs.
+        let without_ids = |journal: Vec<Record>| {
+            let records = journal.into_iter().map(|record| {
+                let is_the_owner = matches!(record.event, Event::OwnerProfileChanged(_));
+                let event = (!is_the_owner).then_some(record.event);
+                (record.ts_ns, record.idempotency_key, event)
+            });
+            records.collect::<Vec<_>>()
+        };
+        let (other, of_other) = run("run-3", 7, false);
+        assert_eq!(without_ids(other), without_ids(journal));
+        assert_eq!(of_other, alerts);
+    }
+
+    /// Nobody makes alerts any more. The status leaves the number out, because it is no zero.
+    #[test]
+    fn a_dead_alert_thread_has_no_number_in_the_status() {
+        let temp = Temp::new("alerts-dead");
+        let engine = temp.start();
+        let status = || send(&engine, &call("system.status", json!({})));
+        assert_eq!(status()["alerts_waiting"], 0);
+        let dies = engine
+            .notify
+            .ask(|_| -> () { panic!("a test ends the thread") });
+        assert!(dies.is_err());
+        // The panic drops the answer first and Notify itself after that, which leaves the mark.
+        crate::market_loop::tests::until(|| engine.notify.waiting().is_none());
+        let status = status();
+        assert!(status.get("alerts_waiting").is_none(), "{status}");
+        assert_eq!(status["data_state"], "READY");
+        // What is asked of it is refused and never answered with an empty list.
+        assert!(engine.notify.ask(|_| ()).is_err());
+        let ended = engine.shutdown();
+        assert!(matches!(ended, Err(ShutdownError::Panicked)), "{ended:?}");
     }
 
     #[test]
@@ -2648,10 +3201,10 @@ pub(crate) mod tests {
         let refusal = send(&engine, &call("config.section", json!({"section": "None"})));
         let text = ReasonCode::UnknownId.entry().text;
         assert_eq!(refusal["message"], text.replace("{kind}", "section"));
-        let refusal = send(&engine, &call("orders.place", json!({})));
+        let refusal = send(&engine, &call("orders.unknown", json!({})));
         assert_eq!(
             refusal["evidence"]["problem"],
-            "no operation `orders.place`"
+            "no operation `orders.unknown`"
         );
     }
 
@@ -2733,7 +3286,7 @@ pub(crate) mod tests {
         }
         engine.unsubscribe(of(Place::Core)).unwrap();
         engine.unsubscribe(of(Place::Market)).unwrap();
-        for call in ["subscribe", "resync", "orders.place"] {
+        for call in ["subscribe", "resync", "orders.unknown"] {
             assert_eq!(refuse(call), not_logged_in(call));
         }
         for call in ["unsubscribe", "heartbeat"] {
@@ -2923,11 +3476,16 @@ pub(crate) mod tests {
 
         // Each record once, whoever made it, and in the order of the journal.
         change(&engine, 1, 15);
+        alerts_are_written(&engine);
         commit(&engine, foreign_build(200));
         change(&engine, 3, 16);
+        alerts_are_written(&engine);
         let version = |number: u64| ("ConfigVersionApplied".to_owned(), json!(number));
         let build = |number: &str| ("UpdateStateChanged".to_owned(), json!(number));
-        for (seq, expected) in (1..).zip([version(2), build("200"), version(3)]) {
+        // Each change of the settings has its alert.
+        let alert = || ("AlertIntentCreated".to_owned(), Value::Null);
+        let expected = [version(2), alert(), build("200"), version(3), alert()];
+        for (seq, expected) in (1..).zip(expected) {
             let delta = wait(&first);
             assert_eq!(
                 (&delta["kind"], &delta["seq"]),
@@ -2942,17 +3500,19 @@ pub(crate) mod tests {
             let snapshot = wait(of);
             assert_eq!(
                 (&snapshot["kind"], &snapshot["seq"]),
-                (&json!("snapshot"), &json!(3))
+                (&json!("snapshot"), &json!(5))
             );
-            assert_eq!(event(&snapshot["data"]["events"][0]), version(3));
+            assert_eq!(event(&snapshot["data"]["events"][0]), alert());
+            assert_eq!(event(&snapshot["data"]["events"][1]), version(3));
             assert_eq!(snapshot["data"]["events"].as_array().unwrap().len(), 150);
         }
         // What comes while nobody listens is in the next snapshot and is no delta.
         engine.unsubscribe(first.id).unwrap();
         engine.unsubscribe(second.id).unwrap();
         change(&engine, 5, 17);
+        alerts_are_written(&engine);
         let third = subscribe();
-        assert_eq!(event(&wait(&third)["data"]["events"][0]), version(4));
+        assert_eq!(event(&wait(&third)["data"]["events"][1]), version(4));
         // A locked app hears nothing of the record that comes then.
         engine.core.ask(|core| core.session.end()).unwrap();
         commit(&engine, foreign_build(201));
@@ -3172,7 +3732,7 @@ pub(crate) mod tests {
         // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364";
+            let hash = b"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f";
             let root = find(content, hash) / 4096 + 1;
             for _ in 0..2 {
                 remove_newest(content, root);
@@ -3240,11 +3800,11 @@ pub(crate) mod tests {
     fn a_damaged_file_without_a_record_is_refused_before_version_1_is_written() {
         let temp = Temp::new("check-first");
         drop(JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap());
-        // The count of the free pages, which is 0.
-        temp.edit(|content| content[39] = 1);
+        // The count of the free pages names one too many.
+        temp.edit(|content| content[39] += 1);
         let error = temp.try_start().err().unwrap();
         assert_not_updated(&error, "the integrity check of the database failed. ");
-        assert!(format!("{error:?}").contains("Freelist: size is 0 but should be 1"));
+        assert!(format!("{error:?}").contains("Freelist: size is "));
         let stored = Reader::open(&temp.0).unwrap().configuration();
         assert_eq!(stored.unwrap(), None);
     }
@@ -3336,7 +3896,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "99f74d4b4b758ae0ed77e7ec16d796f89bfa16e4acce8a16d88c5b4bec4e1508";
+        let key = "a8a35a8e82c64ddcc32eeda669a3067cbb912f41db139eba6e207f25a727f50d";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);
@@ -3345,7 +3905,8 @@ pub(crate) mod tests {
         engine.shutdown().unwrap();
         // The second start is one of a build that is known, and its settings fit.
         assert_eq!(section(&start()), section_with(6, 45));
-        assert_eq!(records(&temp), 7);
+        // One alert for each version but the first.
+        assert_eq!(records(&temp), 7 + 5);
     }
 
     /// That build had no table of the owner, and only one of the settings.
@@ -3363,7 +3924,8 @@ pub(crate) mod tests {
             // The first start adds the settings that came later, and the second one nothing.
             assert_eq!(temp.stored(), (4, body_with(30)));
         }
-        assert_eq!(records(&temp), 8);
+        // One alert for each version but the first.
+        assert_eq!(records(&temp), 8 + 3);
     }
 
     #[test]
@@ -3396,8 +3958,9 @@ pub(crate) mod tests {
             assert_eq!(next(&subscribe(&engine)), snapshot(0, 2));
             engine.shutdown().unwrap();
         }
-        // The build, two versions and what the second start put in force.
-        assert_eq!(records(&temp), 4);
+        // The build, two versions, the alert of the second one and what the second start put in
+        // force.
+        assert_eq!(records(&temp), 5);
     }
 
     #[test]
@@ -3478,7 +4041,8 @@ pub(crate) mod tests {
         let text = "CONFIG_NOT_READABLE: the stored value of `backups.keep`: 91 is outside the \
                     bounds 3 to 90";
         assert_eq!(error.to_string(), text);
-        assert_eq!((temp.stored(), records(&temp)), ((2, body), 3));
+        // The fourth record is the alert of version 2.
+        assert_eq!((temp.stored(), records(&temp)), ((2, body), 4));
     }
 
     #[test]

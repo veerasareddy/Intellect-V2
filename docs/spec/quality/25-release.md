@@ -242,6 +242,19 @@ is measured in M1. Until then the app warns of neither.
 | Power / sleep | AC power, sleep inhibited (UNATTENDED) or owner present (ATTENDED) | battery | slept or lost power during a session with open exposure |
 | Engine | running | restarted today | not running (reported by the headless Doctor) |
 
+**A check that this build cannot measure (ADR-0058)** is reported as FAIL with the words "Not measured", and raises its alert like every FAIL. It is never shown as passed.
+Today these are the clock drift and the mains power, and neither blocks an entry or a Resume in the attended mode. In the mode UNATTENDED_ALWAYS_ON a mains power that is not measured refuses entries (§10).
+
+**The free disk space is measured (ADR-0058),** on the disk that holds Intellect's data folder, as the space that this user may still write. The engine measures it by itself again
+and again for the value `disk_free_mb` of 20, and anew when the owner presses "Check again" (`doctor.run`). The measurement never runs on a thread that the trading core waits for.
+- **When no answer comes,** the check counts as failed as well. That is so from the moment at which the next measurement is due and the one before it has not answered.
+  An older value does not count on. After a start entries are refused until the first answer, and the check fails, with its alert, only when that one has not come by then. A measurement that hangs is not started a second time beside itself; its late answer ends the fault.
+  The owner reads which folder it is and that the system does not answer.
+- **When the system answers with an error,** the check counts as failed, and everything holds that holds at the critical limit: the row is FAIL, and entries are refused with
+  `DISK_SPACE_LOW`. The owner reads which folder it was and what the system answered, never a number of free megabytes. For this the evidence of `DISK_SPACE_LOW` (05 §5) gets
+  the folder and the answer of the system, and its `free_mb` can be missing. The task that builds it writes both into the entry and gives it the words for this case.
+- **For the Resume after a failed journal** (10 §2) the check passes when the disk has been measured since the start and the check is not FAIL: a warning blocks nothing (20). Before the first answer the Resume is refused.
+
 ## 10. Attended and unattended operation (REQ-REL-013, review H09, D-17)
 
 A local machine that sleeps, shuts down, loses power or loses its network cannot run
@@ -259,7 +272,7 @@ V2 says so plainly instead of implying otherwise: a planned stop with something 
 | Mode | Requirements | Behaviour |
 |---|---|---|
 | ATTENDED (default) | — | The engine inhibits nothing. Before the OS sleeps (power event), the engine raises the CRITICAL alert `system.sleep_imminent` (17 §3) naming each open position whose stops are engine-side |
-| UNATTENDED_ALWAYS_ON | AC power; the engine holds an OS sleep inhibitor (`caffeinate`-equivalent assertion on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux) | Entries are refused (`UNATTENDED_REQUIREMENTS_UNMET`) while on battery or when the inhibitor cannot be held; existing protection continues |
+| UNATTENDED_ALWAYS_ON | AC power; the engine holds an OS sleep inhibitor (`caffeinate`-equivalent assertion on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux) | Entries are refused (`UNATTENDED_REQUIREMENTS_UNMET`) while on battery or when the inhibitor cannot be held; existing protection continues. Mains power that is not measured is a requirement that is not met: entries are refused with the same code (ADR-0058) |
 
 The Positions page and the top bar show a permanent line while exposure is open:
 "Stops run on this computer. If it sleeps or loses power, only the resting target sell at the

@@ -1,5 +1,5 @@
 import styles from './ViewPills.module.css'
-interface Pill<K extends string> { readonly key: K; readonly label: string; readonly count: number; readonly icon?: string; readonly muted?: boolean }
+interface Pill<K extends string> { readonly key: K; readonly label: string; readonly count: number | null; readonly icon?: string; readonly muted?: boolean }
 interface ViewPillsProps<K extends string> {
   readonly label: string
   readonly pills: readonly Pill<K>[]
@@ -15,7 +15,7 @@ export function ViewPills<K extends string>({ label, pills, current, onChange }:
           className={styles.pill} onClick={() => { onChange(pill.key) }}>
           {pill.icon ? <span aria-hidden="true">{pill.icon}</span> : null}
           {pill.label}
-          <span className={styles.count}>{pill.count}</span>
+          <span className={styles.count}>{pill.count ?? '—'}</span>
         </button>
       ))}
     </div>
