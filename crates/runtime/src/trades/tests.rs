@@ -150,6 +150,28 @@ fn on_a_new_day_in_new_york_every_topic_of_a_day_begins_anew() {
 
 /// Nobody could see that something is missing, so the topics end. They begin anew with the next
 /// answer that can be read.
+/// Without that, a page would read that there is no account.
+#[test]
+fn the_risk_settings_wait_for_the_first_word_of_the_core() {
+    let temp = Temp::new("trades-no-view");
+    let engine = start(&temp, 7, clock()).unwrap();
+    let silent = Newest::default();
+    let shown = silent.clone();
+    let core = in_the_trades(&engine, |trades| {
+        forget_the_view(trades);
+        sources(trades).view.replace(silent)
+    });
+    let early = query(&engine, "risk.settings", json!({}));
+    assert_eq!(early["reason_code"], "PLATFORM_NOT_READY");
+    shown.put(Some(Arc::new(AccountView::default())));
+    assert_eq!(
+        query(&engine, "risk.settings", json!({}))["accounts"],
+        json!([])
+    );
+    in_the_trades(&engine, |trades| sources(trades).view = core);
+    engine.shutdown().unwrap();
+}
+
 /// The clocks of New York go forward on 14 March 2027, so that date has 23 hours.
 #[test]
 fn the_days_of_the_statistics_begin_at_midnight_in_new_york() {

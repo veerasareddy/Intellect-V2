@@ -1007,7 +1007,8 @@ pub struct StatsSummary {
     pub best: Amount,
     pub worst: Amount,
     pub avg_hold_s: u64,
-    // The most wins, and the most losses, one after the other.
+    // The most wins, and the most losses, one after the other. A trade with a result of 0 ends
+    // either.
     pub win_streak: u32,
     pub loss_streak: u32,
     // How deep the curve fell from a peak, and how far it is below its peak now.

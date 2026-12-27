@@ -1,6 +1,6 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"ce6e6050cc98f9581db36628aad9fee3df6172f83f2f062ed8c8ca9704cb39b5"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"77b22a9a290d78a609c9ffe5cc09bddd929a633f5e10cb0eb5a4f06725b140a5"},
  "events":[]},
 {"line":{"op":"system.status","request":{}},
  "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false},"sessions":{"now":"2025-12-31T19:00:00-05:00","instruments":[{"id":"SPX","state":"UNKNOWN","reason":null,"open":null,"close":null,"next_open":"2026-01-02T09:30:00-05:00"},{"id":"SPY","state":"UNKNOWN","reason":null,"open":null,"close":null,"next_open":"2026-01-02T09:30:00-05:00"},{"id":"QQQ","state":"UNKNOWN","reason":null,"open":null,"close":null,"next_open":"2026-01-02T09:30:00-05:00"},{"id":"VIX","state":"UNKNOWN","reason":null,"open":null,"close":null,"next_open":"2026-01-02T09:30:00-05:00"}]}},

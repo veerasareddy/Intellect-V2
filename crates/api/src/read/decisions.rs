@@ -193,7 +193,7 @@ impl Shown<'_> {
             side: side.ok_or(TradesError::NoContract(row.decision_id))?,
             contract_id: row.contract.clone().map(Text),
             outcome: outcome_of(row)?,
-            ended_by: ended_by(row)?,
+            ended_by: ended_by(row),
             vog: row.judged.vog.map(Word),
             bars: signal.map(|it| it.bar_count),
             trade_id: row.trade_id.map(Id),
@@ -237,7 +237,7 @@ impl Shown<'_> {
                 decision_id: Id(row.decision_id),
                 strategy: self.strategy(strategy),
                 outcome: outcome_of(row)?,
-                ended_by: ended_by(row)?,
+                ended_by: ended_by(row),
             }),
         }))
     }
@@ -266,19 +266,14 @@ fn outcome_of(row: &stored::DecisionRow) -> Result<DecisionOutcome> {
     found.ok_or_else(|| TradesError::NoSuchState(row.outcome.clone()))
 }
 
-fn ended_by(row: &stored::DecisionRow) -> Result<Option<EndedBy>> {
-    let Some(reason) = &row.judged.reason else {
-        return Ok(None);
-    };
-    // Only the last one can be anything but a PASS.
-    let gate = row.judged.gates.last();
-    let gate = gate.ok_or(TradesError::NoGate(row.decision_id))?.gate;
-    let reason = shown(reason);
-    Ok(Some(EndedBy {
-        gate: Word(gate),
+fn ended_by(row: &stored::DecisionRow) -> Option<EndedBy> {
+    let reason = shown(row.judged.reason.as_ref()?);
+    Some(EndedBy {
+        // Only the last one can be anything but a PASS.
+        gate: row.judged.gates.last().map(|it| Word(it.gate)),
         reason_code: Text(reason.reason_code),
         message: reason.message,
-    }))
+    })
 }
 
 const fn verdict(it: Verdict) -> GateVerdict {

@@ -1253,6 +1253,25 @@ fn the_day_on_the_dashboard_counts_each_book_by_itself() {
     check(&json(seen.today()), &[("/real/net_pnl", Value::Null)]);
 }
 
+/// The ledger has no line of today when the money of its only sale could not be booked.
+#[test]
+fn an_open_trade_of_an_account_with_unbooked_money_makes_the_day_unknown() {
+    let rows = rows(vec![row(1, 4)]);
+    assert!(rows.realized.is_empty());
+    let around = Fake(Some(403));
+    let net = |unbooked: Vec<AccountRef>| {
+        let view = AccountView {
+            unbooked,
+            ..booked(&[paper()])
+        };
+        let mut seen = seen(&rows, &around);
+        seen.view = Some(&view);
+        json(seen.today())["real"]["net_pnl"].clone()
+    };
+    assert_eq!(net(vec![]), usd_text("12.00"));
+    assert_eq!(net(vec![paper()]), Value::Null);
+}
+
 /// As `Reader::open_trades` counts them: from the first fill to the end.
 #[test]
 fn a_trade_of_a_strategy_is_open_from_its_first_fill_to_its_end() {

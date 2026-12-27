@@ -141,6 +141,9 @@ describe('the answer types', () => {
     bridge.command('config.save_draft', draft, ACCEPTED)
     // @ts-expect-error a saved draft has a field that an accepted answer has not
     bridge.command('config.apply', apply, SAVED)
+    // @ts-expect-error a field that can be left out is missing in the schema
+    contractSchema<{ id: string; note?: string }>()(z.strictObject({ id: z.string() }))
+    contractSchema<{ id: string; note?: string }>()(z.strictObject({ id: z.string(), note: z.exactOptional(z.string()) }))
     // @ts-expect-error the snapshot and delta schemas are swapped
     bridge.subscribe('config', { snapshot: CONFIG.delta, delta: CONFIG.snapshot }, () => undefined)
     expect(calls.map((call) => call.command)).toEqual(['config_section', 'system_version', 'subscribe'])

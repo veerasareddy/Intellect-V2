@@ -29,7 +29,8 @@ impl Trades {
         &mut self,
         NoFields {}: NoFields,
     ) -> Result<RiskSettings, EngineError> {
-        self.look()?;
+        // Before that, no account would look like none.
+        self.waits_until(|own| own.from.view.is_none() || own.now.view.is_some())?;
         let config = self.from.in_force.now();
         let (view, environment) = (self.now.view.as_deref(), self.from.modes.environment());
         Ok(overview::risk_settings(

@@ -419,7 +419,9 @@ pub struct PerBook<T> {
 /// `risk` is a `PerBook` of it.
 #[derive(Debug, Serialize, TS)]
 pub struct BookLoss {
-    // Over all accounts, beside the limit of the owner. `null` while delivered stock has no price.
+    // Over all accounts, beside the limit of the owner. `null` when nobody can say it: delivered
+    // stock has no price, a short option is held, the money or the day of a closing is not known, or
+    // the calendar has no date for now. A long option without a price counts with its whole cost.
     pub loss: Option<Amount>,
     pub limit: Amount,
     // The loss as a share of that limit. `null` with the loss, and at a limit of zero, which has no
@@ -431,6 +433,7 @@ pub struct BookLoss {
 #[derive(Debug, Serialize, TS)]
 pub struct AccountLoss {
     pub account: Masked<AccountRef>,
+    // `null` as over all accounts.
     pub loss: Option<Amount>,
     // `null` when it is off.
     pub limit: Option<Amount>,

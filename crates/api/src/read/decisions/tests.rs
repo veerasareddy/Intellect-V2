@@ -214,11 +214,28 @@ fn an_approved_decision_was_ended_by_nothing() {
     row.outcome = "MAYBE".to_owned();
     let error = listed(&row).unwrap_err();
     assert!(matches!(error, TradesError::NoSuchState(it) if it == "MAYBE"));
-    row.outcome = "SUPPRESSED".to_owned();
-    row.judged.reason = Some(reason());
-    row.judged.gates.clear();
-    let error = listed(&row).unwrap_err();
-    assert!(matches!(error, TradesError::NoGate(id) if id == decision_id()));
+}
+
+/// A strategy that hears the same signal again suppresses it before its first gate.
+#[test]
+fn a_decision_that_ended_before_its_first_gate_is_shown_and_hides_no_other() {
+    let mut again = row();
+    again.outcome = "SUPPRESSED".to_owned();
+    again.judged.gates.clear();
+    again.judged.reason = Some(ReasonRow {
+        code: ReasonCode::DuplicateSignal,
+        evidence: map(json!({})),
+    });
+    let mut log = logged(again);
+    log.decisions.push(row());
+    let list = serde_json::to_value(log.decisions(&Fake(None)).unwrap()).unwrap();
+    let list = list["decisions"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["ended_by"]["gate"], Value::Null);
+    assert_eq!(list[0]["ended_by"]["reason_code"], "DUPLICATE_SIGNAL");
+    let tape = log.tape(&Fake(None)).unwrap();
+    assert_eq!(tape.signals.len(), 2);
+    assert!(log.decision(&Fake(None)).unwrap().unwrap().gates.is_empty());
 }
 
 #[test]

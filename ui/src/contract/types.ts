@@ -400,7 +400,7 @@ export type DecisionRow = { decision_id: string, at: string, book: "LIVE" | "PAP
 
 export type DecisionOutcome = "APPROVED" | "NO_TRADE" | "SUPPRESSED";
 
-export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window", reason_code: string, message: string, };
+export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window" | null, reason_code: string, message: string, };
 
 export type DecisionRequest = { decision_id: string, };
 

@@ -1189,7 +1189,8 @@ impl DecisionOutcome {
 /// The gate at which a decision ended without a trade, and why.
 #[derive(Debug, Serialize, TS)]
 pub struct EndedBy {
-    pub gate: Word<Gate>,
+    // `null` when it ended before the first gate: the strategy had the same signal before.
+    pub gate: Option<Word<Gate>>,
     pub reason_code: Text<ReasonCode>,
     pub message: String,
 }
@@ -2331,7 +2332,7 @@ mod tests {
 
     fn ended_by() -> EndedBy {
         EndedBy {
-            gate: Word(Gate::Sizing),
+            gate: Some(Word(Gate::Sizing)),
             reason_code: Text(ReasonCode::PlanCapitalUnknown),
             message: "Not known.".to_owned(),
         }

@@ -71,8 +71,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// takes less. When none comes, the last view that the tables had reached stays.
 const COMMIT: (u32, Duration) = (5, Duration::from_millis(10));
 
-/// How often, and how long each time, `positions.list` waits for the core to say what it knows of
-/// each of them. A lap takes less.
+/// How often, and how long each time, an answer waits for the core to say what it knows. A lap takes
+/// less.
 const LAP: (u32, Duration) = (50, Duration::from_millis(10));
 
 /// The newest value of another thread. Both hold its lock for the time of one assignment only.
@@ -856,11 +856,17 @@ impl Trades {
 
     /// `positions.list`: the same as the topic.
     pub(crate) fn positions(&mut self) -> Result<Positions, EngineError> {
+        self.waits_until(Self::knows_the_positions)?;
+        self.of_now(|seen| seen.positions())
+    }
+
+    /// Looks until the core has said this.
+    fn waits_until(&mut self, is_said: impl Fn(&Self) -> bool) -> Result<(), EngineError> {
         let (times, pause) = LAP;
         for _ in 0..times {
             self.look()?;
-            if self.knows_the_positions() {
-                return self.of_now(|seen| seen.positions());
+            if is_said(self) {
+                return Ok(());
             }
             thread::sleep(pause);
         }

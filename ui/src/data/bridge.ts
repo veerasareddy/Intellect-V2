@@ -114,8 +114,11 @@ export type TopicEvent<S, D> =
   | { readonly kind: 'stale' }
   | Failure
 
-/** A schema of exactly `T`: one that reads less or more than `T` does not compile. */
-type Exact<T, S extends z.ZodType<T>> = S & ([T] extends [z.output<S>] ? unknown : never)
+/**
+ * A schema of exactly `T`: one that reads less or more than `T` does not compile. The keys are
+ * compared by themselves, because a type without an optional key still takes the one that has it.
+ */
+type Exact<T, S extends z.ZodType<T>> = S & ([T] extends [z.output<S>] ? ([keyof T] extends [keyof z.output<S>] ? unknown : never) : never)
 
 /**
  * Binds a schema to its generated type, so that the compiler fails when the two differ either way.

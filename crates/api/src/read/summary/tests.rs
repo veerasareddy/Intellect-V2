@@ -113,6 +113,18 @@ fn t_api_057_the_summary_of_eight_trades_is_that_of_a_calculation_by_hand() {
     );
 }
 
+/// Three wins, but no two of them follow one another. Neither do the losses.
+#[test]
+fn a_trade_that_brought_nothing_ends_a_streak() {
+    let nets = [100, 0, 200, -100, 0, -100, 300];
+    let trades = (1..).zip(nets).map(|(last, net)| ended(last, net));
+    let streaks = [
+        ("/summary/win_streak", json!(1)),
+        ("/summary/loss_streak", json!(1)),
+    ];
+    check(&shown_of(&of(trades.collect())), &streaks);
+}
+
 /// The first trades lose, so the peak is the beginning.
 #[test]
 fn a_fall_from_the_beginning_counts_and_what_is_missing_is_not_zero() {

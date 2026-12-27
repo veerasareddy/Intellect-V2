@@ -73,8 +73,6 @@ pub enum TradesError {
     OfASpread(ReceiptId),
     /// A Decision without a signal and without a contract.
     NoContract(DecisionId),
-    /// A Decision that ended without a trade, and no gate that ended it.
-    NoGate(DecisionId),
 }
 
 impl From<ReadError> for TradesError {
@@ -106,9 +104,6 @@ impl fmt::Display for TradesError {
                     "the decision {} is about nothing",
                     id(decision.as_bytes())
                 )
-            }
-            Self::NoGate(decision) => {
-                write!(f, "no gate ended the decision {}", id(decision.as_bytes()))
             }
         }
     }
