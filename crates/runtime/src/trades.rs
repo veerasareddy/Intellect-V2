@@ -611,16 +611,23 @@ impl Trades {
         let is_new_day = day.is_none();
         let is_read = !is_new_day && durable <= self.now.rows.seq;
         let is_followed = !self.topics.log.has_nobody();
+        // A trade of an earlier day that was corrected is in no snapshot, so it is told here alone.
+        let mut earlier = Rows::default();
         if !is_read {
             let day = day.or_else(|| self.day_at(now));
+            let (seen, is_heard) = (self.now.rows.seq, !self.topics.has_nobody());
             let mut read = || {
                 let [midnight, _] = day.unwrap_or([now, now]);
                 let moment = self.from.reader.moment()?;
                 let log = is_followed.then(|| Logged::newest(&moment, midnight));
-                Ok((Rows::of_today(&moment, midnight)?, log.transpose()?))
+                let rows = Rows::of_today(&moment, midnight)?;
+                let earlier = is_heard.then(|| Rows::of_earlier(&moment, seen, &rows));
+                let earlier = earlier.transpose()?.unwrap_or_default();
+                Ok((rows, log.transpose()?, earlier))
             };
             match read() {
-                Ok((rows, log)) => {
+                Ok((rows, log, corrected)) => {
+                    earlier = corrected;
                     (self.now.rows, self.now.day, self.now.log) = (rows, day, log);
                 }
                 Err(error) => return Err(self.fails(durable, error)),
@@ -645,6 +652,14 @@ impl Trades {
         if !self.topics.has_nobody() {
             let messages = (!is_same).then(|| self.messages(now)).transpose();
             let messages = messages.map_err(|error| self.fails(durable, error))?;
+            let around = self.around(now);
+            let earlier = Seen {
+                rows: &earlier,
+                ..self.seen(&around)
+            };
+            let earlier = earlier
+                .trades()
+                .map_err(|error| self.fails(durable, error))?;
             let is_due = is_followed && (self.topics.log.is_due(now) || !is_read);
             let log = is_due.then(|| self.log_messages(now)).transpose();
             let log = log.map_err(|error| self.fails(durable, error))?;
@@ -653,6 +668,9 @@ impl Trades {
                 topics.belong_to(open);
                 if let Some(messages) = messages {
                     topics.publish(messages, now, is_new_day);
+                }
+                for trade in earlier.trades {
+                    topics.trades.publisher.delta(now, trade);
                 }
                 if let Some(log) = log.flatten() {
                     topics.log.publish(log, now);

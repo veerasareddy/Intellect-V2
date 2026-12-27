@@ -151,6 +151,14 @@ impl Rows {
         })
     }
 
+    /// What the topic `trades` says once: the trades that a record after this one changed and that
+    /// are not among those of today.
+    pub fn of_earlier(moment: &Moment<'_>, seq: u64, today: &Self) -> Result<Self> {
+        let mut trades = moment.trades_after(seq)?;
+        trades.retain(|it| today.trades.iter().all(|of| of.trade_id != it.trade_id));
+        Self::of(moment, trades, &[])
+    }
+
     /// The trades that the request asks for, the newest first. `day` is from its first moment to
     /// that of the next one.
     pub fn of_list(

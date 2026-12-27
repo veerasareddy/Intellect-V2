@@ -4,7 +4,9 @@ use crate::projection::testing::trading::{
     order_fill, order_id, planned, px, receipt, state, trade_id, usd, with_order,
 };
 use crate::projection::testing::{self, Db};
-use intellect_core::event::{Event, ExecutionConfirmed, TradePlanned, TradeWindowCaptured};
+use intellect_core::event::{
+    Event, ExecutionConfirmed, TradePlanned, TradeStateChanged, TradeWindowCaptured,
+};
 use intellect_core::reason::ReasonCode;
 use intellect_core::scope::UnderlyingId;
 use intellect_core::time::MonoNs;
@@ -305,6 +307,40 @@ fn a_trade_that_holds_something_is_one_of_today() {
         let trades = read(db, |it| it.trades_since(TsNs(i64::MAX)));
         assert_eq!(trades.len(), count, "{qty}");
     }
+}
+
+/// A window of bars is a record of its trade too, and shows nothing of it.
+#[test]
+fn the_trades_after_a_record_are_those_that_a_later_one_changed() {
+    let mut db = with_trades([0x11, 0x12]);
+    let mut happens = |number, event| {
+        let mut record = db.next(event);
+        record.correlation_id = Some(trade_of(number).into());
+        db.apply_record(record).unwrap();
+    };
+    let opens = |number| {
+        Event::TradeStateChanged(TradeStateChanged {
+            trade_id: trade_of(number),
+            state: TradeState::Open,
+        })
+    };
+    happens(0x11, opens(0x11));
+    happens(0x12, opens(0x12));
+    happens(0x12, opens(0x12));
+    let window = TradeWindowCaptured {
+        trade_id: trade_of(0x11),
+        instrument_bars: StudyBars::of(&[]),
+        option_bars: StudyBars::of(&[]),
+    };
+    happens(0x11, Event::TradeWindowCaptured(window));
+    let mut reader = Reader(db.db);
+    let it = reader.moment().unwrap();
+    let last = it.seq().unwrap();
+    let after = |back| ids(&it.trades_after(last - back).unwrap());
+    assert_eq!(after(0), []);
+    assert_eq!(after(1), []);
+    assert_eq!(after(3), [trade_of(0x12)]);
+    assert_eq!(after(4), [trade_of(0x12), trade_of(0x11)]);
 }
 
 /// The time of a record is ten times its `seq`: the Decision has 10 and the first execution 50.

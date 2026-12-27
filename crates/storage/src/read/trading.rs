@@ -325,6 +325,17 @@ impl Moment<'_> {
         self.all(&sql, params![since.0, first_id(since)], trade)
     }
 
+    /// The trades that a record after this one changed, whatever day they are of. The newest first.
+    pub fn trades_after(&self, seq: u64) -> Result<Vec<TradeRow>, ReadError> {
+        let sql = format!(
+            "{TRADES} AND unhex(replace(t.trade_id, '-', '')) IN (SELECT correlation_id \
+             FROM journal WHERE seq > ?1 AND type <> ?2) ORDER BY t.trade_id DESC"
+        );
+        // It keeps bars and changes nothing of the trade.
+        let window = EventType::TradeWindowCaptured.number();
+        self.all(&sql, params![seq, window], trade)
+    }
+
     /// From the record of the Decision to that of the first execution of the trade, on the clock
     /// for latency. It begins anew with each start of the engine, so beside the clock of the day it
     /// is wrong then by all the time that the earlier run had lasted, and there is no value.
