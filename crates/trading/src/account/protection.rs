@@ -561,8 +561,10 @@ pub(super) fn why_replaced(order: &Order, share: &Allocation, trades: &Trades) -
             | OrderMark::MaxHold
     );
     let target = target_at(share, moved.pct).filter(|_| lowers)?;
-    let is_lower = matches!(order.terms().price, OrderPrice::Limit(px) if target.price < px);
-    is_lower.then_some(LessRisk::Lowers)
+    let OrderPrice::Limit(px) = order.terms().price else {
+        return None;
+    };
+    (target.price < px).then_some(LessRisk::Lowers)
 }
 
 /// Whether the open change of the order asks for as much as the new one.
