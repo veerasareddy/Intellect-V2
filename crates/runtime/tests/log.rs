@@ -29,7 +29,7 @@ mod tests {
     use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
     use std::{env, fs, io, thread};
@@ -1086,6 +1086,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_crash_while_the_log_takes_no_line_ends_all_the_same() {
+        use std::sync::atomic::AtomicU32;
+
         let Some(folder) = child_folder() else {
             run_alone("a_crash_while_the_log_takes_no_line_ends_all_the_same");
             return;
