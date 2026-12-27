@@ -632,6 +632,53 @@ fn a_start_has_a_moment_and_the_decisions_of_the_day() {
     assert!(matches!(next, Scanned::Fired(..)));
 }
 
+/// The clock of the computer can have gone back, so a Decision can be of a bar that closes after the
+/// start. That bar is not judged again, in whatever order the Decisions come.
+#[test]
+fn a_start_knows_the_last_bar_of_the_decisions_in_any_order() {
+    let scanner = on_spx(Right::Call, "5899");
+    let of_the_scanner = SignalOn::Instrument {
+        underlying: UnderlyingId::Spx,
+        right: Right::Call,
+    };
+    let at_time = |time| {
+        let signal = signal_at(time, of_the_scanner.clone());
+        decided("own", signal, Outcome::Approved)
+    };
+    let (first, last) = (at_time("10:00"), at_time("10:06"));
+    for decisions in [[first.clone(), last.clone()], [last, first]] {
+        let start = two_minutes("09:58").close;
+        let mut memory = Memory::since(start, &decisions).unwrap();
+        for time in ["10:02", "10:06"] {
+            let again = judge(&scanner, time, &spx(vec![]), &mut memory);
+            assert_eq!(why(again), NotJudged::JudgedBefore, "{time}");
+        }
+        let next = judge(&scanner, "10:12", &spx(vec![]), &mut memory);
+        assert!(matches!(next, Scanned::Fired(..)));
+    }
+}
+
+/// Also when a version of another time frame was judged on a bar that closed at the same moment.
+#[test]
+fn a_decision_that_is_taken_in_again_changes_nothing() {
+    let of_the_scanner = SignalOn::Instrument {
+        underlying: UnderlyingId::Spx,
+        right: Right::Call,
+    };
+    let fast = signal_at("10:10", of_the_scanner);
+    let slow = Signal {
+        time_frame: TimeFrame::Min5,
+        bar_ts: TsNs(fast.bar_close.0 - 300 * SECOND),
+        ..fast.clone()
+    };
+    let decisions = [fast, slow].map(|signal| decided("own", signal, Outcome::Approved));
+    let start = two_minutes("10:00").close;
+    let mut memory = Memory::since(start, &decisions).unwrap();
+    let once = memory.clone();
+    memory.learn(&decisions[0]);
+    assert_eq!(memory, once);
+}
+
 #[test]
 fn a_scanner_judges_only_bars_that_close_after_the_start() {
     let scanner = on_spx(Right::Call, "5899");

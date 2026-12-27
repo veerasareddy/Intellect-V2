@@ -420,9 +420,9 @@ impl Ladder {
     /// Keeps the bid of a contract that a trade is in or was in. One for no contracts is none (11
     /// §3a). Gives whether anything of it is held: otherwise nothing follows from the quote.
     pub(super) fn hears(&mut self, contract: ContractId, quote: &Quote, trades: &Trades) -> bool {
-        let is_in = |share: &&Allocation| {
-            let holding = &share.id.exposure.holding;
-            matches!(holding, Holding::Contract(own) if *own == contract)
+        let is_in = |share: &&Allocation| match &share.id.exposure.holding {
+            Holding::Contract(own) => *own == contract,
+            Holding::DeliveredStock(_) => false,
         };
         let mut shares = trades.ledger.all().filter(is_in).peekable();
         let is_bid = |bid: &Timed<QuoteSide>| bid.value.size.is_none_or(|size| size.get() > 0);

@@ -497,10 +497,14 @@ impl Run {
         self.does(What::Tick);
     }
 
-    /// Everything arrives, and each of these times passes without anybody doing something new.
+    /// Everything arrives, and each of these times passes without anybody doing something new. So
+    /// the engine has to be content before the time passes.
     fn is_quiet(&mut self, times: &[i64]) {
         for time in times {
+            let mut steps = 0;
             loop {
+                steps += 1;
+                assert!(steps < MOST_WITHOUT_A_FACT, "NO REST {:?}", self.rules);
                 if let Some(execution) = self.fills.pop_front() {
                     self.hears(VenueReport::Execution(execution));
                 } else if let Some(word) = self.words.pop_front() {

@@ -69,6 +69,7 @@ folder and never in this repository.
 | `cd ui && npm run check` | Typecheck, lint, dead-code check and unit tests |
 | `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network |
 | `cargo xtask check` | Every check of the Rust code, with the spec check and the contract check |
+| `cargo xtask mutants` | Turn each comparison of the evaluator and the exit rules around; a test has to fail |
 | `cargo xtask release` | Build the installers of this system into `target/installers/` |
 | `cargo xtask smoke <installer>` | Install it, test the app in a real window, remove it |
 | `./scripts/review-zip.sh` | Pack the project, and only the project, into one zip for review |
@@ -83,7 +84,8 @@ computer went off) could not. End its app, and then remove:
 
 Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node`
 (outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on
-your PATH. Rust work needs `rustup`, `cargo-deny` and `tauri-cli`.
+your PATH. Rust work needs `rustup`, `cargo-deny` and `tauri-cli`; the
+mutation run needs `cargo-mutants`.
 
 ## Rules
 

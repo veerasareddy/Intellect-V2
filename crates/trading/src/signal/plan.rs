@@ -162,13 +162,19 @@ impl Plan {
 
     /// Also one that is paused.
     pub(super) fn scanner(&self, id: &ScannerId) -> Option<&PlanMember> {
-        let is_it = |own: &&PlanMember| matches!(&own.id, DefinitionId::Scanner(own) if own == id);
+        let is_it = |own: &&PlanMember| match &own.id {
+            DefinitionId::Scanner(own) => own == id,
+            DefinitionId::Strategy(_) => false,
+        };
         self.members().iter().find(is_it)
     }
 
     /// Also one that is paused.
     pub(super) fn strategy(&self, id: &StrategyId) -> Option<&PlanMember> {
-        let is_it = |own: &&PlanMember| matches!(&own.id, DefinitionId::Strategy(own) if own == id);
+        let is_it = |own: &&PlanMember| match &own.id {
+            DefinitionId::Strategy(own) => own == id,
+            DefinitionId::Scanner(_) => false,
+        };
         self.members().iter().find(is_it)
     }
 
