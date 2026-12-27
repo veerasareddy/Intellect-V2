@@ -13,7 +13,7 @@
 //!
 //! No order goes to a real broker before M1-49 is in: until then an exit without a durable record
 //! does not leave after the journal has failed. M1-49 puts the emergency log into
-//! `Core::journal_failed`.
+//! `Core::withdraw_without_a_record` and into the answer of `Core::can_record`.
 //!
 //! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
 //! more, not even that it has failed, and the core would wait for its word without an end.
@@ -545,18 +545,18 @@ impl Core {
             }
             Answer::Failed { durable_seq, error } => {
                 self.durable_seq = self.durable_seq.max(durable_seq);
-                self.journal_failed(&error)
+                self.journal_failed(&error);
+                Ok(())
             }
         }
     }
 
-    /// 10 §2: every command whose record is not durable is withdrawn, the platform halts, and
-    /// nothing more goes to the journal. No entry leaves in HALTED, so each is withdrawn too. An
-    /// exit whose record is in the journal goes on waiting for the release, which comes next in
-    /// this lap. What the venue says is still booked, in memory.
-    fn journal_failed(&mut self, error: &JournalError) -> Result<(), Fault> {
+    /// 10 §2: the platform halts, and nothing more goes to the journal. The release comes next in
+    /// this lap: it withdraws every entry and every command whose record is not durable, and lets
+    /// an exit go whose record is. What the venue says is still booked, in memory.
+    fn journal_failed(&mut self, error: &JournalError) {
         if self.has_failed {
-            return Ok(());
+            return;
         }
         tracing::error!(
             "the journal has failed: {error}. An exit whose record it has still leaves. Every other \
@@ -566,15 +566,6 @@ impl Core {
         self.has_failed = true;
         self.world.modes.halt(HaltCause::JournalAppendFailures);
         self.unwritten.clear();
-        let waiting = std::mem::take(&mut self.waiting);
-        for held in waiting {
-            if held.is_a_durable_exit(self.durable_seq) {
-                self.waiting.push_back(held);
-            } else {
-                self.withdraw(&held, halted())?;
-            }
-        }
-        Ok(())
     }
 
     fn do_request(&mut self, request: Request) -> Result<(), Fault> {
@@ -792,8 +783,14 @@ impl Core {
         if matches!(refused, Some(Refusal::Unbalanced(_))) {
             self.world.modes.halt(HaltCause::LedgerUnbalancedEntries);
         }
-        // After the journal has failed there is nowhere to write them, and nothing of them may leave.
-        if records.is_empty() || self.has_failed {
+        // After the journal has failed there is nowhere to write them, and nothing of them may leave:
+        // the next release withdraws what they hold.
+        if self.has_failed {
+            let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
+            self.waiting.extend(held);
+            return;
+        }
+        if records.is_empty() {
             return;
         }
         let made = Made {

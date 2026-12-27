@@ -91,7 +91,7 @@ pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()>
         Event::OrderSubmitted(it) => {
             orders::stand(tx, record, &it.order_id, OrderState::Submitting)
         }
-        Event::OrderNotSent(it) => orders::stand(tx, record, &it.order_id, OrderState::NotSent),
+        Event::OrderNotSent(it) => orders::refuse(tx, record, &it.order_id),
         Event::OrderNotAccepted(it) => {
             orders::stand(tx, record, &it.order_id, OrderState::NotAccepted)
         }

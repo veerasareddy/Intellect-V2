@@ -314,6 +314,7 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
 #[test]
 fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
     let mut trade = flattening();
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     let rung = trade.order(3).created();
     assert_eq!(rung.purpose, OrderPurpose::Exit(OrderMark::OwnerFlatten));
     assert_eq!((trade.exit().stop(), told(&trade)), (None, None));
@@ -334,6 +335,7 @@ fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
 #[test]
 fn t_fsm_290_a_flatten_that_is_sent_again_changes_nothing() {
     let mut trade = guarded(day);
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     trade.bids(100);
     flattens(&mut trade);
     let mut steps = 0;

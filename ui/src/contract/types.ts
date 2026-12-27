@@ -482,7 +482,7 @@ export type ProtectionWait = { waits_for: ShownReason | null, };
 
 export type FailedSell = { reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
 
-export type SlowRetry = { next_try_ts_ns: number, next_try: string, reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
+export type SlowRetry = { next_try_ts_ns: number | null, next_try: string | null, reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
 
 export type PositionShield = { shield: "RAPID" | "DAY", state: "ARMED" | "TIME_STOP_GREEN" | "TIME_STOP_RED" | "EXTENDED" | "SOFT_STOP_DONE" | "EXTENSION_LOSS_DONE" | "EXITING", hard_stop_px: string | null, next: NextRule | null, };
 

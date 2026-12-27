@@ -14,6 +14,7 @@ mod orders;
 mod others;
 mod owner_exit;
 mod protection;
+mod protection_change;
 mod receipt;
 mod sell_bound;
 mod settlement;

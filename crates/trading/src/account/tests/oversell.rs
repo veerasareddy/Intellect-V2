@@ -5,12 +5,16 @@
 //! has reached it: nothing new without room, and no excess that it leaves standing.
 
 use super::hold::{among_all, under};
+use super::ladder::{no_record, rejected};
 use super::protection::{EXIT, manual_of};
 use super::random::Rng;
 use super::timeout::that_waits;
 use super::trade::{fill, history, holds};
 use super::*;
+use intellect_core::event::ProtectionChanged;
+use intellect_core::trading_types::ProtectionState;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::RangeInclusive;
 
 /// Two trades buy up to 20 contracts each, and the first one always wants a target.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +26,14 @@ struct Rules {
     in_doubt: bool,
     /// The trades with a target are of a strategy, which gives its entries a few seconds to fill.
     times_out: bool,
+    /// The owner sells beside the engine.
+    owner: bool,
+    /// The venue rejects sells and changes and ends sells by itself, the connection breaks, and at
+    /// times nothing takes a record.
+    refuses: bool,
+    /// It rejects nearly every sell.
+    is_stubborn: bool,
+    mode: ReplaceMode,
 }
 
 /// Each of them on and off, by the bits of the number.
@@ -31,6 +43,27 @@ const fn rules(number: u64) -> Rules {
         restarts: number & 2 > 0,
         in_doubt: number & 4 > 0,
         times_out: false,
+        owner: true,
+        refuses: false,
+        is_stubborn: false,
+        mode: ReplaceMode::CancelThenPlace,
+    }
+}
+
+/// The same at a venue that refuses, with and without an owner who sells, in each way of a change.
+const fn refusing(number: u64) -> Rules {
+    let modes = [
+        ReplaceMode::AtomicAmend,
+        ReplaceMode::CancelThenPlace,
+        ReplaceMode::AtomicAmend,
+        ReplaceMode::BrokerCancelReplace,
+    ];
+    Rules {
+        owner: number & 8 > 0,
+        refuses: true,
+        is_stubborn: (number >> 6) % 4 == 3,
+        mode: modes[(number >> 4) as usize % 4],
+        ..rules(number)
     }
 }
 
@@ -43,6 +76,18 @@ struct Placed {
     terms: OrderTerms,
     filled: u32,
     status: ReportedStatus,
+    /// Nobody asked for its end.
+    by_venue: bool,
+}
+
+/// What the test counts of the protective sells of one trade with the same terms, made one after
+/// another because the venue has ended each of them.
+#[derive(Clone, Debug)]
+struct Row {
+    last: OrderId,
+    price: OrderPrice,
+    qty: u32,
+    length: usize,
 }
 
 impl Placed {
@@ -85,6 +130,13 @@ struct Run {
     trades: Vec<TradeId>,
     heard: BTreeMap<u32, Heard>,
     booked: BTreeSet<String>,
+    /// The orders that the engine wanted dead at some time.
+    wanted_dead: BTreeSet<OrderId>,
+    rows: BTreeMap<TradeId, Row>,
+    said: BTreeMap<TradeId, ProtectionChanged>,
+    /// The first thing that was wrong while a step was read.
+    wrong: Option<String>,
+    is_calm: bool,
     /// What has happened that a run without it would not prove.
     seen: BTreeSet<&'static str>,
     trace: Vec<String>,
@@ -107,10 +159,16 @@ impl Run {
             trades: Vec::new(),
             heard: BTreeMap::new(),
             booked: BTreeSet::new(),
+            wanted_dead: BTreeSet::new(),
+            rows: BTreeMap::new(),
+            said: BTreeMap::new(),
+            wrong: None,
+            is_calm: false,
             seen: BTreeSet::new(),
             trace: Vec::new(),
         };
         run.desk.reads_back = false;
+        run.desk.capabilities.replace_mode = rules.mode;
         let seconds = if rules.times_out {
             run.rng.one_of(&[2, 6, 15])
         } else {
@@ -147,6 +205,30 @@ impl Run {
                     self.made.push((created.order_id, trade));
                     self.fresh.insert(trade);
                     self.held.push_back(record.event_id);
+                    if matches!(created.purpose, OrderPurpose::Protect(_)) {
+                        self.follows(created.trade_id, created.order_id, &created.terms);
+                    }
+                }
+                Event::OrderReplaceRequested(wanted) => {
+                    let mut made = self.made.iter();
+                    let (_, trade) = made.find(|(id, _)| *id == wanted.order_id).unwrap();
+                    self.fresh.insert(*trade);
+                    self.held.push_back(record.event_id);
+                    if self.rules.mode != ReplaceMode::AtomicAmend {
+                        self.wrong = Some("A CHANGE that is not declared".to_owned());
+                    }
+                }
+                Event::ProtectionChanged(changed) => {
+                    let trade_id = changed.allocation.trade_id;
+                    let is_new = matches!(
+                        changed.state,
+                        ProtectionState::None | ProtectionState::ExitMode
+                    );
+                    if is_new {
+                        self.begins_anew(trade_id);
+                    }
+                    self.names(changed);
+                    self.said.insert(trade_id, changed.clone());
                 }
                 Event::OrderNotSent(kept)
                     if kept.reason.code == ReasonCode::SellWouldExceedLong =>
@@ -154,7 +236,11 @@ impl Run {
                     self.seen
                         .insert("a sell was kept back when it was to leave");
                 }
-                Event::OrderCancelRequested(wanted) if !wanted.is_wish => {
+                Event::OrderCancelRequested(wanted) if wanted.is_wish => {
+                    self.wanted_dead.insert(wanted.order_id);
+                }
+                Event::OrderCancelRequested(wanted) => {
+                    self.wanted_dead.insert(wanted.order_id);
                     self.held.push_back(record.event_id);
                     if wanted.cause == CancelCause::ExcessRule {
                         self.seen.insert("the excess rule has cancelled");
@@ -172,7 +258,8 @@ impl Run {
             }
         }
         for command in &step.commands {
-            if let VenueCommand::Place { order, .. } = command {
+            if let VenueCommand::Place { order, .. } | VenueCommand::Replace { order, .. } = command
+            {
                 let mut made = self.made.iter();
                 let (_, trade) = made.find(|(id, _)| *id == order.order_id).unwrap();
                 self.fresh.insert(*trade);
@@ -190,11 +277,152 @@ impl Run {
             let What::Report(answer) = answer else {
                 panic!("{answer:?}");
             };
-            self.words.push_back(*answer);
+            self.tells(*answer);
+        }
+    }
+
+    /// Counts the sells with the same terms that follow each other because the venue has ended the
+    /// one before: a repair and three quick tries, and none after a permanent rejection (13 §3a).
+    fn follows(&mut self, trade_id: TradeId, order_id: OrderId, terms: &OrderTerms) {
+        let (last, price, qty) = (order_id, terms.price, terms.qty.get());
+        let before = self.rows.get(&trade_id);
+        let is_same = before.is_some_and(|it| (it.price, it.qty) == (price, qty));
+        let had = before.filter(|_| is_same).map_or(1, |it| it.length);
+        let is_lost = before.is_some_and(|it| self.is_lost(it.last, terms));
+        // One that never left, or that the engine wanted dead, has used no try.
+        let length = had + usize::from(is_lost);
+        let is_for_good = is_lost && before.is_some_and(|it| self.is_for_good(it.last));
+        if length > 5 || is_for_good {
+            self.wrong = Some(format!("ONE TRY TOO MANY: {length} after {before:?}"));
+        }
+        let row = Row {
+            last,
+            price,
+            qty,
+            length,
+        };
+        self.rows.insert(trade_id, row);
+    }
+
+    /// Whether the venue has ended this order by itself, and the terms are those of its rest. A
+    /// change that the engine has never heard of is another version to it.
+    fn is_lost(&self, order_id: OrderId, terms: &OrderTerms) -> bool {
+        let known = self.desk.account.order(order_id).map(Order::terms);
+        let mut all = self.at_broker.iter();
+        let found = all.find(|it| it.order_id == Some(order_id));
+        found
+            .filter(|it| known == Some(it.terms))
+            .is_some_and(|it| {
+                let is_rest = it.terms.qty.get() - it.filled == terms.qty.get();
+                let is_same = is_rest && it.terms.price == terms.price;
+                it.by_venue && is_same && !self.wanted_dead.contains(&order_id)
+            })
+    }
+
+    fn is_for_good(&self, order_id: OrderId) -> bool {
+        let is_permanent = |it: &Placed| {
+            let class = RejectClass::Permanent;
+            matches!(it.status, ReportedStatus::Rejected { class: of, .. } if of == class)
+        };
+        let mut all = self.at_broker.iter();
+        all.any(|it| it.order_id == Some(order_id) && is_permanent(it))
+    }
+
+    /// What a record of the protection says is what the orders of the engine say.
+    fn names(&mut self, changed: &ProtectionChanged) {
+        let trade_id = changed.allocation.trade_id;
+        let Some(trade) = self.trades.iter().position(|it| *it == trade_id) else {
+            return;
+        };
+        let sells = self.open_sells();
+        let own: Vec<_> = sells.iter().filter(|it| it.trade == trade).collect();
+        let open: i64 = own.iter().map(|it| it.open).sum();
+        let wrong = match &changed.state {
+            ProtectionState::Covered => open < self.held_by(trade),
+            // Without a cause something is on its way.
+            ProtectionState::Obligated { waits_for: None }
+            | ProtectionState::Gap { waits_for: None } => own.is_empty(),
+            ProtectionState::SlowRetry { next_try, .. } => next_try.is_some() || open > 0,
+            ProtectionState::CannotPlace { after } => open > 0 || !self.is_for_good(*after),
+            _ => false,
+        };
+        if wrong {
+            self.wrong = Some(format!("NOT SO: {changed:?} with {own:?}"));
         }
     }
 
     // The broker.
+
+    fn tells(&mut self, word: VenueReport) {
+        if self.desk.connected {
+            self.words.push_back(word);
+        }
+    }
+
+    /// In the calm at the end the venue does what it is asked for.
+    fn refuses(&mut self, percent: u64) -> bool {
+        self.rules.refuses && !self.is_calm && self.rng.chance(percent)
+    }
+
+    fn some_rejection(&mut self) -> ReportedStatus {
+        rejected(self.rng.one_of(&[
+            RejectClass::Temporary,
+            RejectClass::Temporary,
+            RejectClass::Unclassified,
+            RejectClass::Permanent,
+        ]))
+    }
+
+    /// The venue ends a sell of the engine that works.
+    fn ends_one(&mut self) {
+        let is_open = |it: &Placed| it.order_id.is_some() && it.sells() && it.left() > 0;
+        let places = 0..self.at_broker.len();
+        let open: Vec<_> = places.filter(|it| is_open(&self.at_broker[*it])).collect();
+        if open.is_empty() {
+            return;
+        }
+        let place = self.rng.one_of(&open);
+        let status = match self.rng.below(4) {
+            0 => self.some_rejection(),
+            1 => ReportedStatus::Expired,
+            _ => ReportedStatus::Cancelled,
+        };
+        self.is_ended(place, status);
+    }
+
+    fn is_ended(&mut self, place: usize, status: ReportedStatus) {
+        self.trace
+            .push(format!("the venue ends {place}: {status:?}"));
+        self.seen.insert("the venue has ended a sell");
+        self.at_broker[place].status = status;
+        self.at_broker[place].by_venue = true;
+        self.says(place);
+    }
+
+    /// The connection breaks, or is there again.
+    fn connection(&mut self, change: ConnectionChange) {
+        let is_there = change == ConnectionChange::SignedIn;
+        if self.desk.connected == is_there {
+            return;
+        }
+        // Nobody knows what of this has arrived.
+        while !self.commands.is_empty() {
+            if self.refuses(50) {
+                self.commands.pop_front();
+            }
+            self.command_arrives();
+        }
+        self.words.clear();
+        self.fills.clear();
+        self.desk.connected = is_there;
+        self.trace.push(format!("connected: {is_there}"));
+        let venue = VenueId::Ibkr;
+        self.does(heard(VenueReport::Connection { venue, change }));
+        if is_there {
+            self.compares();
+            self.seen.insert("the connection was lost");
+        }
+    }
 
     fn long(&self) -> i64 {
         let signed = |it: &Placed| i64::from(it.filled) * if it.sells() { -1 } else { 1 };
@@ -218,7 +446,13 @@ impl Run {
 
     fn says(&mut self, place: usize) {
         let report = self.shows(&self.at_broker[place]);
-        self.words.push_back(VenueReport::Order(report));
+        self.tells(VenueReport::Order(report));
+    }
+
+    /// The same, with another word on how the order stands.
+    fn says_that(&mut self, place: usize, status: ReportedStatus) {
+        let report = self.shows(&self.at_broker[place]);
+        self.tells(VenueReport::Order(OrderReport { status, ..report }));
     }
 
     /// The answer to a question for one order. What has left is there by then.
@@ -230,10 +464,13 @@ impl Run {
             .at_broker
             .iter()
             .find(|it| it.order_id == Some(order_id));
-        let report = found.map_or_else(
-            || report(order_id, ReportedStatus::NotFound, 0),
-            |it| self.shows(it),
-        );
+        // In the end this broker is sure that it never had the order.
+        let none = if self.rules.refuses && self.is_calm {
+            ReportedStatus::NotAccepted
+        } else {
+            ReportedStatus::NotFound
+        };
+        let report = found.map_or_else(|| report(order_id, none, 0), |it| self.shows(it));
         told(OrderReport {
             answer_to: Some(NO),
             ..report
@@ -272,7 +509,9 @@ impl Run {
         self.trace
             .push(format!("fills {:?}", self.at_broker[place]));
         self.executions.push(execution.clone());
-        self.fills.push_back(execution);
+        if self.desk.connected {
+            self.fills.push_back(execution);
+        }
         self.says(place);
     }
 
@@ -291,8 +530,20 @@ impl Run {
                     terms,
                     filled: 0,
                     status: ReportedStatus::Working,
+                    by_venue: false,
                 });
-                self.says(self.at_broker.len() - 1);
+                let place = self.at_broker.len() - 1;
+                let is_refused = if self.rules.is_stubborn {
+                    // Also in the calm at the end.
+                    self.rng.chance(90)
+                } else {
+                    self.refuses(35)
+                };
+                if terms.side == Side::Sell && is_refused {
+                    let status = self.some_rejection();
+                    return self.is_ended(place, status);
+                }
+                self.says(place);
             }
             Some(VenueCommand::Cancel { order }) => {
                 let place = place_of(self, order.order_id);
@@ -301,17 +552,31 @@ impl Run {
                     self.seen.insert("a fill came before the cancel");
                 }
                 if self.at_broker[place].left() == 0 || self.rng.chance(15) {
-                    let refused = OrderReport {
-                        status: ReportedStatus::CancelRefused,
-                        ..self.shows(&self.at_broker[place])
-                    };
-                    self.words.push_back(VenueReport::Order(refused));
-                    return;
+                    return self.says_that(place, ReportedStatus::CancelRefused);
                 }
-                self.at_broker[place].status = ReportedStatus::Cancelled;
+                // The end that was asked for has any of these names.
+                self.at_broker[place].status = if self.refuses(20) {
+                    self.some_rejection()
+                } else {
+                    ReportedStatus::Cancelled
+                };
                 self.says(place);
             }
-            Some(command) => panic!("{command:?}"),
+            Some(VenueCommand::Replace { order, terms, .. }) => {
+                let place = place_of(self, order.order_id);
+                if self.refuses(25) {
+                    self.fills(place);
+                    self.seen.insert("a fill came before the change");
+                }
+                let it = &self.at_broker[place];
+                if it.left() == 0 || terms.qty.get() <= it.filled || self.refuses(20) {
+                    self.seen.insert("a change was refused");
+                    return self.says_that(place, ReportedStatus::ChangeRefused);
+                }
+                self.seen.insert("a sell was changed in place");
+                self.at_broker[place].terms = terms;
+                self.says(place);
+            }
         }
     }
 
@@ -333,6 +598,7 @@ impl Run {
                 terms: terms(Side::Sell, qty, 160),
                 filled: 0,
                 status: ReportedStatus::Working,
+                by_venue: false,
             });
             let place = self.at_broker.len() - 1;
             // One at the market fills at once.
@@ -426,20 +692,58 @@ impl Run {
         for known in self.heard.values_mut() {
             known.whole = 0;
         }
+        // The tries begin anew (T-FSM-272).
+        for trade_id in self.trades.clone() {
+            self.begins_anew(trade_id);
+        }
         let step = self.desk.restart();
         self.reads(step);
-        // The comparison after a restart asks for both (M1-35).
+        self.compares();
+        self.seen.insert("a restart");
+    }
+
+    /// An end that the engine has not heard of yet still counts after that.
+    fn begins_anew(&mut self, trade_id: TradeId) {
+        let account = &self.desk.account;
+        let has_ended = |id| account.order(id).is_none_or(Order::has_ended);
+        match self.rows.get_mut(&trade_id) {
+            Some(row) if !has_ended(row.last) => row.length = 1,
+            _ => {
+                self.rows.remove(&trade_id);
+            }
+        }
+    }
+
+    /// The comparison after a restart or a lost connection asks for both (M1-35).
+    fn compares(&mut self) {
         self.desk.asks_for_all();
         for answer in [history(self.executions.clone()), self.list()] {
             let What::Report(answer) = answer else {
                 panic!("{answer:?}");
             };
-            self.words.push_back(*answer);
+            self.tells(*answer);
         }
-        self.seen.insert("a restart");
+    }
+
+    /// What only happens at a venue that refuses.
+    fn goes_wrong(&mut self) {
+        match self.rng.below(8) {
+            0..=3 => self.ends_one(),
+            4 => self.connection(ConnectionChange::Lost),
+            5..=6 => self.connection(ConnectionChange::SignedIn),
+            _ => {
+                self.desk.can_record = !self.desk.can_record;
+                let takes = self.desk.can_record;
+                self.trace.push(format!("a record is taken: {takes}"));
+                self.passes(100 * MS);
+            }
+        }
     }
 
     fn acts(&mut self) {
+        if self.refuses(12) {
+            return self.goes_wrong();
+        }
         match self.rng.below(20) {
             0..=1 => {
                 let entry = self.rng.below(2);
@@ -451,7 +755,11 @@ impl Run {
                     self.fills(place);
                 }
             }
-            4..=5 => self.owner(),
+            4..=5 => {
+                if self.rules.owner {
+                    self.owner();
+                }
+            }
             6..=8 => self.command_arrives(),
             9..=11 => {
                 if let Some(word) = self.words.pop_front() {
@@ -484,7 +792,7 @@ impl Run {
     fn leaves(&mut self, record: EventId) {
         if self.rng.chance(10) {
             self.trace.push("withdrawn".to_owned());
-            let reason = reason();
+            let reason = no_record();
             return self.does(What::Withdraw { record, reason });
         }
         self.trace.push("released".to_owned());
@@ -512,12 +820,24 @@ impl Run {
                 } else {
                     break;
                 }
+                self.is_still_right();
+                if self.wrong.is_some() {
+                    return;
+                }
             }
             self.passes(*time);
+            self.is_still_right();
         }
     }
 
     // What has to be true.
+
+    /// Keeps the first thing that was not.
+    fn is_still_right(&mut self) {
+        if self.wrong.is_none() {
+            self.wrong = self.check().err();
+        }
+    }
 
     /// The sells of the engine that can still fill, by what its account says.
     fn open_sells(&self) -> Vec<Sell> {
@@ -532,7 +852,11 @@ impl Run {
                     order.state(),
                     OrderState::Submitting | OrderState::Unknown(_)
                 ),
-                works: matches!(order.state(), OrderState::Acked | OrderState::Partial),
+                // One that is being changed works all the while.
+                works: matches!(
+                    order.state(),
+                    OrderState::Acked | OrderState::Partial | OrderState::ReplacePending
+                ),
                 goes: order.is_being_ended() || order.has_ended(),
             })
         });
@@ -548,6 +872,15 @@ impl Run {
 
     /// Two bounds, for each trade and for the contract, each judged as 13 §1 writes it.
     fn check(&mut self) -> Result<(), String> {
+        if let Some(wrong) = self.wrong.take() {
+            return Err(wrong);
+        }
+        // Where nobody sells but the engine, the count of the broker itself is the bound.
+        let own = self.at_broker.iter().filter(|it| it.sells());
+        let own: i64 = own.map(|it| i64::from(it.left())).sum();
+        if !self.rules.owner && own > self.long() {
+            return Err(format!("OVERSOLD at the broker: {own}>{}", self.long()));
+        }
         let fresh = std::mem::take(&mut self.fresh);
         let sells = self.open_sells();
         let resting: i64 = self
@@ -603,8 +936,15 @@ impl Run {
     /// When nothing happens any more, the sells at the broker are within what is held there, and
     /// the first trade has a sell for all that there is room for.
     fn comes_to_rest(&mut self) -> Result<(), String> {
+        self.is_calm = true;
+        self.desk.can_record = true;
+        self.connection(ConnectionChange::SignedIn);
+        self.is_still_right();
         self.is_quiet(&[RUNG_INTERVAL; 8]);
-        self.is_quiet(&[MIN_SETTLE, MIN_SETTLE, RUNG_INTERVAL, RUNG_INTERVAL]);
+        self.is_quiet(&[MIN_SETTLE, MIN_SETTLE]);
+        // A sell that only goes now can need all of its tries.
+        self.is_quiet(&[RUNG_INTERVAL; 8]);
+        self.check()?;
         let sum = |is_own: bool| -> i64 {
             let all = self.at_broker.iter().filter(|it| it.sells());
             let all = all.filter(|it| it.order_id.is_some() == is_own);
@@ -636,10 +976,40 @@ impl Run {
         } else {
             0
         };
-        if covered < (room - kept).min(share.held()) {
+        let wanted = (room - kept).min(share.held());
+        // With an exit beside it this is only the least that has to be covered.
+        let most = if kept > 0 { share.held() } else { wanted };
+        if covered == 0 && wanted > 0 && self.is_given_up(wanted..=most) {
+            return Ok(());
+        }
+        if covered < wanted {
             return Err(format!("UNCOVERED {covered}, room {room}, kept {kept}"));
         }
         Ok(())
+    }
+
+    /// Whether the last sell of the first trade had just this quantity, and the venue has ended it
+    /// after every quick try or for good, or the re-check has refused it (T-FSM-260, 261, 307).
+    fn is_given_up(&mut self, wanted: RangeInclusive<i64>) -> bool {
+        let trade_id = self.trades[0];
+        let (after, is_for_good) = match self.said.get(&trade_id).map(|it| &it.state) {
+            Some(ProtectionState::SlowRetry { after, .. }) => (*after, false),
+            Some(ProtectionState::CannotPlace { after }) => (*after, true),
+            _ => return false,
+        };
+        let order = self.desk.account.order(after).unwrap();
+        let left = order.terms().qty.get() - order.filled_qty();
+        let row = self.rows.get(&trade_id).filter(|it| it.last == after);
+        if !wanted.contains(&left.into()) || row.is_none() {
+            return false;
+        }
+        let was_kept_back = order.state() == OrderState::NotSent;
+        if is_for_good {
+            self.seen.insert("a sell was rejected for good");
+        } else if !was_kept_back {
+            self.seen.insert("a sell waits after its quick tries");
+        }
+        is_for_good || was_kept_back || row.is_some_and(|it| it.length >= 4)
     }
 }
 
@@ -663,32 +1033,33 @@ fn number_of(ids: &ReportedIds) -> u32 {
 }
 
 /// Runs that have found a fault.
-const FOUND: [u64; 4] = [9_005_030, 9_008_642, 9_009_701, 9_011_870];
+const FOUND: [u64; 6] = [
+    9_005_030, 9_008_642, 9_009_701, 9_011_870, 80_003_891, 80_008_997,
+];
 
 /// What has happened in all of these runs, when nothing broke.
 fn runs(times_out: bool) -> BTreeSet<&'static str> {
-    let mut seen = BTreeSet::new();
-    for seed in (0..320).chain(FOUND) {
-        let of_the_seed = rules(seed % 8);
-        let mut run = Run::new(
-            seed,
-            Rules {
-                times_out,
-                ..of_the_seed
-            },
-        );
-        let broken = (0..150).find_map(|_| {
-            run.acts();
-            run.check().err()
-        });
-        if let Some(broken) = broken.or_else(|| run.comes_to_rest().err()) {
-            let from = run.trace.len().saturating_sub(60);
-            let trace = run.trace[from..].join("\n");
-            panic!("{trace}\n{broken} in run {seed} with {:?}", run.rules);
-        }
-        seen.append(&mut run.seen);
+    let of_the_seed = |seed| Rules {
+        times_out,
+        ..rules(seed % 8)
+    };
+    let all = (0..320).chain(FOUND);
+    all.flat_map(|seed| one_run(seed, of_the_seed(seed)))
+        .collect()
+}
+
+fn one_run(seed: u64, rules: Rules) -> BTreeSet<&'static str> {
+    let mut run = Run::new(seed, rules);
+    let broken = (0..150).find_map(|_| {
+        run.acts();
+        run.check().err()
+    });
+    if let Some(broken) = broken.or_else(|| run.comes_to_rest().err()) {
+        let from = run.trace.len().saturating_sub(60);
+        let trace = run.trace[from..].join("\n");
+        panic!("{trace}\n{broken} in run {seed} with {:?}", run.rules);
     }
-    seen
+    run.seen
 }
 
 const EXPECTED: [&str; 9] = [
@@ -718,4 +1089,34 @@ fn the_time_of_an_entry_leaves_every_filled_part_with_its_sell() {
         "the time of an entry was over before any fill",
     ]);
     assert_eq!(runs(true), expected);
+}
+
+/// Every order of fill, cancel, answer, refusal and lost connection while a sell changes or is lost
+/// (T-FSM-047, 056, 147 to 150, 258 to 263, 307).
+#[test]
+fn t_prt_015_a_lost_or_changing_sell_leaves_no_gap_without_a_name() {
+    let all = 0..640;
+    let seen: BTreeSet<_> = all.flat_map(|seed| one_run(seed, refusing(seed))).collect();
+    let mut expected = BTreeSet::from(EXPECTED);
+    // Too rare here. The runs above have it.
+    expected.remove("the oldest one stays");
+    expected.extend([
+        "a change was refused",
+        "a fill came before the change",
+        "a sell waits after its quick tries",
+        "a sell was changed in place",
+        "a sell was rejected for good",
+        "the connection was lost",
+        "the venue has ended a sell",
+    ]);
+    assert_eq!(seen, expected);
+}
+
+/// Every run is made, also after one that fails, so that all of those are named.
+#[test]
+#[ignore = "deep"]
+fn t_prt_015_deep_a_lost_or_changing_sell() {
+    let fails = |seed: &u64| std::panic::catch_unwind(|| one_run(*seed, refusing(*seed))).is_err();
+    let failed: Vec<u64> = (1_000_000..1_060_000).filter(fails).collect();
+    assert_eq!(failed, Vec::<u64>::new());
 }

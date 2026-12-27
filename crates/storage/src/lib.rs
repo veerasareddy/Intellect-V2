@@ -10,6 +10,7 @@
 
 pub mod boot;
 pub mod copy;
+pub mod emergency;
 pub mod instance;
 pub mod journal;
 pub mod market_db;

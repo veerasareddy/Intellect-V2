@@ -53,6 +53,8 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
             "self.world.modes.halt(HaltCause::JournalAppendFailures)",
         )),
     ),
+    // It only knows the latch among the records that the file takes.
+    ("crates/storage/src/emergency/admitted.rs", None),
     // The table that keeps it.
     ("crates/storage/src/projection/mode.rs", None),
 ];

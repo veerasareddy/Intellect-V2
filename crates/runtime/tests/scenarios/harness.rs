@@ -195,8 +195,12 @@ impl Harness {
 
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
+        Self::in_place_with_crash(seed, None)
+    }
+
+    pub fn in_place_with_crash(seed: u64, crash: Option<Crash>) -> Self {
         let mode = ReplaceMode::AtomicAmend;
-        Self::of(CALL, 1_000_000, seed, None, mode, BTreeMap::new())
+        Self::of(CALL, 1_000_000, seed, crash, mode, BTreeMap::new())
     }
 
     /// Trades the option on SPY. The run begins with so many dollars, and an entry is sized by what
@@ -456,6 +460,16 @@ impl Harness {
     /// Something happens at the broker, and the engine hears of it at once.
     pub fn happens(&mut self, act: Act) {
         self.line.broker().sim.act(act).unwrap();
+        self.laps();
+    }
+
+    /// The connection breaks for so long. What works at the broker works on.
+    pub fn is_cut_off(&mut self, time: Duration) {
+        self.happens(Act::ConnectionLost);
+        self.wait(time);
+        self.line.broker().sim.connect(None);
+        self.laps();
+        self.compares();
         self.laps();
     }
 
@@ -813,7 +827,11 @@ impl Harness {
             Some((&self.records, self.entry_timeout_s)),
         );
         self.goes_on();
-        // The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
+        self.compares();
+    }
+
+    /// The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
+    fn compares(&mut self) {
         self.line.broker().sim.ask(VenueQuery::Executions {
             no: QuestionNo::default(),
             account: simulated(),

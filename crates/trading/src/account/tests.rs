@@ -23,6 +23,7 @@ mod outage;
 mod oversell;
 mod owner_exit;
 mod protection;
+mod protection_change;
 mod raise;
 mod random;
 mod receipt;

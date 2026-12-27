@@ -211,7 +211,7 @@ fn the_window_leaves_what_is_held_until_the_settlement() {
     assert_eq!(at(&mut held, OPENS), NOTHING);
     // Its entry works on, and its rules and its target too.
     assert_eq!(held.order(1).wanted_dead_by(), None);
-    assert_eq!(buys(&mut held, "B", 2), ["cancel 2 REPLACEMENT"]);
+    assert_eq!(buys(&mut held, "B", 2), ["lower 2 to 6 at 1.50"]);
     assert!(!left_to_the_owner(&held));
     let contract = SPX_CALL.parse().unwrap();
     let now = TsNs(START + held.desk.now);

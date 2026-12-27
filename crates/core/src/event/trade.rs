@@ -61,7 +61,8 @@ pub struct AllocationChanged {
 
 /// The protection of an allocation, or the exits that stand for it, are other than before.
 ///
-/// The three quantities are those of 13 §1.
+/// The three quantities are those of 13 §1. Up to version 2 of the payload the next slow try always
+/// has a time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectionChanged {
     pub allocation: AllocationId,
@@ -220,7 +221,7 @@ pub(super) mod tests {
         let retried = ProtectionChanged {
             state: ProtectionState::SlowRetry {
                 after: order_id(),
-                next_try: TsNs(2_000_000_000),
+                next_try: Some(TsNs(2_000_000_000)),
             },
             working_qty: 50,
             executable_sell_qty: 120,
@@ -323,11 +324,20 @@ pub(super) mod tests {
                  030101c0bef4030000",
             ),
             (
+                open(ProtectionState::SlowRetry {
+                    after: order_id(),
+                    next_try: None,
+                }),
+                "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
+                 43019b76daa87b7f5a875ca9ea93f1ed0107019b76daa87b7f5a875ca9ea93f1ed0200c801327800\
+                 01030101c0bef4030000",
+            ),
+            (
                 Event::ProtectionChanged(retried),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
-                 43019b76daa87b7f5a875ca9ea93f1ed0107019b76daa87b7f5a875ca9ea93f1ed0280d0acf30ec8\
-                 0132780001030101c0bef40300011648414c5445445f524553554d455f5245515549524544010b68\
-                 616c745f726561736f6e001264617461626173655f696e74656772697479",
+                 43019b76daa87b7f5a875ca9ea93f1ed0107019b76daa87b7f5a875ca9ea93f1ed020180d0acf30e\
+                 c80132780001030101c0bef40300011648414c5445445f524553554d455f5245515549524544010b\
+                 68616c745f726561736f6e001264617461626173655f696e74656772697479",
             ),
             (
                 shield(ShieldState::Armed, None, None, vec![level]),

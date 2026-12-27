@@ -1623,6 +1623,14 @@ const OWNERS_ROWS: [(&str, &str); 19] = [
     ("T-FSM-270", "held by the owner"),
 ];
 
+/// Runs in which a protective sell that nobody had refused was not sent again.
+#[test]
+fn t_fsm_258_the_runs_that_lost_a_sell_come_to_rest() {
+    for seed in [21_001_397, 21_001_423] {
+        ways_of(seed..seed + 1, false);
+    }
+}
+
 #[test]
 #[ignore = "deep"]
 fn t_prt_011_deep_from_1_000() {
