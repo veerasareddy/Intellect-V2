@@ -127,7 +127,7 @@ pub fn check(root: &Path) -> Result<(), String> {
     ))
 }
 
-fn unreadable(path: &Path, error: &std::io::Error) -> String {
+pub fn unreadable(path: &Path, error: &std::io::Error) -> String {
     format!("xtask: {} could not be read: {error}", path.display())
 }
 
