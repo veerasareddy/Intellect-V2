@@ -69,12 +69,24 @@ fn begun() -> (Begun, Arc<Registry>) {
 }
 
 /// However a run ends, its folder is gone after it.
-fn finished((begun, registry): (Begun, Arc<Registry>)) -> Result<RunResult, BacktestError> {
+fn finished(run: (Begun, Arc<Registry>)) -> Result<RunResult, BacktestError> {
+    let (result, is_gone) = ended(run);
+    assert!(is_gone);
+    result
+}
+
+/// For a test that has a file of the run open itself: Windows removes no folder with such a file.
+fn finished_while_held(run: (Begun, Arc<Registry>)) -> Result<RunResult, BacktestError> {
+    let (result, is_gone) = ended(run);
+    assert!(is_gone || cfg!(windows));
+    result
+}
+
+fn ended((begun, registry): (Begun, Arc<Registry>)) -> (Result<RunResult, BacktestError>, bool) {
     let folder = begun.2.folder.path().to_owned();
     assert!(folder.exists());
     let result = finish(begun, registry);
-    assert!(!folder.exists());
-    result
+    (result, !folder.exists())
 }
 
 /// The core of a normal start under a clock that is played: it goes on by its own ticks and by what
@@ -397,9 +409,10 @@ fn a_run_that_ends_before_its_day_has_no_result() {
     let mut few = SeededIds::new(1);
     few.continue_at(u64::MAX - 5);
     run.0.4.parts.ids = Box::new(few);
+    // It reads the database of the run.
     let modes = run.0.1.modes.clone();
     let expected = "the run ended before its session did";
-    assert_eq!(why(finished(run)), expected);
+    assert_eq!(why(finished_while_held(run)), expected);
     assert_eq!(modes.platform_mode(), PlatformMode::Halted);
 }
 
@@ -407,7 +420,7 @@ fn a_run_that_ends_before_its_day_has_no_result() {
 fn a_run_whose_records_are_not_all_stored_has_no_result() {
     let run = begun();
     let held = hold(&run.0.2.dir).unwrap();
-    let why = why(finished(run));
+    let why = why(finished_while_held(run));
     let expected = "the records of the run are not complete: ";
     assert!(why.starts_with(expected), "{why}");
     drop(held);

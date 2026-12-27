@@ -1664,6 +1664,22 @@ fn a_shield_says_where_it_sells_and_which_rule_comes_next() {
         assert_eq!(says(&trade), longest);
     }
 
+    // A time stop at the same time as the longest hold is none.
+    let at_once = |version, kind| ShieldSettings {
+        max_hold: minutes(15),
+        ..day(version, kind)
+    };
+    let mut trade = guarded(at_once);
+    bids_at(&mut trade, MINUTE, 120);
+    assert_eq!(says(&trade), at(OrderMark::MaxHold, Some(15)));
+
+    // At the time stop nobody knows the price, so it stays armed. It is not announced again.
+    let mut trade = guarded(day);
+    is_at(&mut trade, 15 * MINUTE);
+    trade.waits(0);
+    assert_eq!(state(&trade), ShieldState::Armed);
+    assert_eq!(says(&trade).1, Some((OrderMark::MaxHold, Some(60))));
+
     // The longest hold only moved the target, so nothing is left but the hard stop.
     let mut trade = guarded(with_breakeven);
     bids_at(&mut trade, 60 * MINUTE, 119);

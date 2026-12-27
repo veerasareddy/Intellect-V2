@@ -1271,9 +1271,13 @@ fn each_pass_from_the_first_rung_is_a_round_of_its_own() {
     trade.exits_by(StopExit::MaxHold);
     assert_eq!(round(&trade), (2, OrderMark::MaxHold));
 
-    // The order of the owner came first, so no round was before.
+    // The order of the owner came first and works, so no round was before.
     let mut trade = guarded(day);
     limits(&mut trade, 60);
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    trade.leaves();
+    assert_eq!(trade.stood(), "OWNER_ORDER");
     assert_eq!(round(&trade), (1, OrderMark::OwnerLimitExit));
     trade.exits_by(StopExit::MaxHold);
     assert_eq!(round(&trade), (1, OrderMark::MaxHold));
