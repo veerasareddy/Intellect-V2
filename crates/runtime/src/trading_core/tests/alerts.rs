@@ -67,6 +67,48 @@ fn text(alert: &Value) -> &str {
     alert["text"].as_str().unwrap()
 }
 
+/// The planted fault: the command of the sell that protects a fill is lost, and every row goes on
+/// to say that it is on its way. 20 reads the time, the owner is told once, and nothing is sent.
+#[test]
+fn scenario_92_the_net_speaks_in_the_running_core_and_sends_no_order() {
+    let mut bench = Bench::new();
+    bench.is_modest();
+    let sell = bench.filled(CALL);
+    let record = bench.core.waiting.pop_back().unwrap().record;
+    bench.core.waiting.clear();
+    let told = Told::start(&bench);
+    let sent = bench.sent();
+    bench.goes_on(20);
+    assert_eq!(told.of(GAP), [] as [Value; 0]);
+
+    // Within a second of the limit.
+    bench.goes_on(10);
+    let open = told.of(GAP);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(text(&open[0]).contains("SPXW 5900 C"), "{open:?}");
+    assert!(text(&open[0]).contains("no alert has said why"), "{open:?}");
+    assert_eq!(open[0]["severity"], "CRITICAL");
+    let observed = bench.to_core.observed().unwrap().unwrap();
+    assert!(observed.without_cover > Duration::from_secs(2));
+    assert_eq!(bench.state(sell), Some(OrderState::Created));
+
+    // Nothing new is bought in this contract.
+    bench.quote((CALL, "3.60", "3.70"));
+    let decision = bench.propose(CALL);
+    let (Outcome::NoTrade(reason) | Outcome::Suppressed(reason)) = &decision.outcome else {
+        panic!("{:?}", decision.outcome);
+    };
+    assert_eq!(reason.code, ReasonCode::ProtectionStateUnknown);
+    bench.goes_on(620);
+    assert_eq!(told.of(GAP)[0]["times"], 2, "it is told again each minute");
+    assert_eq!(bench.sent(), sent);
+
+    does(&mut bench, What::Release(record));
+    let over = told.of(GAP);
+    assert!(over.iter().all(|it| it["closed"].is_string()), "{over:?}");
+    told.end();
+}
+
 /// 17 §3: a flatten that cannot leave is told, again each minute, and it is over with the position.
 #[test]
 fn an_exit_that_waits_is_told_until_the_position_is_closed() {

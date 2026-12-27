@@ -6,7 +6,7 @@ import { fitted } from '@/shared/useAsked'
 import { useAskedOnChange } from '@/shared/useAskedOnChange'
 import { usePageActive } from '@/shared/usePageActive'
 import { UNTIL_CHANGE, useNews } from '../news'
-import { viewOf } from './viewOf'
+import { viewOf } from '@/shared/study/engineStudy'
 import styles from './StudyButton.module.css'
 
 function Study({ engine, tradeId, onClose }: { readonly engine: StudiesEngine; readonly tradeId: string; readonly onClose: () => void }) {

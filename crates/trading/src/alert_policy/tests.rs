@@ -3,7 +3,7 @@
 mod changes;
 
 use super::*;
-use crate::account::NotClosed;
+use crate::account::{NotClosed, OpenGap};
 use intellect_core::contract::AllocationId;
 use intellect_core::contract::VenueContractRef;
 use intellect_core::enums::Environment;
@@ -621,6 +621,7 @@ fn each_open_exit_has_a_cause_of_its_own() {
     let mut causes = Vec::new();
     let mut once = Vec::new();
     for why in every_reason_not_to_close() {
+        let is_an_end = why.is_an_end();
         let found = told(Some(why), false);
         let [raise] = &found[..] else {
             panic!("{found:?}");
@@ -633,6 +634,8 @@ fn each_open_exit_has_a_cause_of_its_own() {
         if !is_repeated(raise.key.name, &cause) {
             once.push(cause.clone());
         }
+        // The net under the rows takes the same ones for an end (13 §6).
+        assert_eq!(is_an_end, once.last() == Some(&cause), "{cause}");
         causes.push(cause);
     }
     causes.dedup();
@@ -657,6 +660,35 @@ fn each_open_exit_has_a_cause_of_its_own() {
         assert!(is_named(raise.key.name, cause), "{raise:?}");
     }
     assert!(!is_named(strange.key.name, "mismatch"));
+}
+
+/// 17 §3: an obligation that waits past the critical limit, and a position of which nothing says why
+/// it has no cover.
+#[test]
+fn req_prt_013_a_gap_without_a_record_says_what_is_known_of_it() {
+    let known = Known {
+        order: &|_| None,
+        say: &|reason| format!("It is {}", reason.code),
+        at: &|_| String::new(),
+    };
+    let gap = |waits_for| OpenGap {
+        allocation: allocation(),
+        held: 10,
+        uncovered: 4,
+        waits_for,
+    };
+    let waits = Reason::new(ReasonCode::AccountSubmitHold, []);
+    for (waits_for, cause, says) in [
+        (Some(waits), "obligation_waits", "It is ACCOUNT_SUBMIT_HOLD"),
+        (None, "unexplained", "no alert has said why"),
+    ] {
+        let raise = of_gap(&gap(waits_for), &known);
+        assert_eq!((raise.key, raise.weight), (GAP, 4));
+        assert_eq!(raise.state.as_deref(), Some(cause));
+        assert!(raise.text.starts_with("4 of 10 "), "{}", raise.text);
+        assert!(raise.text.contains(says), "{}", raise.text);
+        assert!(is_named(GAP.name, cause) && is_repeated(GAP.name, cause));
+    }
 }
 
 /// The duties of ADR-0056: what frees the exit, and no promise that it is at once.

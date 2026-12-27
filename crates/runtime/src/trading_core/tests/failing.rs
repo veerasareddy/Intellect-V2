@@ -297,6 +297,35 @@ impl Both {
         }
     }
 
+    /// Does this while the journal still commits what a Resume has brought it, and gives the state of
+    /// the platform at that time.
+    fn in_the_middle_of_a_resume<T>(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> T,
+    ) -> (PlatformMode, T) {
+        let modes = self.bench.modes.clone();
+        let own = owner_command(self.next());
+        let halts = modes.halts();
+        let lock = hold(&self.bench.temp.0).unwrap();
+        // Judged after the scope: it would wait for the Resume without an end.
+        thread::scope(|scope| {
+            let resumed = scope.spawn(|| modes.resume(own.id, own.key, Ok(()), halts));
+            while !self.bench.core.failure.commits() {
+                self.bench.lap();
+                thread::yield_now();
+            }
+            let done = act(self);
+            let meanwhile = (modes.platform_mode(), done);
+            drop(lock);
+            while !resumed.is_finished() {
+                self.bench.lap();
+                thread::yield_now();
+            }
+            resumed.join().unwrap().unwrap();
+            meanwhile
+        })
+    }
+
     fn does(&mut self, what: What) {
         self.decides(what);
         self.settles();
@@ -1103,35 +1132,46 @@ fn t_fsm_299_no_command_is_sent_before_the_journal_has_what_the_resume_brings() 
     let places: Vec<_> = both.bench.core.waiting.iter().map(|it| it.place).collect();
     assert_eq!(places, [Place::Stored]);
 
-    let modes = both.bench.modes.clone();
-    let own = owner_command(both.next());
-    let halts = modes.halts();
-    let lock = hold(&both.bench.temp.0).unwrap();
-    // Judged after the scope: it would wait for the Resume without an end.
-    let meanwhile = thread::scope(|scope| {
-        let resumed = scope.spawn(|| modes.resume(own.id, own.key, Ok(()), halts));
-        while !both.bench.core.failure.commits() {
-            both.bench.lap();
-            thread::yield_now();
-        }
+    let meanwhile = both.in_the_middle_of_a_resume(|both| {
         both.bench.venue.lock().no_room_for.set(0);
         for _ in 0..20 {
             both.bench.lap();
         }
-        let meanwhile = (modes.platform_mode(), both.bench.sent().len());
-        drop(lock);
-        while !resumed.is_finished() {
-            both.bench.lap();
-            thread::yield_now();
-        }
-        resumed.join().unwrap().unwrap();
-        meanwhile
+        both.bench.sent().len()
     });
     assert_eq!(meanwhile, (PlatformMode::Replaying, before));
     both.goes_on(20);
     assert!(both.bench.sent().len() > before);
     both.nothing_left_without_a_record();
     both.is_what_the_journal_says();
+}
+
+/// 13 §6: the time that a position is without cover stands still during a Resume. The command of
+/// its sell is lost.
+#[test]
+fn req_prt_013_the_net_does_not_count_the_time_of_a_resume() {
+    let mut both = Both::new();
+    both.bench.filled(CALL);
+    both.bench.core.waiting.clear();
+    both.fails();
+    let without_cover = |both: &Both| {
+        let account = both.bench.core.seats[0].account();
+        account.longest_without_cover()
+    };
+    let bare = without_cover(&both);
+    both.goes_on(1);
+    assert_eq!(without_cover(&both), bare + TICK);
+
+    let (_, counted) = both.in_the_middle_of_a_resume(|both| {
+        let bare = without_cover(both);
+        for _ in 0..20 {
+            both.bench.advance(TICK);
+            both.bench.lap();
+        }
+        (bare, without_cover(both))
+    });
+    assert!(counted.0 > Duration::ZERO);
+    assert_eq!(counted.0, counted.1);
 }
 
 /// The mark of an order that no record has.

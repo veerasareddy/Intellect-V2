@@ -1,11 +1,13 @@
 //! Where the alerts are written, and how a page sees one.
 
-use super::Entry;
+use super::{Entry, Notify, SECOND};
 use crate::config_authority;
 use api::types::identity::Id;
-use api::types::system::{Alert, AlertScope as ShownScope, PlanScope};
+use api::types::system::{Alert, AlertScope as ShownScope, Alerts, AlertsRequest, PlanScope};
 use api::types::text::{Masked, Text, Word};
+use intellect_core::id::EventId;
 use intellect_core::scope::InstrumentId;
+use intellect_core::time::TsNs;
 use intellect_core::trading_types::AlertScope;
 use market::registry::Registry;
 use std::fmt::Display;
@@ -15,7 +17,13 @@ use storage::boot::update;
 use storage::instance::InstanceLock;
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
-use storage::read::Reader;
+use storage::read::{ReadError, Reader};
+
+/// `alerts.in_app.retention_days`. It is not in the manifest yet, so this is its shipped value.
+const RETENTION: i64 = 90 * 24 * 3_600 * SECOND;
+
+/// How many finished alerts one page of the inbox has.
+const PAGE: usize = 50;
 
 pub(crate) struct Inbox {
     pub(super) journal: Arc<JournalWriter>,
@@ -60,6 +68,43 @@ impl Inbox {
             from: journal.durable_seq(),
             found: 0,
         })
+    }
+}
+
+impl Notify {
+    /// `alerts.inbox`: every alert that is not finished, and then the finished ones, page by page.
+    pub(crate) fn page(&self, asked: &AlertsRequest) -> Result<Alerts, ReadError> {
+        let before = asked.before.as_ref().map(|id| id.0);
+        let is_open = |entry: &&Entry| !entry.is_finished();
+        let mut alerts = Vec::new();
+        if before.is_none() {
+            let open = self.book.values().rev().filter(is_open);
+            alerts.extend(open.map(|entry| shown(&self.registry, entry)));
+        }
+        // Behind an alert that is not finished the finished ones begin.
+        let before = before.filter(|id| self.book.get(id).is_none_or(Entry::is_finished));
+        let since = TsNs(self.clock.ts_ns().0.saturating_sub(RETENTION));
+        let finished = self.finished(since, before)?;
+        alerts.extend(finished.iter().map(|it| shown(&self.registry, it)));
+        Ok(Alerts { alerts })
+    }
+
+    /// The book knows better than the table, which can be behind it.
+    fn finished(&self, since: TsNs, before: Option<EventId>) -> Result<Vec<Entry>, ReadError> {
+        let count = u32::try_from(PAGE + self.book.len()).unwrap_or(u32::MAX);
+        let stored = self.inbox.reader.finished_alerts(since, before, count)?;
+        let stored = stored.into_iter();
+        let mut rows: Vec<_> = stored
+            .filter(|row| !self.book.contains_key(&row.alert.alert_id))
+            .collect();
+        let own = self.book.values().filter(|entry| entry.is_finished());
+        // Those in the book ended minutes ago, so each is inside the window.
+        let own = own.map(|entry| entry.row.clone());
+        let own = own.filter(|row| before.is_none_or(|before| row.alert.alert_id < before));
+        rows.extend(own);
+        rows.sort_by_key(|row| std::cmp::Reverse(row.alert.alert_id));
+        rows.truncate(PAGE);
+        Ok(rows.into_iter().map(|row| Entry::new(row, true)).collect())
     }
 }
 

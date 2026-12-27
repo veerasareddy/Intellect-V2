@@ -1,7 +1,7 @@
 // How a trade of the engine reads: the words of its state and receipt, and how an amount and a share
 // are written. Nothing is added up or compared with anything.
-import type { Amount, Trade } from '@/contract/types'
-import { formatMoney } from '@/shared/money'
+import type { Trade } from '@/contract/types'
+import { amountSign, amountText } from '@/shared/figures'
 
 type TradeGroup = 'completed' | 'active' | 'rejected'
 type Tone = 'good' | 'warn' | 'info' | 'bad' | 'muted'
@@ -19,6 +19,4 @@ const STATES: Readonly<Record<Trade['state'], { readonly label: string; readonly
 }
 export const stateOf = (trade: Pick<Trade, 'state'>) => STATES[trade.state]
 
-export const amountText = (amount: Amount | null, sign = true): string =>
-  (amount === null ? '—' : formatMoney(Number(amount.amount), amount.currency, { sign }))
-export const amountSign = (amount: Amount | null): number | null => (amount === null ? null : Math.sign(Number(amount.amount)))
+export { amountSign, amountText }

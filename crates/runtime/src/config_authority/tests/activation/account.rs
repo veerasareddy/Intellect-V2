@@ -94,6 +94,7 @@ impl Desk {
             holds_to_settlement: &|_| false,
             can_record: true,
             only_less_risk: false,
+            is_replaying: false,
             waits: Waits {
                 ack_timeout: wait,
                 replace_gap: wait,

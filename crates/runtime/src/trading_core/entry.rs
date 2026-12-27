@@ -212,7 +212,7 @@ impl Core {
         if offer.holds_to_settlement {
             self.world.values.hold(proposal.strategy.clone());
         }
-        let records = (self.can_record(), self.has_failed);
+        let records = self.records();
         let (world, seats) = (&self.world, &mut self.seats);
         let mut judged = world.lend(Action::AutomatedEntry, |sources| {
             RiskAuthority.judge(asked, book, now, seats, sources)

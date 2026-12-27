@@ -15,11 +15,10 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "md.exec_quote_max_age_ms",
         section: "Instruments",
-        label: "Oldest price an order may use",
-        help: "When the bid or the ask of an option is older than this and the feed has not \
-               confirmed it since, Intellect opens no trade on it, and a stop sells at the market \
-               price instead of at a limit. With a longer time an order can go out on a price that \
-               is no longer there.",
+        label: "Oldest price a new trade may use",
+        help: "When the bid or the ask of an option is older than this and the price feed has not \
+               confirmed it since, Intellect opens no trade on it. With a longer time a buy order \
+               can go out on a price that is no longer there.",
         level: Level::Basic,
         value_type: ValueType::Ms(Range {
             min: 250,
@@ -56,9 +55,11 @@ pub const MANIFEST: &[Entry] = &[
         id: "market.feed_stale_s",
         section: "Instruments",
         label: "Price feed is late after",
-        help: "When no price of an instrument has come for this long, Intellect asks for its \
-               prices again and opens no trade on it until they are back. With a longer time a \
-               trade can open on a price that has already moved.",
+        help: "When the price feed of an instrument has sent nothing for this long, not even a \
+               sign that a price is unchanged, Intellect raises an alert, asks for its prices \
+               again and opens no trade on it until they are back. With a longer time a trade can \
+               open on a price that has already moved, and you hear later that the stops of open \
+               trades can act late.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
             min: 5,
@@ -75,8 +76,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "market.feed_down_s",
         section: "Instruments",
         label: "Price feed is lost after",
-        help: "When no price of an instrument has come for this long, Intellect treats its feed as \
-               lost and raises an alert. A longer time means that you hear of it later.",
+        help: "When the price feed of an instrument has sent nothing for this long, Intellect \
+               shows it as lost and no longer as late. The alert has come and new trades have \
+               stopped before that, when the feed was late.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
             min: 15,
@@ -131,8 +133,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "oss.{scanner}.price_min",
         section: "Option Strike Scanners",
         label: "Lowest option price",
-        help: "The scanner looks only at options that cost at least this much. With a lower price \
-               it also looks at options that are farther from the price of the instrument.",
+        help: "The scanner looks only at options whose quoted price is at least this; one contract \
+               usually costs 100 times that price. With a lower price it also looks at options \
+               that are farther from the price of the instrument.",
         level: Level::Basic,
         value_type: ValueType::Px(Range {
             min: Px::from_micros(50_000),
@@ -149,8 +152,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "oss.{scanner}.delta_min",
         section: "Option Strike Scanners",
         label: "Lowest delta",
-        help: "The scanner looks only at options whose delta is at least this. With a lower one it \
-               also looks at options whose price hardly moves with that of the instrument.",
+        help: "The scanner looks only at options whose delta (how far the option's price moves \
+               when the instrument moves by one dollar; 10 % is 10 cents) is at least this. With a \
+               lower one it also looks at options whose price hardly moves with that of the \
+               instrument.",
         level: Level::Advanced,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(50_000),
@@ -168,8 +173,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Strategies (lanes)",
         label: "Enter without the check when price history is missing",
         help: "Before an entry, the strategy checks the price history of the option that it would \
-               buy. When this is on, it enters also when that history is missing, too short or too \
-               old, and the trade is marked. Such a trade opens without the check.",
+               buy. When this is on and that history is missing, too short or too old, it enters \
+               without the check and marks the trade; a check that does not pass still stops the \
+               entry.",
         level: Level::Advanced,
         value_type: ValueType::Flag(Shipped::One(false)),
         unit: None,
@@ -183,8 +189,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Strategies (lanes)",
         label: "Price bars an option needs before an entry",
         help: "Before an entry, the strategy checks the price history of the option that it would \
-               buy. With fewer bars than this the check has no result, and the strategy enters \
-               only when you have allowed it to go on without one.",
+               buy. With fewer price bars than this the check has no result, and there is no entry \
+               unless you allowed one without the check; a smaller number lets the check rest on \
+               less history.",
         level: Level::Advanced,
         value_type: ValueType::Int(Range {
             min: 50,
@@ -221,8 +228,8 @@ pub const MANIFEST: &[Entry] = &[
         section: "Strategies (lanes)",
         label: "Price bars of today an option needs before an entry",
         help: "The check of an option before an entry needs at least this many price bars of \
-               today. With fewer it has no result. With 0 it can rest on the prices of earlier \
-               days alone.",
+               today, and with fewer it has no result. A smaller number lets it rest more on \
+               earlier days, and at 0 on earlier days alone.",
         level: Level::Advanced,
         value_type: ValueType::Int(Range {
             min: 0,
@@ -239,7 +246,7 @@ pub const MANIFEST: &[Entry] = &[
         id: "lane.{lane}.vog.no_go_cooldown_s",
         section: "Strategies (lanes)",
         label: "Wait after a check that did not pass",
-        help: "When an option does not pass the last check before an entry, the strategy leaves it \
+        help: "When an option does not pass the check before an entry, the strategy leaves it \
                alone for this long. With a shorter time it checks the same option again sooner.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
@@ -257,8 +264,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "lane.{lane}.target_delta",
         section: "Strategies (lanes)",
         label: "Delta of the option to buy",
-        help: "The strategy buys the option whose delta is nearest to this one. An option with a \
-               higher delta costs more and moves more with the price of the instrument.",
+        help: "Delta says how far an option's price moves when the instrument's price moves by one \
+               dollar (30 % is 30 cents). The strategy buys the option whose delta is nearest to \
+               this, unless its scanner names the option, and makes no trade when none is close \
+               enough; a higher delta means a costlier option.",
         level: Level::Basic,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(50_000),
@@ -274,9 +283,10 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "lane.{lane}.entry_discount_pct",
         section: "Strategies (lanes)",
-        label: "Buy below the quote by",
-        help: "The strategy puts its buy order this far below the quote that it starts from. With \
-               a larger share an option costs less, and fewer orders are filled.",
+        label: "Buy below the quoted price by",
+        help: "The strategy puts its buy order this far below the price that it starts from: the \
+               bid, the ask or the middle of the two, as the strategy says. With a larger share an \
+               option costs less, and fewer orders are filled.",
         level: Level::Advanced,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(0),
@@ -312,9 +322,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "lane.{lane}.target_pct",
         section: "Strategies (lanes)",
         label: "Profit target",
-        help: "Intellect offers the position for sale at this much more than you paid. The \
-               strategy uses this target where you have set no other one for the instrument or for \
-               the level of the VIX. Whether the price gets there is never certain.",
+        help: "Intellect offers the option for sale at this much more than you paid, unless this \
+               strategy has another target for the instrument or for the level of the VIX. A \
+               larger target asks for more but is reached less often, and whether the price gets \
+               there is never certain.",
         level: Level::Basic,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(10_000),
@@ -331,8 +342,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "lane.{lane}.cooldown_minutes",
         section: "Strategies (lanes)",
         label: "Rest between entries",
-        help: "After a trade on a signal, the strategy takes the same signal again only when this \
-               many minutes have passed. With 0 it can enter again at once.",
+        help: "After a trade, the strategy waits this many minutes before it takes another signal \
+               of the same scanner for the same instrument and side (call or put). A shorter wait \
+               can mean more trades and more money lost; at 0 it can enter again at once.",
         level: Level::Basic,
         value_type: ValueType::Minutes(Range {
             min: 0,
@@ -349,8 +361,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "lane.{lane}.max_concurrent",
         section: "Strategies (lanes)",
         label: "Open trades at once",
-        help: "The strategy opens no trade while it has this many open ones. With more of them, \
-               more of your money is at risk at the same time.",
+        help: "The strategy opens no trade while this many of its trades are open or wait for \
+               their buy order to fill. With a higher number more of your money is at risk at the \
+               same time.",
         level: Level::Basic,
         value_type: ValueType::Int(Range {
             min: 1,
@@ -428,8 +441,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "Time stop after",
         help: "When a trade has been open for this many minutes of the trading session, Intellect \
-               moves its sell price nearer to your entry price. Before that only the first sell \
-               price, the stop at a loss and the longest time can end it.",
+               changes its sell price to the one set for the time stop. Before that only the first \
+               sell price, the stop at a loss and the longest time can end it, so a longer time \
+               gives the first sell price more time.",
         level: Level::Basic,
         value_type: ValueType::Minutes(Range {
             min: 1,
@@ -445,7 +459,7 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "shield.{shield}.time_stop_trail_pct",
         section: "Shields",
-        label: "Sell price at the time stop with a gain",
+        label: "Sell price at the time stop without a loss",
         help: "How far above your entry price Intellect puts the sell price when a trade has no \
                loss at the time stop. A larger share asks for more, and the order can fail to \
                fill. At 0 the sell price is your entry price.",
@@ -469,8 +483,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "Sell price at the time stop with a loss",
         help: "How far above your entry price Intellect puts the sell price when a trade has a \
-               loss at the time stop. A larger share asks for more, and the order can fail to \
-               fill. At 0 the sell price is your entry price.",
+               loss at the time stop that is too small for the lower sell price of a losing trade, \
+               or when that lower price is switched off. A larger share asks for more, and the \
+               order can fail to fill. At 0 the sell price is your entry price.",
         level: Level::Advanced,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(0),
@@ -489,9 +504,10 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "shield.{shield}.time_stop_extension_minutes",
         section: "Shields",
-        label: "Extra minutes for a trade with a gain",
-        help: "How many more minutes a trade gets after the time stop has locked its gain. The \
-               longest time does not end the trade within these minutes. At 0 it gets none.",
+        label: "Extra minutes for a trade without a loss",
+        help: "How many more minutes a trade gets when the time stop finds it without a loss. The \
+               longest time does not end the trade within these minutes, so with more of them it \
+               can stay open longer. At 0 it gets none.",
         level: Level::Advanced,
         value_type: ValueType::Minutes(Range {
             min: 0,
@@ -508,10 +524,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "shield.{shield}.extension_loss_enabled",
         section: "Shields",
         label: "Lower the sell price after a turn into a loss",
-        help: "After the time stop has raised the sell price of a trade with a gain, the trade \
+        help: "After the time stop has set a new sell price for a trade without a loss, the trade \
                gets some extra minutes. When this is on and the trade falls into a loss in these \
-               minutes, Intellect lowers its sell price once, so that it gets out sooner and with \
-               a loss.",
+               minutes, Intellect lowers its sell price once, to your entry price or below it, so \
+               that it can get out sooner, usually with a loss.",
         level: Level::Advanced,
         value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", false), ("day", false)])),
         unit: None,
@@ -547,8 +563,10 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "Sell a losing trade on a small recovery",
         help: "When this is on, Intellect lowers the sell price of a trade that has a larger loss \
-               at the time stop or after it, so that it sells on a small recovery. When it is off, \
-               only the stop at a loss and the longest time end such a trade.",
+               at the time stop or after it, so that it can sell on a small recovery, usually \
+               still with a loss; it does not do so for a trade that the time stop found without a \
+               loss. When it is off, the sell price is not lowered for such a loss, and the other \
+               rules decide.",
         level: Level::Advanced,
         value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", true), ("day", true)])),
         unit: None,
@@ -562,8 +580,11 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "Loss at which the sell price is lowered",
         help: "From the time stop on, a trade that has lost this share of its entry price counts \
-               as a losing trade, and Intellect lowers its sell price. At 0 every trade without a \
-               gain counts as one.",
+               as a losing trade, and Intellect lowers its sell price if that is switched on; a \
+               trade that the time stop found without a loss never counts. A smaller share does \
+               this sooner, and at 0 every other trade without a gain counts; a share that is not \
+               below the loss at which a trade is sold does nothing, because the trade is sold \
+               first.",
         level: Level::Advanced,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(0),
@@ -606,8 +627,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "Longest time a trade stays open",
         help: "When a trade has been open for this many minutes of the trading session, Intellect \
-               ends it in the way you have chosen. After the time stop has locked a gain, the \
-               trade keeps its extra minutes even when they end later than this.",
+               sells it or moves its sell price, as you have chosen; a longer time leaves your \
+               money at risk longer. A trade that the time stop found without a loss keeps its \
+               extra minutes even when they end later than this.",
         level: Level::Basic,
         value_type: ValueType::Minutes(Range {
             min: 1,
@@ -625,8 +647,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Shields",
         label: "What happens after the longest time",
         help: "What Intellect does when a trade has been open for the longest time. When it only \
-               moves the sell price, the trade can stay open for longer, and the stop at a loss \
-               goes on.",
+               moves the sell price, the trade can stay open longer; it then ends at that price, \
+               at the stop at a loss, before the option expires or, if you have switched that on, \
+               when its sell order is far from the market.",
         level: Level::Advanced,
         value_type: ValueType::Choice {
             of: &["market_sell", "breakeven_plus", "custom_pct"],
@@ -669,9 +692,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "shield.{shield}.stale_sell_enabled",
         section: "Shields",
         label: "Sell when the sell order is far from the market",
-        help: "When this is on, Intellect sells a trade from the time stop on if its sell order \
-               waits too far above the market. When it is off, such an order goes on waiting, and \
-               the other stops decide.",
+        help: "When this is on, from the time stop on Intellect sells a trade at once if its sell \
+               order waits too far above the price of the option, often with a loss. When it is \
+               off, such an order goes on waiting, and the other stops decide.",
         level: Level::Advanced,
         value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", false), ("day", true)])),
         unit: None,
@@ -683,7 +706,7 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "shield.{shield}.stale_sell_gap_pct",
         section: "Shields",
-        label: "Distance that is too far",
+        label: "How far from the market is too far",
         help: "A sell order waits too far away when its price is more than this share above the \
                price of the option. A smaller share sells sooner, often at a loss. At 0 any sell \
                order above the market counts.",
@@ -706,9 +729,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "shield.fresh_bid_max_age_s",
         section: "Shields",
         label: "Oldest bid a stop may use",
-        help: "A stop sets the limit of its sell order by the bid of the option only while that \
-               bid is no older than this. When it is older, the stop sells at the market price at \
-               once. With a longer time the limit can stand on a bid that is no longer there.",
+        help: "While the bid of an option is older than this, Intellect judges its stops by the \
+               broker's own value of the option, or by the old bid if there is none, and a stop \
+               that sells does so at the market price, without a limit. With a longer time a stop \
+               can go by a bid that is no longer there.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
             min: 1,
@@ -782,10 +806,10 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "expiry.liquidation_offset_min",
         section: "Spreads",
-        label: "Sell before the last close",
-        help: "Intellect starts to sell an option that is still held this many minutes before it \
-               stops trading for good, unless you manage the trade yourself. When the market \
-               closes early, the sale starts earlier too. With fewer minutes there is less time to \
+        label: "Sell before an option expires",
+        help: "This many minutes before an option expires (earlier when the market closes early), \
+               Intellect starts to sell it, unless you manage the trade yourself, and opens no \
+               trade that it would have to sell at once. With fewer minutes there is less time to \
                get out before the close.",
         level: Level::Advanced,
         value_type: ValueType::Minutes(Range {
@@ -804,8 +828,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Risk Rails",
         label: "Risk of one automated trade",
         help: "Intellect buys as many contracts as keep the planned loss of an automated trade \
-               within this share of your risk capital, and makes no trade when not even one \
-               contract fits. With a larger share every losing trade costs you more.",
+               within this share of your risk capital (your account's money, or your capital to \
+               trade with at most when that is less), and makes no trade when not even one fits. \
+               With a larger share every losing trade costs you more.",
         level: Level::Basic,
         value_type: ValueType::Pct(Range {
             min: Pct::from_micros(100_000),
@@ -843,8 +868,8 @@ pub const MANIFEST: &[Entry] = &[
         section: "Risk Rails",
         label: "Plan for the loss of the whole price",
         help: "When this is on, the planned loss of a trade is the whole price of the option. When \
-               it is off, it is the loss at the hard stop, so Intellect buys more contracts, and a \
-               price that falls through the stop costs you more than planned.",
+               it is off, it is the loss at which the trade is sold, so Intellect buys more \
+               contracts, and a price that falls past that point costs you more than planned.",
         level: Level::Basic,
         value_type: ValueType::Flag(Shipped::One(true)),
         unit: None,
@@ -857,8 +882,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "risk.max_position_cost_pct",
         section: "Risk Rails",
         label: "Largest cost of one trade",
-        help: "Intellect refuses an entry that costs more than this share of your risk capital, \
-               also one that you place yourself. An option can lose all that it cost, so a larger \
+        help: "Intellect refuses an entry, also one you place yourself, that costs more than this \
+               share of your risk capital: the money in your account, or your capital to trade \
+               with at most when that is less. An option can lose all that it cost, so a larger \
                share can cost you more in one trade.",
         level: Level::Basic,
         value_type: ValueType::Pct(Range {
@@ -875,9 +901,10 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "risk.intent_ttl_ms",
         section: "Risk Rails",
-        label: "Time an approved entry may wait",
-        help: "An approved entry that has not gone out within this time is dropped and never sent. \
-               With a longer time an order can go out on prices that have already moved.",
+        label: "Time a new entry may wait",
+        help: "A new entry that waits longer than this to be approved, or to be sent after that, \
+               is dropped and never sent. With a longer time an order can go out on prices that \
+               have already moved.",
         level: Level::Advanced,
         value_type: ValueType::Ms(Range {
             min: 1,
@@ -989,7 +1016,7 @@ pub const MANIFEST: &[Entry] = &[
     Entry {
         id: "risk.fat_finger_pct",
         section: "Risk Rails",
-        label: "Largest distance of an entry price",
+        label: "Largest distance of an entry price from the market",
         help: "Intellect refuses an entry whose limit is further than this from the middle between \
                the bid and the ask, because such a price is probably a slip. With a larger \
                distance a mistyped price can go out and fill.",
@@ -1066,8 +1093,10 @@ pub const MANIFEST: &[Entry] = &[
         id: "backups.keep",
         section: "Updates & Backups",
         label: "Backups kept",
-        help: "Intellect keeps this many backups of its data and deletes the oldest when a new one \
-               is made.",
+        help: "This version of Intellect makes no backups by itself yet, so this number does \
+               nothing now. Once it makes them, it keeps this many and deletes the oldest when a \
+               new one is made; with a higher number you can go back further, and the backups take \
+               more disk space.",
         level: Level::Basic,
         value_type: ValueType::Int(Range {
             min: 3,
@@ -1085,8 +1114,9 @@ pub const MANIFEST: &[Entry] = &[
         section: "Owner Profile",
         label: "Stay signed in for",
         help: "When you have not used Intellect for this many hours, it locks and asks for your \
-               password again. Only looking at prices and option figures does not count as use. An \
-               open trade goes on as before while it is locked.",
+               password again; only looking at prices and option figures does not count as use, \
+               and open trades go on while it is locked. With more hours, someone else at your \
+               computer can use it for longer.",
         level: Level::Basic,
         value_type: ValueType::Int(Range {
             min: 1,
@@ -1139,8 +1169,9 @@ pub const LABELS: &[(&str, &str)] = &[
     ),
     (
         "DEGRADED",
-        "Something blocks some or all new trades until its cause is gone; the exit of an open \
-         trade is never blocked.",
+        "Something blocks some or all new trades until its cause is gone; open trades can still be \
+         sold, though a sale can have to wait, for example for your broker's answer after a lost \
+         connection.",
     ),
     (
         "DRY RUN ONLY",

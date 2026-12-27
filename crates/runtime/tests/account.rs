@@ -190,6 +190,7 @@ impl Station {
             holds_to_settlement: &|_| false,
             can_record: true,
             only_less_risk: false,
+            is_replaying: false,
             waits: Waits {
                 ack_timeout: Duration::from_secs(3),
                 replace_gap: Duration::from_secs(2),

@@ -11,6 +11,7 @@ mod buyback;
 mod flat;
 mod ladder;
 mod ledger;
+mod net;
 mod orders;
 mod others;
 mod owner_exit;
@@ -19,6 +20,7 @@ mod protection;
 mod protection_change;
 mod receipt;
 mod reconcile;
+mod restored;
 mod sell_bound;
 mod settlement;
 mod shield;
@@ -31,13 +33,15 @@ mod window;
 pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
 pub use at_stop::{AtEnd, AtStop, Waits as WaitsAtStop};
 pub use flat::{NotFlat, Why};
-pub use ladder::{Exit, LadderSettings, NotClosed};
+pub use ladder::{Exit, LadderSettings};
+pub use net::OpenGap;
 pub use orders::Order;
 pub use owner_exit::{LimitAt, Policy};
 pub use protection::{LessRisk, above};
+pub use restored::{RestoreError, Restored};
 pub use sell_bound::BoundSource;
 pub use shield::{HandBack, MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
-pub use told::OpenExit;
+pub use told::{NotClosed, OpenExit};
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
@@ -65,17 +69,15 @@ use intellect_core::trading_types::{
     TimeInForce, VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
 use ladder::Ladder;
+use net::Net;
 use orders::{NewOrder, Orders};
-use owner_target::OwnerTargets;
 use protection::Protection;
 use reconcile::Heard;
 use sell_bound::Bound;
 use shield::Shields;
-use std::error::Error;
-use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
-use trade::{Replay, Trades};
+use trade::Trades;
 use window::{Held, Window};
 
 /// The state of one account. Everybody can read it:
@@ -120,6 +122,7 @@ pub struct Account {
     shields: Shields,
     ladder: Ladder,
     window: Window,
+    net: Net,
     asked: Asked,
 }
 
@@ -275,6 +278,9 @@ pub struct Wiring<'a> {
     /// Only `emergency.log` takes records, so a protective sell that still fits keeps its price
     /// unless a rule lowers it (10 §2).
     pub only_less_risk: bool,
+    /// After a Resume the journal takes over what was made while it had failed. No command leaves
+    /// then (16 §7).
+    pub is_replaying: bool,
     pub waits: Waits,
 }
 
@@ -372,88 +378,6 @@ pub enum Refusal {
     NotInPlace(OrderId),
 }
 
-/// Why the records of an account cannot be read as one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RestoreError {
-    /// This record is about an order that no record before it has created.
-    NoSuchOrder(EventId, OrderId),
-    /// This record is about a trade that no record before it has planned.
-    NoSuchTrade(EventId),
-    /// There is no record of the contract, in the version that this order was made under.
-    NoSeries(EventId),
-}
-
-impl fmt::Display for RestoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoSuchOrder(record, order) => {
-                write!(f, "no record before {record:?} has created {order:?}")
-            }
-            Self::NoSuchTrade(record) => {
-                write!(f, "no record before {record:?} has planned its trade")
-            }
-            Self::NoSeries(record) => write!(f, "the contract of {record:?} has no record"),
-        }
-    }
-}
-
-impl Error for RestoreError {}
-
-/// An account as its records say it was. It becomes one again only with the questions that a
-/// restart asks, so nobody can use it without them.
-#[derive(Debug)]
-pub struct Restored {
-    account: Account,
-    differences: Vec<Difference>,
-    without_a_timeout: Vec<OrderId>,
-}
-
-impl Restored {
-    /// The entries that can still fill and whose strategy version cannot be read, so nobody knows
-    /// how long they may wait. The first step cancels them; whoever starts the account logs why.
-    pub fn without_a_timeout(&self) -> &[OrderId] {
-        &self.without_a_timeout
-    }
-
-    /// As the records tell it, before the first step.
-    pub fn account(&self) -> &Account {
-        &self.account
-    }
-
-    /// Where this build works out something else than the records say. The account goes on with the
-    /// quantities of the executions and with the money of the records.
-    pub fn differences(&self) -> &[Difference] {
-        &self.differences
-    }
-
-    /// The first step after a restart, at this time. Nobody knows what became of an order while the
-    /// engine was away: each that can still fill is unknown, and the venue is asked for it.
-    pub fn resume(
-        self,
-        ts_ns: TsNs,
-        mono_ns: MonoNs,
-        wiring: &mut Wiring,
-    ) -> Result<(Account, Step), IdError> {
-        let Self { mut account, .. } = self;
-        let mut turn = Turn {
-            account: account.account.clone(),
-            ts_ns,
-            mono_ns,
-            command: None,
-            wiring,
-            asked: account.asked,
-            step: Step::default(),
-        };
-        account.orders.restarted(&mut turn)?;
-        account.trades.returns(false, &turn);
-        // What the owner has ordered stands before any rule is judged (T-FSM-298).
-        (account.ladder).takes_up(&account.orders, &mut account.trades, &turn);
-        account.follow(&mut turn)?;
-        account.asked = turn.asked;
-        Ok((account, turn.step))
-    }
-}
-
 /// The orders that a position of one leg can need. A venue that cannot take each of them as a day
 /// order gets no entry (13 §5a).
 const NEEDED_AS_DAY_ORDERS: [OrderClass; 4] = [
@@ -473,51 +397,9 @@ impl Account {
             shields: Shields::default(),
             ladder: Ladder::default(),
             window: Window::default(),
+            net: Net::default(),
             asked: Asked::default(),
         }
-    }
-
-    /// Reads an account back from its records, which come in the order of the journal.
-    pub fn restored(
-        account: AccountRef,
-        records: impl IntoIterator<Item = Record>,
-        lent: &Lent,
-    ) -> Result<Restored, RestoreError> {
-        let mut orders = Orders::default();
-        let mut trades = Replay::new(lent);
-        let mut protection = Protection::default();
-        let mut shields = Shields::default();
-        let mut ladder = Ladder::default();
-        let mut owner_targets = OwnerTargets::default();
-        for record in records {
-            orders.replay(&record)?;
-            trades.read(&record, &orders)?;
-            protection.replay(&record);
-            if let Some(trade_id) = shields.replay(&record) {
-                owner_targets.ends(trade_id);
-            }
-            owner_targets.replay(&record.event);
-            ladder.replay(&record, &orders);
-        }
-        let (mut trades, differences) = trades.done();
-        trades.owner_targets = owner_targets;
-        let without_a_timeout =
-            orders.give_time_again(|trade_id| trades.strategy_of(trade_id).map(lent.entry_timeout));
-        let account = Self {
-            account,
-            orders,
-            trades,
-            protection,
-            shields,
-            ladder,
-            window: Window::default(),
-            asked: Asked::default(),
-        };
-        Ok(Restored {
-            account,
-            differences,
-            without_a_timeout,
-        })
     }
 
     pub fn order(&self, id: OrderId) -> Option<&Order> {
@@ -764,6 +646,11 @@ impl Account {
         let is_cut_off = trades.is_cut_off();
         self.orders.cancel_what_is_wanted_dead(is_cut_off, turn)?;
         self.trades.count_what_ends(counted, &self.orders, turn);
+        // Last, because it judges what all the others have made of this moment.
+        let exits = self.open_exits();
+        let (orders, trades) = (&self.orders, &self.trades);
+        let bound = Bound { orders, trades };
+        self.net.follow(&exits, &self.protection, bound, turn);
         Ok(())
     }
 
@@ -834,11 +721,13 @@ impl Account {
         is_unnamed.then(|| turn.not_ready("it has not named this order yet since it is back"))
     }
 
-    /// Why nothing new is bought in a contract until somebody has cleared it up (09 §6, 13 §1).
+    /// Why nothing new is bought in a contract until somebody has cleared it up (09 §6, 13 §1), or
+    /// until what is held of it is covered (13 §6).
     fn set_apart(&self, exposure: &ExposureKey) -> Option<Reason> {
         let is_imported = || self.orders.has_imported(exposure, &self.trades);
         let imported = || is_imported().then(|| reconcile::imported(exposure));
-        self.trades.reconciling(exposure).or_else(imported)
+        let apart = self.trades.reconciling(exposure).or_else(imported);
+        apart.or_else(|| self.net.blocks(exposure))
     }
 
     /// The venue can have been away since the sell was created (T-FSM-080).

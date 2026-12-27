@@ -21,17 +21,6 @@ const manual = z.object({
   spreads_open: z.number(),
   venues: z.array(z.object({ id: z.string(), label: z.string(), state: z.string(), linked: z.boolean(), net_liq: z.number().nullable(), data: z.boolean(), exec: z.boolean() })),
 })
-const candle = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number() })
-const line = z.array(z.number().nullable())
-/** The bars of one chart with every line drawn on it. Shared with the trade study. */
-export const bars = z.object({
-  symbol: z.string(), contract_id: z.string().nullable(), timeframe: z.string(), frames: z.array(z.string()), known: z.boolean(), bars: z.array(candle), origins: z.array(z.enum(['live', 'vendor_hist', 'snapshot'])), ha: z.array(candle),
-  ema: z.record(z.string(), line), sma18: line, vwap: line, hma: z.record(z.string(), line), volume_available: z.boolean(), volume_note: z.string(),
-  moxy: z.object({
-    points: z.array(z.object({ mom: z.number(), signal: z.number(), hist: z.number() }).nullable()),
-    state: z.object({ mom: z.enum(['BULL', 'BEAR']), accel: z.enum(['UP', 'DOWN']), zero: z.enum(['ABOVE', 'BELOW']), mom_value: z.number(), hist_value: z.number() }).nullable(),
-  }),
-})
 const check = z.object({ name: z.string(), result: z.enum(['PASS', 'WARN', 'FAIL']), label: z.string(), detail: z.string() })
 const resolved = z.object({
   qty: z.number(), price: z.string(), cost: z.string(), one_contract: z.string(), left_over: z.string().nullable(), capped: z.boolean(), target_px: z.string().nullable(), target_gain: z.string().nullable(), max_loss: z.string(),
