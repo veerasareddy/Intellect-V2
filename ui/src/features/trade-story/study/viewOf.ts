@@ -5,9 +5,10 @@ import { chartOf } from '@/shared/chart/engineBars'
 import { percentWritten } from '@/shared/decimal'
 import type { StudyChart, StudyMoment, StudyView } from '@/shared/study/view'
 import { amountSign, amountText } from '../logic/tradeWords'
+import { priceNumber } from '../logic/values'
 
 const moment = (at: string | null, price: string | null): StudyMoment | null =>
-  (at === null ? null : { t: at, price: price === null ? null : Number(price) })
+  (at === null ? null : { t: at, price: priceNumber(price) })
 
 // The engine keeps the bars around the trade, so what it sends is drawn as it is.
 const chart = (answer: ChartBars): StudyChart => ({ frame: answer.tf, covered: true, bars: chartOf(answer), volumeNote: answer.vwap === null ? 'No traded volume, so there is no VWAP.' : undefined })
@@ -30,7 +31,10 @@ export function viewOf({ trade, vog, shield, target_pct: target, fills, currency
     by: { kind: BY[trade.origin], scanner: trade.scanner?.name ?? null, trigger },
     vog, shield, target: target === null ? null : `+${percentWritten(target, 0)}`,
     entry: moment(trade.opened, trade.entry_px), exit: moment(trade.closed, trade.exit_px), exitReason: trade.exit_reason, result: result(trade),
-    fills: fills.map((f) => ({ t: f.at, side: f.side, qty: Number(f.qty), price: Number(f.px), instrumentPrice: f.instrument_px === null ? null : Number(f.instrument_px) })),
+    fills: fills.flatMap((f) => {
+      const price = priceNumber(f.px)
+      return price === null ? [] : [{ t: f.at, side: f.side, qty: Number(f.qty), price, instrumentPrice: priceNumber(f.instrument_px) }]
+    }),
     charts: charts === null ? null : { instrument: chart(charts.instrument), option: chart(charts.option) },
   }
 }

@@ -92,8 +92,11 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+/** The trade the tab asked the page to open. */
+const opened = vi.fn()
+
 const open = async () => {
-  act(() => { root.render(<ShellContext.Provider value={shell}><DecisionsTab onOpenTrade={() => undefined} /></ShellContext.Provider>) })
+  act(() => { root.render(<ShellContext.Provider value={shell}><DecisionsTab onOpenTrade={opened} /></ShellContext.Provider>) })
   await act(async () => { await new Promise((resolve) => { setTimeout(resolve) }) })
 }
 const text = () => container.textContent
@@ -206,7 +209,7 @@ describe('the Decisions tab', () => {
     await click('Chart')
     expect(go).toHaveBeenCalledWith('trade-center', { tab: 'strike', symbol: 'SPX', side: 'PUT', contract: 'contract-7' })
     await click('#t-9')
-    expect(go).toHaveBeenCalledWith('trade-center', { tab: 'story', trade: 't-9' })
+    expect(opened).toHaveBeenCalledWith('t-9')
   })
 
   it('says that the engine is not ready, in its words', async () => {

@@ -6,6 +6,7 @@ import { percentWritten } from '@/shared/decimal'
 import { label, spoken } from '../logic/names'
 import { amountText, stateOf } from '../logic/tradeWords'
 import { namedValue, priceText } from '../logic/values'
+import { expiryOf, managementChanges } from './ending'
 import type { Line, Phase, Step, Tone } from './view'
 
 export const PHASES: readonly Phase[] = [
@@ -85,12 +86,16 @@ function lines(event: JournalEvent, currency: string | null): readonly Line[] {
   return [{ label: 'State', value: known?.label ?? spoken(state.value) }]
 }
 
-function stepOf(event: JournalEvent, roles: ReadonlyMap<string, string>, currency: string | null): Omit<Step, 'n'> {
+/** `changes`: the events that change who manages the trade, which are no bookkeeping. */
+function stepOf(event: JournalEvent, roles: ReadonlyMap<string, string>, currency: string | null, changes: ReadonlySet<string>): Omit<Step, 'n'> {
   const kind = EVENTS[event.event] ?? { title: spaced(event.event) }
   const role = event.order_id === null ? undefined : roles.get(event.order_id)
   // Never the heading of the event before: what names none of its own stands under the records.
   const phase = (role === undefined ? undefined : ROLE_PHASE[role]) ?? kind.phase ?? 'records'
-  return { ts: event.at, phase, title: kind.title, tone: kind.tone ?? 'info', bookkeeping: kind.bookkeeping ?? false, facts: [...lines(event, currency), ...rejected(event)] }
+  const changed = changes.has(event.event_id)
+  const title = changed ? 'Management changed' : (expiryOf(event) ?? kind.title)
+  const bookkeeping = !changed && (kind.bookkeeping ?? false)
+  return { ts: event.at, phase, title, tone: changed ? 'warn' : (kind.tone ?? 'info'), bookkeeping, facts: [...lines(event, currency), ...rejected(event)] }
 }
 
 /** The signal first, where the engine decided the trade, then every event in the order of the journal. */
@@ -100,7 +105,8 @@ export function stepsOf(events: readonly JournalEvent[], decision: DecisionDetai
     ts: decision.at, phase: 'signal', title: `Signal from ${decision.scanner?.name ?? 'a scanner'}`, tone: 'ok', bookkeeping: false,
     facts: [{ label: 'Strategy', value: decision.strategy?.name ?? '—' }],
   }]
-  return [...signal, ...events.map((event) => stepOf(event, roles, currency))].map((step, i) => ({ n: i + 1, ...step }))
+  const changes = managementChanges(events)
+  return [...signal, ...events.map((event) => stepOf(event, roles, currency, changes))].map((step, i) => ({ n: i + 1, ...step }))
 }
 
 const CHANGES = new Set(['OrderReplaceRequested', 'OrderReplaced'])
@@ -110,5 +116,5 @@ export function changesAfterEntry(events: readonly JournalEvent[], currency: str
   const filled = events.findIndex((e) => e.event === 'ExecutionConfirmed')
   const roles = rolesOf(events)
   const after = filled < 0 ? [] : events.slice(filled + 1)
-  return after.filter((e) => CHANGES.has(e.event)).map((event, i) => ({ n: i + 1, ...stepOf(event, roles, currency) }))
+  return after.filter((e) => CHANGES.has(e.event)).map((event, i) => ({ n: i + 1, ...stepOf(event, roles, currency, managementChanges(events)) }))
 }

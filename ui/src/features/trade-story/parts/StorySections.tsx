@@ -2,6 +2,8 @@ import { useMemo } from 'react'
 import { NeedsApp } from '@/shared/NeedsApp'
 import { Panel } from '@/shared/Panel'
 import { cardsOf } from '../story/cards'
+import { expiredAs, ownerManages } from '../story/ending'
+import { spansOf } from '../story/spans'
 import { changesAfterEntry, PHASES, stepsOf } from '../story/steps'
 import { UNTIL_CHANGE } from '../news'
 import { currencyOf, useStory, useStoryEngines, type StoryEngines, type StoryRecord } from '../story/useStory'
@@ -22,16 +24,16 @@ const noDecision = (origin: string): string =>
 function Told({ record }: { readonly record: StoryRecord }) {
   const { trade, events, configReceipt, decision, receipts } = record
   const currency = useMemo(() => currencyOf(record), [record])
-  const cards = useMemo(() => cardsOf(events, decision, receipts, currency), [events, decision, receipts, currency])
+  const cards = useMemo(() => cardsOf({ events, trade, currency }, decision, receipts), [events, trade, decision, receipts, currency])
   const steps = useMemo(() => stepsOf(events, decision, currency), [events, decision, currency])
   const changes = useMemo(() => changesAfterEntry(events, currency), [events, currency])
   return (
     <>
-      <StoryHero trade={trade} currency={currency} />
+      <StoryHero trade={trade} currency={currency} expired={expiredAs(events)} managed={ownerManages(events)} />
       {decision ? null : <p className={styles.note}>{noDecision(trade.origin)}</p>}
       <Panel title="The journey"><Journey cards={cards} /></Panel>
       <div className={styles.pair}>
-        <Panel title="Where the time went"><Waterfall trace={decision?.trace ?? []} signalToFillMs={trade.signal_to_fill_ms} /></Panel>
+        <Panel title="Where the time went"><Waterfall trace={decision?.trace ?? []} signalToFillMs={trade.signal_to_fill_ms} spans={spansOf(events)} /></Panel>
         <Panel title="Market at the decision"><MarketAtDecision decision={decision} /></Panel>
       </div>
       <Panel title="Every step, to the millisecond"><Dissection phases={PHASES} steps={steps} /></Panel>

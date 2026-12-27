@@ -3,7 +3,9 @@ import { clockSeconds } from '@/shared/chart/chartText'
 import { exitView } from '@/shared/exits'
 import type { StudyFill, StudyView } from './view'
 
-const price = (n: number): string => n.toFixed(2)
+/** How many decimals a price is written with: two, or all it has. */
+export const priceDecimals = (n: number): number => Math.max(2, (String(n).split('.')[1] ?? '').length)
+const price = (n: number): string => n.toFixed(priceDecimals(n))
 
 /** One arrow for every fill, at its own moment and price. Nothing is written on the chart; pointing at an arrow says the quantity, the price and the time to the second, and for the last sell why the trade ended. */
 function arrows(s: StudyView, priceOf: (f: StudyFill) => number | null): Mark[] {

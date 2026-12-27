@@ -1,11 +1,12 @@
 // The trade as numbered stages: the signal and each gate of its decision, then the plan, each order
 // and the receipt, from what the engine recorded.
-import type { DecisionDetail, JournalEvent, JudgedGate, JudgedNode, Receipt, ReceiptFigures } from '@/contract/types'
+import type { DecisionDetail, JournalEvent, JudgedGate, JudgedNode, Receipt, ReceiptFigures, Trade } from '@/contract/types'
 import { percentWritten, plainWord } from '@/shared/decimal'
-import { etClockMs } from '@/shared/etTime'
 import { amountText } from '../logic/tradeWords'
 import { currencyIn } from '../logic/values'
 import { conditionName, gateLabel, valueRows } from '../logic/words'
+import { closedCard, fillLine, FILLS, filledChips } from './closing'
+import { expiryOf, ownerManages } from './ending'
 import { factLines, factOf, rolesOf } from './steps'
 import type { Card, Check, Tone } from './view'
 
@@ -47,7 +48,6 @@ function decisionCards(decision: DecisionDetail, currency: string | null): reado
 const ORDERS = [
   { role: 'ENTRY', title: 'Entry order', icon: '🟢' }, { role: 'PROTECT', title: 'Protection order', icon: '🛡' }, { role: 'EXIT', title: 'Exit order', icon: '🏁' },
 ] as const
-const FILLS = new Set(['ExecutionConfirmed', 'ExecutionCorrected'])
 const FAILED = new Set(['OrderRejected', 'OrderNotSent', 'OrderNotAccepted', 'OrderUnknown'])
 
 const why = (event: JournalEvent): readonly string[] => {
@@ -55,18 +55,30 @@ const why = (event: JournalEvent): readonly string[] => {
   return FAILED.has(event.event) && reason !== null ? [reason] : []
 }
 
+/** After a take-over the sell does not stand as if it worked: the card says what became of it, and who manages. */
+function takenOver(events: readonly JournalEvent[], own: readonly JournalEvent[]): readonly string[] {
+  if (!ownerManages(events)) return []
+  const latest = own.filter((e) => e.event === 'OrderCreated').at(-1)?.order_id
+  const cancelled = own.some((e) => e.event === 'OrderCancelled' && e.order_id === latest)
+  return [cancelled ? 'The protective sell was cancelled. You manage this trade now.' : 'You manage this trade now.']
+}
+
+interface Told { readonly events: readonly JournalEvent[]; readonly trade: Trade; readonly currency: string | null }
+
 /** One card for all the orders of one purpose: what was asked, each fill, and what went wrong. */
-function orderCard(events: readonly JournalEvent[], roles: ReadonlyMap<string, string>, kind: (typeof ORDERS)[number], currency: string | null): readonly Card[] {
+function orderCard({ events, trade, currency }: Told, roles: ReadonlyMap<string, string>, kind: (typeof ORDERS)[number]): readonly Card[] {
   const own = events.filter((e) => e.order_id !== null && roles.get(e.order_id) === kind.role)
   const first = own[0]
   if (first === undefined) return []
-  const fills = own.filter((e) => FILLS.has(e.event))
+  const fills = own.filter((e) => FILLS.has(e.event) && expiryOf(e) === null)
   const failed = own.some((e) => FAILED.has(e.event))
+  const taken = kind.role === 'PROTECT' ? takenOver(events, own) : []
+  const got = kind.role === 'ENTRY' ? filledChips(first, fills, trade, currency) : []
   return [{
-    ...bare, key: kind.role, icon: kind.icon, title: kind.title, ts: first.at, tone: fills.length > 0 ? 'ok' : failed ? 'bad' : 'info',
-    chips: factLines(first.facts, currency).filter((f) => f.label !== 'Role'),
-    math: fills.map((e) => ({ label: `${e.event === 'ExecutionCorrected' ? 'Corrected fill' : 'Fill'} at ${etClockMs(e.at)}`, value: `${factOf(e, 'qty') ?? '—'} at ${factOf(e, 'px', currency) ?? '—'}` })),
-    callouts: own.flatMap(why),
+    ...bare, key: kind.role, icon: kind.icon, title: kind.title, ts: first.at, tone: taken.length > 0 ? 'warn' : fills.length > 0 ? 'ok' : failed ? 'bad' : 'info',
+    chips: [...factLines(first.facts, currency).filter((f) => f.label !== 'Role'), ...got],
+    math: fills.map((e) => fillLine(e, currency)),
+    callouts: [...own.flatMap(why), ...taken],
   }]
 }
 
@@ -88,9 +100,11 @@ function said(receipt: Receipt): readonly string[] {
   return receipt.status === 'REVISED' ? ['The receipt was revised: a figure that changed stands with what it was before.'] : []
 }
 
-/** The latest revision, with its status. A revised one stands beside what it was. */
+/** The revision in force: the highest, however they are listed. Its card says its status, and a revised one stands beside what it was. */
+const latestOf = (receipts: readonly Receipt[]): Receipt | undefined => [...receipts].sort((a, b) => a.revision - b.revision).at(-1)
+
 function receiptCard(receipts: readonly Receipt[]): readonly Card[] {
-  const latest = [...receipts].sort((a, b) => a.revision - b.revision).at(-1)
+  const latest = latestOf(receipts)
   if (latest === undefined) return []
   const before = latest.status === 'REVISED' ? new Map(figureRows(latest.before)) : null
   const math = figureRows(latest.figures).map(([label, value]) => {
@@ -104,12 +118,14 @@ function receiptCard(receipts: readonly Receipt[]): readonly Card[] {
   }]
 }
 
-export function cardsOf(events: readonly JournalEvent[], decision: DecisionDetail | null, receipts: readonly Receipt[], currency: string | null): readonly Card[] {
+export function cardsOf(told: Told, decision: DecisionDetail | null, receipts: readonly Receipt[]): readonly Card[] {
+  const { events, trade, currency } = told
   const roles = rolesOf(events)
   return [
     ...(decision === null ? [] : decisionCards(decision, currency)),
     ...planCard(events, currency),
-    ...ORDERS.flatMap((kind) => orderCard(events, roles, kind, currency)),
+    ...ORDERS.flatMap((kind) => orderCard(told, roles, kind)),
+    ...closedCard(events, trade, latestOf(receipts), currency),
     ...receiptCard(receipts),
   ]
 }

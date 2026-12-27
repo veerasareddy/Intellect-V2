@@ -6,8 +6,15 @@
 .contract { color: var(--cyan); font-weight: 700; }
 .outcome { font-weight: 800; color: var(--red); white-space: nowrap; }
 tr[data-outcome='APPROVED'] .outcome { color: var(--green); }
-.reason { max-width: 340px; color: var(--text-muted); font-family: var(--font-ui); }
-.trade { color: var(--gold); font-weight: 700; }
+.reason { width: 40%; min-width: 180px; color: var(--text-muted); font-family: var(--font-ui); }
+.trade { color: var(--gold); font-weight: 700; white-space: nowrap; }
 .empty { margin: 0; padding: 24px; text-align: center; font: 12px var(--font-ui); color: var(--text-dim); }
 
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; color: #cbd5e1; }
+
+/* The smallest window (1024 px): thirteen columns stand beside each other without leaving it. */
+@media (max-width: 1100px) {
+  .table th, .table td { padding: 6px 4px; }
+  .reason { min-width: 90px; }
+  .outcome { white-space: normal; }
+}

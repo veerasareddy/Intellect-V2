@@ -3,7 +3,7 @@
 import type { Amount } from '@/contract/types'
 import { dateWritten, percentWritten, written } from '@/shared/decimal'
 import { etClock } from '@/shared/etTime'
-import { formatMoney } from '@/shared/money'
+import { formatMoney, minorUnits } from '@/shared/money'
 import { formatDelta } from './delta'
 import { accountWords, spoken, venueName } from './names'
 import { amountText } from './tradeWords'
@@ -17,10 +17,21 @@ const MONEY_TEXTS = new Set(['loss_per_unit', 'risk_capital'])
 /** An instant the engine gives in nanoseconds since 1970: no other value of a gate is that large. */
 const INSTANT = 1e17
 
-/** "$4.70"; bare while no currency is known, never dollars by default. */
+/** The words the engine writes where a price would stand: a market order has no price. */
+const PRICE_WORDS: Readonly<Record<string, string>> = { MKT: 'Market' }
+
+/** The number of a price, or null where the engine wrote a word or nothing. Every price is read here, so none becomes NaN. */
+export const priceNumber = (text: string | null): number | null => (text === null || !/^-?\d+(\.\d+)?$/.test(text) ? null : Number(text))
+
+/** How many decimals the engine's text has that say something: none of them is rounded away. */
+const decimals = (text: string, least: number): number => Math.max(least, (text.split('.')[1] ?? '').replace(/0+$/, '').length)
+
+/** "$4.70", "$5.875", "Market"; bare while no currency is known, never dollars by default. */
 export const priceText = (text: string | null, currency: string | null): string => {
   if (text === null) return '—'
-  return currency === null ? written(text) : formatMoney(Number(text), currency)
+  const value = priceNumber(text)
+  if (value === null) return PRICE_WORDS[text] ?? spoken(text)
+  return currency === null ? written(text, decimals(text, 2)) : formatMoney(value, currency, { decimals: decimals(text, minorUnits(currency)) })
 }
 
 const span = (ms: number): string => formatDelta(ms).replace(/^\+/, '')

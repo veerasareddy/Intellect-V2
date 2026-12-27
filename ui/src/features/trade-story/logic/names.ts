@@ -27,14 +27,14 @@ const LABELS: Readonly<Record<string, string>> = {
   strategy_trades_limit: 'Most trades of this strategy', bar_close: 'Bar closed', session_date: 'Session date', window: 'Trade window',
   windows: 'Trade windows', cooldown_minutes: 'Cooldown', last_trade: 'Last trade', loss_per_unit: 'Possible loss per contract',
   qty_risk: 'Contracts the risk budget allows', risk_fraction: 'Share of capital at risk', asked: 'Asked price', greeks_age_ms: 'Age of the Greeks',
-  target_delta: 'Target delta', bypass: 'Bypassed', data_rule: 'Data rule', fresh_bars: 'Fresh bars', last_bar_age_ms: 'Age of the last bar',
-  last_no_go: 'Last no-go', max_last_bar_age_min: 'Oldest last bar allowed', min_bars: 'Fewest bars needed', no_go_cooldown_s: 'Wait after a no-go',
+  target_delta: 'Target delta', bypass: 'Bypassed', data_rule: 'Data rule that stopped it', preset: 'Rule preset', fresh_bars: 'Fresh bars', last_bar_age_ms: 'Age of the last bar',
+  last_no_go: 'Last no-go', max_last_bar_age_min: 'Last bar may be at most this old', min_bars: 'Fewest bars needed', no_go_cooldown_s: 'Wait after a no-go',
   session_bars: 'Bars of this session', venue: 'Broker',
   // settings of a strategy
   entry_discount_pct: 'Entry discount', entry_price_basis: 'Entry price from', hold_to_cash_settlement: 'Held to cash settlement',
   max_concurrent: 'Most trades at once', order_timeout_s: 'Order waits at most', per_trade_risk_pct: 'Risk per trade', strike_from_signal: 'Strike from the signal',
   time_zone: 'Time zone', trade_windows: 'Trade windows', wealth_plan: 'Wealth plan', 'vog bypass': 'VOG bypassed', 'vog fresh_bars': 'VOG fresh bars',
-  'vog max_last_bar_age_min': 'VOG oldest last bar allowed', 'vog min_bars': 'VOG fewest bars needed', 'vog no_go_cooldown_s': 'VOG wait after a no-go',
+  'vog max_last_bar_age_min': 'VOG last bar at most this old', 'vog min_bars': 'VOG fewest bars needed', 'vog no_go_cooldown_s': 'VOG wait after a no-go',
 }
 
 const capital = (words: string): string => words.replace(/^\w/, (c) => c.toUpperCase())

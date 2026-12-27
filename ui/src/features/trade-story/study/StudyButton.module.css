@@ -1,2 +1,3 @@
 .button { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 12px 8px; padding: 7px 14px; border-radius: 8px; font: 600 0.82rem var(--font-ui); color: var(--text-muted); background: transparent; border: 1px solid var(--border); cursor: pointer; }
+.old { margin: 0; font: 13px var(--font-ui); color: var(--text-muted); }
 .button:hover { color: var(--gold); background: rgba(201, 168, 76, 0.08); border-color: rgba(201, 168, 76, 0.3); }

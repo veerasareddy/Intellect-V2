@@ -7,6 +7,7 @@ import { StoryTab } from './tabs/StoryTab'
 import { StrikeChartTab } from './strike/StrikeChartTab'
 import { TradeListTab } from './tabs/TradeListTab'
 import { TradeDetail } from './parts/TradeDetail'
+import { useListView, type ListView } from './logic/listView'
 import { NewsContext, useFollowedNews } from './news'
 import styles from './TradeStoryPage.module.css'
 
@@ -16,13 +17,22 @@ const TABS = [
 type TabKey = (typeof TABS)[number]['key']
 const isTab = (value: string | null): value is TabKey => TABS.some((t) => t.key === value)
 
-function Body({ tab, tradeId }: { readonly tab: TabKey; readonly tradeId: string | null }) {
+/** The tab a trade was opened from: its Back leads there. */
+const FROM = { trades: 'Trade List', decisions: 'Decisions' } as const
+const isFrom = (value: string | null): value is keyof typeof FROM => value === 'trades' || value === 'decisions'
+
+interface BodyProps { readonly tab: TabKey; readonly tradeId: string | null; readonly from: string | null; readonly list: ListView }
+
+function Body({ tab, tradeId, from, list }: BodyProps) {
   const { go } = useShell()
-  const open = (id: string): void => { go('trade-center', { tab: 'story', trade: id }) }
-  if (tab === 'trades') return <TradeListTab onOpen={open} />
+  const open = (id: string): void => { go('trade-center', tab === 'story' ? { tab, trade: id } : { tab: 'story', trade: id, from: tab }) }
+  if (tab === 'trades') return <TradeListTab onOpen={open} view={list} />
   if (tab === 'decisions') return <DecisionsTab onOpenTrade={open} />
   if (tab === 'strike') return <StrikeChartTab />
-  if (tradeId !== null) return <TradeDetail tradeId={tradeId} onBack={() => { go('trade-center', { tab: 'story' }) }} />
+  if (tradeId !== null) {
+    const back = isFrom(from) ? from : 'story'
+    return <TradeDetail tradeId={tradeId} to={back === 'story' ? 'Story' : FROM[back]} onBack={() => { go('trade-center', { tab: back }) }} />
+  }
   return <StoryTab onOpen={open} />
 }
 
@@ -32,6 +42,7 @@ export function TradeStoryPage() {
   const tabParam = params.get('tab')
   const tab: TabKey = isTab(tabParam) ? tabParam : 'story'
   const news = useFollowedNews()
+  const list = useListView()
   return (
     <NewsContext.Provider value={news}>
       <div className={styles.page}>
@@ -43,7 +54,7 @@ export function TradeStoryPage() {
               Intellect is not telling this page of changes, so what is shown may be old. {news.lost} <button type="button" onClick={news.retry}>Try again</button>
             </p>
           )}
-          <Body tab={tab} tradeId={params.get('trade')} />
+          <Body tab={tab} tradeId={params.get('trade')} from={params.get('from')} list={list} />
         </div>
       </div>
     </NewsContext.Provider>

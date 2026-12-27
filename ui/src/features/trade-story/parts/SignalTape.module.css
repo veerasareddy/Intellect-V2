@@ -7,6 +7,6 @@ div.row { cursor: default; }
 .contract { color: var(--cyan); font-weight: 700; }
 .trigger { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .price { text-align: right; }
-.outcome { color: var(--red); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outcome { color: var(--red); overflow-wrap: anywhere; }
 .row[data-ok='true'] .outcome { color: var(--green); }
 .empty { margin: 0; padding: 20px; text-align: center; font: 12px var(--font-ui); color: var(--text-dim); }

@@ -8,7 +8,7 @@ import type {
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
-  StudioChange, DecisionRow, Decisions, Scanners, ScannersChange, Trade, Trades,
+  StudioChange, DecisionRow, Decisions, Scanners, ScannersChange, Trade, Trades, Mode,
 } from '@/contract/types'
 import { after, createLink, type After } from './link'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
@@ -82,7 +82,7 @@ interface Topics {
   studio: { snapshot: Definitions; delta: StudioChange }
   trades: { snapshot: Trades; delta: Trade }
   decisions: { snapshot: Decisions; delta: DecisionRow }
-  scanners: { snapshot: Scanners; delta: ScannersChange }
+  scanners: { snapshot: Scanners; delta: ScannersChange }; mode: { snapshot: Mode; delta: Mode }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }
 }
 type CommandBody = Commands[keyof Commands]['body']

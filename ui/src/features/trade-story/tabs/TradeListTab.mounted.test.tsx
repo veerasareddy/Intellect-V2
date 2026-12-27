@@ -118,6 +118,27 @@ describe('the Story tab', () => {
     expect(asked('stats_single').map((r) => (r as { book: string }).book)).toEqual(['DRY', 'DRY', 'DRY'])
   })
 
+  it('moves the owner nowhere with an answer that comes after they have left', async () => {
+    const onOpen = vi.fn()
+    let late: (value: unknown) => void = () => undefined
+    h.answers.trades_get = new Promise((resolve) => { late = resolve })
+    await open(<StoryTab onOpen={onOpen} />)
+    await change('Search trades', 't-1')
+    await press(container.querySelector<HTMLButtonElement>('button[type="submit"]'))
+    await open(<p>another page</p>)
+    await act(async () => { late(trade); await settle() })
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('colours the win rate by the half, from the engine’s share', async () => {
+    const tones = async (share: string) => {
+      h.answers.stats_single = { ...summed, summary: { ...summed.summary, win_pct: share } }
+      await open(<TradeListTab key={share} onOpen={() => undefined} />)
+      return [...container.querySelectorAll('[data-tone]')].find((e) => e.textContent.startsWith('Win Rate'))?.getAttribute('data-tone')
+    }
+    expect([await tones('0.5000'), await tones('0.4999')]).toEqual(['good', 'bad'])
+  })
+
   it('says that a cut list shows only its newest', async () => {
     h.answers.trades_list = { trades: [trade], more: true }
     await open(<TradeListTab onOpen={() => undefined} />)

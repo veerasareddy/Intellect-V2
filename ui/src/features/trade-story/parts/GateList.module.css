@@ -9,6 +9,6 @@
 .result { font: 800 10px var(--font-mono); letter-spacing: 0.5px; color: var(--c); }
 .values { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 0 28px; }
 .pair { display: flex; gap: 6px; font: 11px var(--font-mono); }
-.pair dt { color: var(--text-dim); }
+.pair dt { color: var(--text-muted); }
 .pair dt::after { content: ':'; }
 .pair dd { margin: 0; color: #a9b7d4; word-break: break-word; }

@@ -10,13 +10,14 @@ interface News {
   readonly trades: number
   readonly decisions: number
   readonly scanners: number
+  readonly mode: number
   /** Why what is shown may be old; null while the topics are in step. */
   readonly lost: string | null
   /** Follows the topics anew. */
   readonly retry: () => void
 }
 
-const QUIET: News = { trades: 0, decisions: 0, scanners: 0, lost: null, retry: () => undefined }
+const QUIET: News = { trades: 0, decisions: 0, scanners: 0, mode: 0, lost: null, retry: () => undefined }
 
 export const NewsContext = createContext<News>(QUIET)
 export const useNews = (): News => useContext(NewsContext)
@@ -32,7 +33,7 @@ const without = (lost: Lost, topic: StoryTopic, why: string | null): Lost => {
 /** Follows the topics of the page for as long as it is shown. */
 export function useFollowedNews(): News {
   const [engine] = useState(() => storyTopics())
-  const [counts, setCounts] = useState<Counts>({ trades: 0, decisions: 0, scanners: 0 })
+  const [counts, setCounts] = useState<Counts>({ trades: 0, decisions: 0, scanners: 0, mode: 0 })
   const [lost, setLost] = useState<Lost>({})
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {

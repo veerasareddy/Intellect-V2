@@ -24,7 +24,7 @@ type Book = TradesRequest['book'] & string
 
 /** The book in which automated entries are made now, as the engine names it; a page's figures count this one and no other. */
 export function useBook(trades: TradesEngine): { readonly book: Book | null; readonly asked: Asked<unknown> } {
-  const asked = useAskedOnChange(trades.mode, useNews().trades, usePageActive())
+  const asked = useAskedOnChange(trades.mode, useNews().mode, usePageActive())
   const book: Book | null = asked.data === null ? null : asked.data.automated_book
   return { book, asked }
 }

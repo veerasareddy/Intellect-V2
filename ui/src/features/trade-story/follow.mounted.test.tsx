@@ -18,7 +18,8 @@ const transport: Transport = {
     h.sent.push({ command, request: args.request })
     if (command === 'subscribe') return Promise.resolve(h.refuse ? { reason_code: 'NOT_READY', message: 'The engine is not ready.', evidence: {} } : null)
     if (command === 'unsubscribe' || command === 'resync') return Promise.resolve(null)
-    const answer = h.answers[command]
+    const held = h.answers[command]
+    const answer = typeof held === 'function' ? (held as (request: unknown) => unknown)(args.request) : held
     return answer === undefined ? Promise.reject(new Error('not answered')) : Promise.resolve(answer)
   },
   channel: (onMessage) => { h.hear = onMessage; return {} },
@@ -42,9 +43,10 @@ vi.mock('@/data/studioEngine', () => ({ studioEngine: () => ({ list: () => Promi
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
-const TOPICS = ['trades', 'decisions', 'scanners']
+const TOPICS = ['trades', 'decisions', 'scanners', 'mode']
 const message = (topic: string, kind: string, seq: number, data: unknown) => ({ v: 1, topic, kind, seq, ts_ns: 1, data })
 const snapshot = message('trades', 'snapshot', 0, { trades: [], more: false })
+const mode = { environment: 'paper', dry_run: { paper: false, live: true }, manual_route: { paper: 'SIM', live: 'ACCOUNT' }, kill_switch: false, automated_book: 'PAPER' }
 const usd = (amount: string) => ({ amount, currency: 'USD' })
 const trade = {
   trade_id: 't-1', route: { manual_route: 'SIM' }, book: 'PAPER', origin: 'MANUAL', strategy: null, scanner: null, decision_id: null, continues: null,
@@ -89,7 +91,7 @@ const hear = async (one: unknown) => {
 }
 
 describe('the topics of Trade Story', () => {
-  it('subscribes once to the three topics, also where the page is mounted twice, and ends them when left', async () => {
+  it('subscribes once to the four topics, also where the page is mounted twice, and ends them when left', async () => {
     await open(true)
     expect(h.sent.filter((c) => c.command === 'subscribe').map((c) => c.request)).toEqual([{ op: 'subscribe', topics: TOPICS }])
     expect(asked('unsubscribe')).toBe(0)
@@ -108,6 +110,9 @@ describe('the topics of Trade Story', () => {
     const modes = asked('mode_get')
     await hear(message('trades', 'delta', 1, trade))
     expect(asked('stats_single')).toBe(figures + 3)
+    // The book in force has a topic of its own: a trade's change says nothing of it.
+    expect(asked('mode_get')).toBe(modes)
+    await hear(message('mode', 'snapshot', 0, mode))
     expect(asked('mode_get')).toBe(modes + 1)
   })
 
@@ -145,7 +150,70 @@ describe('the topics of Trade Story', () => {
     await open()
     await wait(600_000)
     expect(asked('mode_get')).toBe(4)
-    await hear(snapshot)
+    await hear(message('mode', 'snapshot', 0, mode))
     expect(asked('mode_get')).toBe(5)
+  })
+})
+
+describe('figures side by side, and the way back to the list', () => {
+  const sleeve = () => h.answers.stats_single
+
+  it('says that a day’s figures are old when only their question fails', async () => {
+    await open()
+    await hear(snapshot)
+    await hear(message('mode', 'snapshot', 0, mode))
+    expect(container.textContent).not.toContain('seconds old')
+    const answer = sleeve()
+    h.answers.stats_single = (request: { days: number | null }) => (request.days === 1 ? undefined : answer)
+    await hear(message('trades', 'delta', 1, trade))
+    expect(container.textContent).toContain('seconds old')
+  })
+
+  it('asks the book anew when the mode changes, and counts its figures', async () => {
+    await open()
+    await hear(message('mode', 'snapshot', 0, mode))
+    h.answers.mode_get = { ...mode, automated_book: 'LIVE' }
+    await hear(message('mode', 'delta', 1, { ...mode, automated_book: 'LIVE' }))
+    expect(container.textContent).toContain('Book: Live')
+  })
+
+  it('counts no pill while there is no list', async () => {
+    const at: Shell = { ...shell, params: new URLSearchParams({ tab: 'trades' }) }
+    act(() => { root.render(<ShellContext.Provider value={at}><TradeStoryPage /></ShellContext.Provider>) })
+    await settle()
+    expect([...container.querySelectorAll('[role="tablist"][aria-label="View"] [role="tab"]')].map((t) => t.textContent.slice(-1))).toEqual(['—', '—', '—', '—'])
+  })
+
+  it('gives the keyboard back to the trade that was opened from the list, and leaves the filters as they were', async () => {
+    h.answers.system_status = { data_state: 'READY', sessions: { now: '2027-03-10T10:00:00-05:00', instruments: [] } }
+    h.answers.trades_list = { trades: [trade], more: false }
+    const go = vi.fn()
+    const at = (params: Record<string, string>) => {
+      const value: Shell = { ...shell, go, params: new URLSearchParams(params) }
+      act(() => { root.render(<ShellContext.Provider value={value}><TradeStoryPage /></ShellContext.Provider>) })
+    }
+    at({ tab: 'trades' })
+    await settle()
+    await settle()
+    const button = () => container.querySelector<HTMLButtonElement>('tbody button')
+    const side = () => container.querySelector<HTMLSelectElement>('[aria-label="Direction"]')
+    await act(async () => {
+      Reflect.set(HTMLSelectElement.prototype, 'value', 'CALL', side())
+      side()?.dispatchEvent(new Event('change', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    await settle()
+    act(() => { button()?.click() })
+    expect(go).toHaveBeenCalledWith('trade-center', { tab: 'story', trade: 't-1', from: 'trades' })
+    at({ tab: 'story', trade: 't-1', from: 'trades' })
+    await settle()
+    const back = [...container.querySelectorAll('button')].find((b) => b.textContent === '← Back to Trade List')
+    act(() => { back?.click() })
+    expect(go).toHaveBeenLastCalledWith('trade-center', { tab: 'trades' })
+    at({ tab: 'trades' })
+    await settle()
+    await settle()
+    expect(side()?.value).toBe('CALL')
+    expect(document.activeElement).toBe(button())
   })
 })

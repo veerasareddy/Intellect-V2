@@ -1,6 +1,7 @@
 // The pages that have moved to the engine, each in the state a person meets it in, on the engine's
 // recordings where one holds the state and on TEST MESSAGES where none can. A later screen task adds
 // its page here.
+import { readFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import type { test } from '../replay/engine'
@@ -58,7 +59,31 @@ async function player(page: Page, engine: Engine, recording: string, shows: stri
   await expect(page.getByText(shows).first()).toBeVisible()
 }
 
+/** Trade Story on a recorded day, after the day was played and paused: by default the day with its one trade. */
+async function tradeStory(page: Page, engine: Engine, tab: string, shows: string, recording = 'trade-story') {
+  await engine.play(recording)
+  await page.goto('/#portfolio')
+  await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await page.getByRole('region', { name: 'Loaded day' }).getByRole('button', { name: 'Play and events' }).click()
+  const drawer = page.getByRole('dialog', { name: /Play and events/ })
+  await drawer.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(drawer).toContainText('· Playing')
+  await drawer.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(drawer).toContainText('Standing still')
+  await page.keyboard.press('Escape')
+  await page.goto(`/#trade-center?${tab}`)
+  await expect(page.getByText(shows).first()).toBeVisible()
+}
+
+/** The one trade of the recorded day. A new recording can give it another id. */
+const TRADE = /"trades\.get","request":\{"trade_id":"([^"]+)"/.exec(readFileSync(new URL('../fixtures/trade-story.json', import.meta.url), 'utf8'))?.[1] ?? 'not recorded'
+
 export const PAGES: readonly Moved[] = [
+  { name: 'trade-story', open: (page, engine) => tradeStory(page, engine, 'tab=story', 'Book: Dry run') },
+  { name: 'trade-story-trade', open: (page, engine) => tradeStory(page, engine, `tab=story&trade=${TRADE}`, 'Every step, to the millisecond') },
+  { name: 'trade-story-decisions', open: (page, engine) => tradeStory(page, engine, 'tab=decisions', 'did not pass the last check', 'trade-story-no-trade') },
+  { name: 'trade-story-list', open: (page, engine) => tradeStory(page, engine, 'tab=trades', '1 shown · 1 loaded') },
   { name: 'sample-day', open: (page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },
   { name: 'sample-day-loaded', open: (page, engine) => player(page, engine, 'player-day', '$25,000.00') },
   {

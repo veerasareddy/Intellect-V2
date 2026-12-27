@@ -1,15 +1,16 @@
 import type { DecisionRow } from '@/contract/types'
 import { etClock } from '@/shared/etTime'
 import { DirectionChip } from '@/shared/DirectionChip'
-import { TradeLink } from '@/shared/TradeLink'
 import { contractWords, OUTCOME, readingWords, stoppedAt } from '../logic/words'
 import styles from './DecisionLog.module.css'
+import { TradeId } from './TradeId'
 
 const COLUMNS = ['Time', 'Scanner', 'Contract', 'Side', 'Outcome', 'Stopped at', 'Reason', 'Bars', 'EMA 8 / 21 / 50', 'Moxy', 'HA', 'Chart', 'Trade']
 
-interface RowProps { readonly d: DecisionRow; readonly onOpen: (id: string) => void; readonly onChart: (d: DecisionRow) => void }
+interface Opens { readonly onOpen: (id: string) => void; readonly onChart: (d: DecisionRow) => void; readonly onTrade: (tradeId: string) => void }
+interface RowProps extends Opens { readonly d: DecisionRow }
 
-function Row({ d, onOpen, onChart }: RowProps) {
+function Row({ d, onOpen, onChart, onTrade }: RowProps) {
   const readings = readingWords(d.readings)
   return (
     <tr data-outcome={d.outcome}>
@@ -25,18 +26,18 @@ function Row({ d, onOpen, onChart }: RowProps) {
       <td className={styles.num}>{readings.moxy}</td>
       <td className={styles.num}>{readings.ha}</td>
       <td>{d.contract_id === null ? '—' : <button type="button" className={styles.open} aria-label={`Chart of the strike at ${etClock(d.at)}`} onClick={() => { onChart(d) }}>Chart</button>}</td>
-      <td className={styles.trade}>{d.trade_id === null ? '—' : <TradeLink id={d.trade_id} />}</td>
+      <td className={styles.trade}>{d.trade_id === null ? '—' : <TradeId id={d.trade_id} onOpen={onTrade} />}</td>
     </tr>
   )
 }
 
 /** Every decision with its outcome. One without a trade names where it ended and the engine's reason in words, with the bars the strike had at the signal and a way to its chart. */
-export function DecisionLog({ decisions, onOpen, onChart }: { readonly decisions: readonly DecisionRow[]; readonly onOpen: (id: string) => void; readonly onChart: (d: DecisionRow) => void }) {
+export function DecisionLog({ decisions, ...opens }: Opens & { readonly decisions: readonly DecisionRow[] }) {
   if (decisions.length === 0) return <p className={styles.empty}>No decisions match.</p>
   return (
     <table className={styles.table}>
       <thead><tr>{COLUMNS.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
-      <tbody>{decisions.map((d) => <Row key={d.decision_id} d={d} onOpen={onOpen} onChart={onChart} />)}</tbody>
+      <tbody>{decisions.map((d) => <Row key={d.decision_id} d={d} {...opens} />)}</tbody>
     </table>
   )
 }

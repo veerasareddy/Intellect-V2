@@ -8,7 +8,7 @@ import { formatMoney } from '@/shared/money'
 import { PnlPill } from '@/shared/PnlPill'
 import { useModal } from '@/shared/useModal'
 import { howSteps } from './how'
-import { instrumentMarks, optionMarks } from './marks'
+import { instrumentMarks, optionMarks, priceDecimals } from './marks'
 import type { StudyMoment, StudyView } from './view'
 import styles from './TradeStudyDialog.module.css'
 
@@ -52,7 +52,7 @@ function Charts({ s, charts }: { readonly s: StudyView; readonly charts: NonNull
 
 function Moment({ s, word, at }: { readonly s: StudyView; readonly word: string; readonly at: StudyMoment | null }) {
   if (at === null) return <span>{word} —</span>
-  return <span>{word} <b>{at.price === null ? '—' : formatMoney(at.price, s.currency)}</b> at {clockSeconds(at.t, s.zone)} {zoneAbbreviation(s.zone, at.t)}</span>
+  return <span>{word} <b>{at.price === null ? '—' : formatMoney(at.price, s.currency, { decimals: priceDecimals(at.price) })}</b> at {clockSeconds(at.t, s.zone)} {zoneAbbreviation(s.zone, at.t)}</span>
 }
 
 function Summary({ s }: { readonly s: StudyView }) {
@@ -87,19 +87,21 @@ interface Props {
   readonly study: StudyView | null
   readonly problem: string | null
   readonly onClose: () => void
+  /** Said above a study that may be old. */
+  readonly old?: React.ReactNode
 }
 
 /**
  * A closed trade to learn from: how it was taken (what started it, what checked it, how it was protected, how it ended), the instrument's
  * 15-minute Heikin-Ashi chart with its Hull moving average, and the option's own 2-minute chart, each with the buy and the sell drawn on it.
  */
-export function TradeStudyDialog({ tradeId, study, problem, onClose }: Props) {
+export function TradeStudyDialog({ tradeId, study, problem, onClose, old }: Props) {
   const ref = useModal(true)
   const titleId = useId()
   return (
     <dialog ref={ref} className={styles.dialog} aria-labelledby={titleId} onCancel={(e) => { e.preventDefault(); onClose() }}>
       <header className={styles.top}><h2 id={titleId}>How trade {tradeId} was taken</h2><button type="button" onClick={onClose} aria-label="Close the study">✕</button></header>
-      {study ? <Body s={study} /> : <p className={styles.empty} role="status">{problem ?? 'Loading the charts…'}</p>}
+      {study ? <>{old}<Body s={study} /></> : <p className={styles.empty} role="status">{problem ?? 'Loading the charts…'}</p>}
     </dialog>
   )
 }

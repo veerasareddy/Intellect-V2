@@ -183,6 +183,27 @@ describe('the story of a trade', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('did not fit')
   })
 
+  it('says in the opened story that the trade is being checked, and who manages it', async () => {
+    await open()
+    expect(text()).not.toContain('Being checked with the broker')
+    expect(text()).not.toContain('You manage this trade now.')
+    h.answers.trades_get = { ...trade, reconciling: true }
+    h.answers.trades_timeline = { events: [...events, event('2027-03-10T09:45:00.200-05:00', 'OrderAcked', 'o-1'), event('2027-03-10T09:46:00.000-05:00', 'AllocationChanged', null, [word('policy', 'USER_MANAGED')])], config_receipt: null }
+    act(() => { root.unmount() })
+    root = createRoot(container)
+    await open()
+    expect(text()).toContain('Being checked with the broker')
+    expect(text()).toContain('You manage this trade now.')
+    expect([...container.querySelectorAll('[aria-label="Time between the records"] li')].map((li) => li.textContent)).toContain('Entry order to acknowledged100 ms')
+  })
+
+  it('says on top of the story that the option expired worthless', async () => {
+    h.answers.trades_timeline = { events: [...events, event('2027-03-10T16:00:00.000-05:00', 'ExecutionConfirmed', 'o-2', [word('outcome', 'WORTHLESS')])], config_receipt: null }
+    h.answers.trades_get = { ...trade, closed: '2027-03-10T16:00:00-05:00', state: 'CLOSED_FINAL' }
+    await open()
+    expect(container.querySelector('[class*="result"]')?.textContent).toBe('Expired worthless')
+  })
+
   it('asks for the app in a browser', async () => {
     h.inside = false
     await open()

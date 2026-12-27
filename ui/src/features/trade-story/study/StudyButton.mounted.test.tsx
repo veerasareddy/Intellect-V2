@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Transport } from '@/data/bridge'
 import type * as StudiesModule from '@/data/studies'
 import type { ChartBars, Trade, TradeStudy } from '@/contract/types'
+import { NewsContext } from '../news'
 import { StudyButton } from './StudyButton'
 
 interface Held { inside: boolean; answers: Record<string, unknown>; readonly sent: { command: string; request: unknown }[] }
@@ -91,6 +92,19 @@ describe('the study of a trade', () => {
     await open()
     expect(text()).toContain('could not be loaded')
     expect(text()).not.toContain('SPX 6000')
+  })
+
+  it('says that a study is old when it could not be asked for again', async () => {
+    const news = { trades: 0, decisions: 0, scanners: 0, mode: 0, lost: null, retry: () => undefined }
+    const at = (trades: number) => { act(() => { root.render(<NewsContext.Provider value={{ ...news, trades }}><StudyButton tradeId="t-1" /></NewsContext.Provider>) }) }
+    at(0)
+    await act(async () => { container.querySelector('button')?.click(); await settle() })
+    expect(text()).not.toContain('seconds old')
+    delete h.answers.trades_study
+    at(1)
+    await act(settle)
+    expect(text()).toContain('SPX 6000 Call')
+    expect(text()).toContain('seconds old')
   })
 
   it('gives the keyboard back to its button when the study is closed', async () => {

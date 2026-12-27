@@ -20,8 +20,20 @@ import styles from './DecisionsTab.module.css'
 const INSTRUMENTS = ['SPX', 'SPY', 'QQQ']
 type Outcome = 'all' | DecisionRow['outcome']
 
-const count = (list: readonly DecisionRow[], outcome: Outcome): number =>
-  (outcome === 'all' ? list.length : list.filter((d) => d.outcome === outcome).length)
+/** Null while there is no list to count. */
+const count = (list: readonly DecisionRow[] | null, outcome: Outcome): number | null =>
+  (list === null ? null : outcome === 'all' ? list.length : list.filter((d) => d.outcome === outcome).length)
+
+function Outcomes({ list, current, onChange }: { readonly list: readonly DecisionRow[] | null; readonly current: Outcome; readonly onChange: (next: Outcome) => void }) {
+  return (
+    <ViewPills label="Outcome" current={current} onChange={onChange} pills={[
+      { key: 'all', label: 'All', count: count(list, 'all') },
+      { key: 'APPROVED', label: 'Approved', count: count(list, 'APPROVED') },
+      { key: 'NO_TRADE', label: 'No trade', count: count(list, 'NO_TRADE'), muted: true },
+      { key: 'SUPPRESSED', label: 'Suppressed', count: count(list, 'SUPPRESSED'), muted: true },
+    ]} />
+  )
+}
 
 /** The tape of one instrument. The engine cuts the tape of all of them, so a cut one can hold none of this one. */
 function Tape({ tape, symbol, onOpen }: { readonly tape: SignalTapeAnswer; readonly symbol: string; readonly onOpen: (decisionId: string) => void }) {
@@ -42,7 +54,8 @@ function Log({ engines, onOpenTrade }: { readonly engines: Engines; readonly onO
   const [outcome, setOutcome] = useState<Outcome>('all')
   const [open, setOpen] = useState<string | null>(null)
   const { context, scanners, tape, decisions } = useLog(engines, symbol)
-  const all = decisions.data?.decisions ?? []
+  const known = decisions.data?.decisions ?? null
+  const all = known ?? []
   const shown = outcome === 'all' ? all : all.filter((d) => d.outcome === outcome)
   const chart = (d: DecisionRow): void => { go('trade-center', { tab: 'strike', symbol: d.instrument, side: d.side, contract: d.contract_id ?? '' }) }
   return (
@@ -59,14 +72,9 @@ function Log({ engines, onOpenTrade }: { readonly engines: Engines; readonly onO
         {tape.data !== null ? <Tape tape={tape.data} symbol={symbol} onOpen={setOpen} /> : null}
       </Panel>
       <Panel title="Decision Log" headerRight={
-        <ViewPills label="Outcome" current={outcome} onChange={setOutcome} pills={[
-          { key: 'all', label: 'All', count: count(all, 'all') },
-          { key: 'APPROVED', label: 'Approved', count: count(all, 'APPROVED') },
-          { key: 'NO_TRADE', label: 'No trade', count: count(all, 'NO_TRADE'), muted: true },
-          { key: 'SUPPRESSED', label: 'Suppressed', count: count(all, 'SUPPRESSED'), muted: true },
-        ]} />}>
+        <Outcomes list={known} current={outcome} onChange={setOutcome} />}>
         <Waiting asked={decisions} everyMs={UNTIL_CHANGE} what="Decisions" />
-        {decisions.data !== null ? <DecisionLog decisions={shown} onOpen={setOpen} onChart={chart} /> : null}
+        {decisions.data !== null ? <DecisionLog decisions={shown} onOpen={setOpen} onChart={chart} onTrade={onOpenTrade} /> : null}
         <Newest of={decisions.data} rows={(list) => list.decisions} />
       </Panel>
       <DecisionDrawer log={engines.log} id={open} onClose={() => { setOpen(null) }} onOpenTrade={(id) => { setOpen(null); onOpenTrade(id) }} />

@@ -108,7 +108,7 @@ describe('the list', () => {
     expect(box.querySelector('tbody')?.textContent).toContain('🧪 DRY')
     expect(box.querySelector('tbody')?.textContent).toContain('#…ccebe0a3')
     expect(box.querySelector('tbody')?.textContent).toContain('$3.10')
-    expect(box.querySelector('tbody button')?.getAttribute('aria-label')).toBe(`Open trade ${trade.trade_id}`)
+    expect(box.querySelector('tbody button')?.getAttribute('aria-label')).toBe(`Open trade #…${trade.trade_id.slice(-8)} (${trade.trade_id})`)
   })
 
   it('says of a void receipt that it is not counted', async () => {

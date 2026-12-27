@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { studiesEngine, type StudiesEngine } from '@/data/studies'
+import { Stale } from '@/shared/Stale'
 import { TradeStudyDialog } from '@/shared/study/TradeStudyDialog'
 import { fitted } from '@/shared/useAsked'
 import { useAskedOnChange } from '@/shared/useAskedOnChange'
 import { usePageActive } from '@/shared/usePageActive'
-import { useNews } from '../news'
+import { UNTIL_CHANGE, useNews } from '../news'
 import { viewOf } from './viewOf'
 import styles from './StudyButton.module.css'
 
@@ -13,7 +14,8 @@ function Study({ engine, tradeId, onClose }: { readonly engine: StudiesEngine; r
   const asked = useAskedOnChange(ask, useNews().trades, usePageActive())
   const view = useMemo(() => (asked.data === null ? null : viewOf(asked.data)), [asked.data])
   const problem = asked.problem === null ? null : `This trade’s study could not be loaded. ${asked.problem}`
-  return <TradeStudyDialog tradeId={tradeId} study={view} problem={problem} onClose={onClose} />
+  const old = <Stale asked={asked} everyMs={UNTIL_CHANGE} className={styles.old} />
+  return <TradeStudyDialog tradeId={tradeId} study={view} problem={problem} onClose={onClose} old={old} />
 }
 
 /** Opens the study of one trade. There is none in a browser. */

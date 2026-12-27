@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Statistics } from '@/contract/types'
 import { percentWritten } from '@/shared/decimal'
 import { NeedsApp } from '@/shared/NeedsApp'
@@ -10,7 +10,8 @@ import { StatCard, type Tone } from '../parts/StatCard'
 import { Summary } from '../parts/Summary'
 import { Waiting } from '../parts/Waiting'
 import { WinRing } from '../parts/WinRing'
-import { unread } from '../logic/unread'
+import { findTrade } from '../logic/search'
+import { oldAmong, unread } from '../logic/unread'
 import { amountSign, amountText } from '../logic/tradeWords'
 import { BOOK } from '../logic/words'
 import { UNTIL_CHANGE } from '../news'
@@ -82,7 +83,7 @@ function Figures({ engines }: { readonly engines: TradeEngines }) {
   return (
     <>
       <p className={styles.hint}>Book: {BOOK[book]}</p>
-      <Waiting asked={all} everyMs={UNTIL_CHANGE} what="The figures" />
+      <Waiting asked={oldAmong(all, [mode, today, week])} everyMs={UNTIL_CHANGE} what="The figures" />
       {all.data === null ? null : <Sheet today={today} week={week} all={all.data} />}
     </>
   )
@@ -92,12 +93,16 @@ function Figures({ engines }: { readonly engines: TradeEngines }) {
 export function StoryTab({ onOpen }: { readonly onOpen: (id: string) => void }) {
   const engines = useTradeEngines()
   const [error, setError] = useState<string | null>(null)
+  const asking = useRef(0)
+  useEffect(() => () => { asking.current += 1 }, [])
   if (engines === null) return <NeedsApp title="Story" />
   const search = (text: string): void => {
-    const id = text.replace(/^#/, '')
-    void engines.trades.get(id).then((reply) => {
-      if (reply.kind === 'answer') { setError(null); onOpen(reply.data.trade_id) }
-      else setError(reply.kind === 'refused' ? `Trade "${text}": ${reply.refusal.message}` : 'Intellect gave no answer that this page can read.')
+    const mine = ++asking.current
+    void findTrade(engines.trades, text).then((found) => {
+      // The owner has gone on, or has asked for another: a late answer moves nothing.
+      if (mine !== asking.current) return
+      if ('id' in found) { setError(null); onOpen(found.id) }
+      else setError(found.error)
     })
   }
   return (

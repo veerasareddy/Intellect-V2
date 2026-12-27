@@ -1,21 +1,20 @@
+import type { RefObject } from 'react'
 import type { Trade } from '@/contract/types'
-import { plainWord } from '@/shared/decimal'
+import { percentWritten, plainWord } from '@/shared/decimal'
 import { DirectionChip } from '@/shared/DirectionChip'
 import { PnlPill } from '@/shared/PnlPill'
 import { pnlTone } from '@/shared/tone'
-import { TradeRef } from '@/shared/TradeRef'
 import { amountSign, amountText, stateOf } from '../logic/tradeWords'
 import { spanText } from '../logic/delta'
 import { priceText } from '../logic/values'
 import { BOOK } from '../logic/words'
 import { DryBadge } from './DryBadge'
 import { StageChip } from './StageChip'
+import { TradeId } from './TradeId'
 import styles from './TradeTable.module.css'
 
 const COLUMNS = ['Trade #', 'Dir', 'Sym', 'Strategy', 'Scanner', 'Entry', 'Exit', 'P&L', 'Latency', 'Stage', 'Book'] as const
 const RIGHT = new Set<string>(['Entry', 'Exit', 'P&L', 'Latency'])
-/** An id of the engine is 36 characters: its end tells trades apart, and the whole of it is in the trade. */
-const SHOWN = 8
 
 /** Why a trade was not traded, where the engine says so. */
 const why = (trade: Trade): string | undefined => (trade.state === 'ABANDONED' ? trade.not_sent?.message : undefined)
@@ -32,11 +31,12 @@ function Stage({ t }: { readonly t: Trade }) {
   )
 }
 
-function Id({ t, onOpen }: { readonly t: Trade; readonly onOpen: (id: string) => void }) {
-  const short = t.trade_id.length > SHOWN ? `…${t.trade_id.slice(-SHOWN)}` : t.trade_id
+type Wanted = RefObject<string | null> | undefined
+
+function Id({ t, onOpen, wanted }: { readonly t: Trade; readonly onOpen: (id: string) => void; readonly wanted: Wanted }) {
   return (
     <td className={styles.id}>
-      <button type="button" className={styles.open} title={t.trade_id} aria-label={`Open trade ${t.trade_id}`} onClick={() => { onOpen(t.trade_id) }}><TradeRef id={short} /></button>
+      <TradeId id={t.trade_id} onOpen={onOpen} wanted={wanted} />
       <DryBadge book={t.book} />
     </td>
   )
@@ -57,16 +57,17 @@ function Net({ t }: { readonly t: Trade }) {
     <td className={styles.num}>
       {t.net === null ? '—' : <PnlPill pnl={amountSign(t.net)} text={amountText(t.net)} />}
       {t.receipt?.status === 'VOID' ? <div className={styles.muted}>Void: not counted</div> : null}
+      {t.return_on_premium_pct === null ? null : <div className={styles.muted} title="Return on premium">{percentWritten(t.return_on_premium_pct)}</div>}
     </td>
   )
 }
 
-function Row({ t, onOpen }: { readonly t: Trade; readonly onOpen: (id: string) => void }) {
+function Row({ t, onOpen, wanted }: { readonly t: Trade; readonly onOpen: (id: string) => void; readonly wanted: Wanted }) {
   const done = stateOf(t).group === 'completed'
   const currency = t.net?.currency ?? null
   return (
     <tr className={styles.row} data-tone={done ? pnlTone(amountSign(t.net)) : 'none'}>
-      <Id t={t} onOpen={onOpen} />
+      <Id t={t} onOpen={onOpen} wanted={wanted} />
       <Contract t={t} />
       <td className={styles.text}>{t.strategy?.name ?? '—'}</td>
       <td className={styles.muted}>{t.scanner?.name ?? '—'}</td>
@@ -80,11 +81,11 @@ function Row({ t, onOpen }: { readonly t: Trade; readonly onOpen: (id: string) =
   )
 }
 
-export function TradeTable({ trades, onOpen }: { readonly trades: readonly Trade[]; readonly onOpen: (id: string) => void }) {
+export function TradeTable({ trades, onOpen, wanted }: { readonly trades: readonly Trade[]; readonly onOpen: (id: string) => void; readonly wanted?: Wanted }) {
   return (
     <table className={styles.table}>
       <thead><tr>{COLUMNS.map((c) => <th key={c} scope="col" data-right={RIGHT.has(c)}>{c}</th>)}</tr></thead>
-      <tbody>{trades.map((t) => <Row key={t.trade_id} t={t} onOpen={onOpen} />)}</tbody>
+      <tbody>{trades.map((t) => <Row key={t.trade_id} t={t} onOpen={onOpen} wanted={wanted} />)}</tbody>
     </table>
   )
 }

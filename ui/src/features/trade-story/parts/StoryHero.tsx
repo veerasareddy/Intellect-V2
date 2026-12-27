@@ -17,15 +17,36 @@ function Pill({ label, value }: { readonly label: string; readonly value: string
 }
 
 /** How it ended, or where it stands. */
-function outcome(t: Trade): string {
+function outcome(t: Trade, expired: string | null): string {
+  if (expired !== null) return expired
   if (t.state === 'ABANDONED') return t.not_sent?.message ?? stateOf(t).label
   return t.exit_reason === null ? stateOf(t).label : exitView(t.exit_reason).label
 }
 
 const returned = (share: string | null): string => (share === null ? '' : `${Number(share) > 0 ? '+' : ''}${percentWritten(share)} on premium`)
 
+interface Props {
+  readonly trade: Trade
+  readonly currency: string | null
+  /** How it ended at expiry, from the journal; null where it did not. */
+  readonly expired: string | null
+  /** The owner manages the trade, and the engine does not. */
+  readonly managed: boolean
+}
+
+/** What stands beside the outcome: who has to act, and what is not yet sure. */
+function Notes({ trade, managed }: { readonly trade: Trade; readonly managed: boolean }) {
+  const open = trade.closed === null
+  return (
+    <>
+      {managed && open ? <div className={styles.note}>You manage this trade now.</div> : null}
+      {trade.reconciling ? <div className={styles.note}>Being checked with the broker</div> : null}
+    </>
+  )
+}
+
 /** The whole trade in one line: what it was, how it ended, and the result. */
-export function StoryHero({ trade: t, currency }: { readonly trade: Trade; readonly currency: string | null }) {
+export function StoryHero({ trade: t, currency, expired, managed }: Props) {
   const tone = pnlTone(amountSign(t.net))
   return (
     <header className={styles.hero} data-tone={tone}>
@@ -37,7 +58,8 @@ export function StoryHero({ trade: t, currency }: { readonly trade: Trade; reado
           <DryBadge book={t.book} />
         </div>
         <div className={styles.contract}>{t.contract === null ? (t.other_contract ?? '—') : contractWords(t.contract)}</div>
-        <div className={styles.result}>{outcome(t)}</div>
+        <div className={styles.result}>{outcome(t, expired)}</div>
+        <Notes trade={t} managed={managed} />
       </div>
       <div className={styles.pnl}>
         <div className={styles.amount} data-tone={tone}>{amountText(t.net)}</div>

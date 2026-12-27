@@ -1,15 +1,20 @@
-// The topics that tell the Trade Story page that something changed (19 §5): `trades`, `decisions`
-// and `scanners`, followed with one call. Their messages are checked like every other; the page reads
-// nothing out of them and asks its question again.
+// The topics that tell the Trade Story page that something changed (19 §5): `trades`, `decisions`,
+// `scanners` and `mode`, followed with one call. Their messages are checked like every other; the page
+// reads nothing out of them and asks its question again.
 import { z } from 'zod'
-import type { ScannersChange } from '@/contract/types'
+import type { Mode, ScannersChange } from '@/contract/types'
 import { contractSchema, createBridge, insideApp, type Transport } from './bridge'
 import { DECISION_ROW, DECISIONS, SCANNER, SCANNERS, TAPE_ROW } from './decisionLog'
 import { TRADE, TRADES } from './trades'
 
 const change = contractSchema<ScannersChange>()(z.union([z.strictObject({ scanner: SCANNER }), z.strictObject({ signal: TAPE_ROW })]))
+const perEnvironment = <T extends z.ZodType>(of: T) => z.strictObject({ paper: of, live: of })
+const MODE = contractSchema<Mode>()(z.strictObject({
+  environment: z.enum(['paper', 'live']), dry_run: perEnvironment(z.boolean()),
+  manual_route: perEnvironment(z.enum(['ACCOUNT', 'SIM'])), kill_switch: z.boolean(), automated_book: z.enum(['LIVE', 'PAPER', 'DRY']),
+}))
 
-export type StoryTopic = 'trades' | 'decisions' | 'scanners'
+export type StoryTopic = 'trades' | 'decisions' | 'scanners' | 'mode'
 
 interface StoryHeard {
   /** A snapshot or a change has come. */
@@ -48,6 +53,7 @@ export function storyTopics(inside: () => boolean = insideApp, transport?: Trans
       bridge.following('trades', { snapshot: TRADES, delta: TRADE }, hear(heard, 'trades')),
       bridge.following('decisions', { snapshot: DECISIONS, delta: DECISION_ROW }, hear(heard, 'decisions')),
       bridge.following('scanners', { snapshot: SCANNERS, delta: change }, hear(heard, 'scanners')),
+      bridge.following('mode', { snapshot: MODE, delta: MODE }, hear(heard, 'mode')),
     ]),
   }
 }

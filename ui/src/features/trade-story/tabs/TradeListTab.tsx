@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import type { Statistics, Trade } from '@/contract/types'
 import { percentWritten } from '@/shared/decimal'
 import { NeedsApp } from '@/shared/NeedsApp'
@@ -6,13 +5,14 @@ import { EmptyState } from '../parts/EmptyState'
 import { FilterBar } from '../parts/FilterBar'
 import { LeftOut } from '../parts/LeftOut'
 import { Newest } from '../parts/Newest'
-import { unread } from '../logic/unread'
+import { oldAmong, unread } from '../logic/unread'
 import type { Asked } from '@/shared/useAsked'
 import { StatCard, type Tone } from '../parts/StatCard'
 import { TradeTable } from '../parts/TradeTable'
 import { ViewPills } from '../parts/ViewPills'
 import { Waiting } from '../parts/Waiting'
-import { asked, inView, NO_FILTERS, type ViewMode } from '../logic/filters'
+import { asked, inView, type ViewMode } from '../logic/filters'
+import { useListView, type ListView } from '../logic/listView'
 import { amountSign, amountText, stateOf } from '../logic/tradeWords'
 import { BOOK } from '../logic/words'
 import { UNTIL_CHANGE } from '../news'
@@ -33,9 +33,12 @@ const none = (figures: Asked<Statistics>): string => unread(figures) ?? 'No comp
 function Today({ figures }: { readonly figures: Asked<Statistics> }) {
   const day = figures.data?.summary ?? null
   const net = day?.net ?? null
-  const sub = day === null ? none(figures) : `${String(day.wins)}W · ${String(day.losses)}L · ${String(day.trades)} trades`
+  const sub = day === null ? none(figures) : `${String(day.wins)}W · ${String(day.losses)}L · ${String(day.trades)} ${day.trades === 1 ? 'trade' : 'trades'}`
   return <StatCard compact label="Today P&L" tone={toneOf(amountSign(net))} value={amountText(net)} sub={sub} />
 }
+
+/** Half of the trades or more won, or fewer. The share is the engine's; only its colour is chosen here. */
+const winTone = (share: string | null): Tone => (share === null ? 'none' : Number(share) >= 0.5 ? 'good' : 'bad')
 
 function Lifetime({ figures }: { readonly figures: Asked<Statistics> }) {
   const summary = figures.data?.summary ?? null
@@ -49,13 +52,13 @@ function Lifetime({ figures }: { readonly figures: Asked<Statistics> }) {
   }
   return (
     <>
-      <StatCard compact label="Win Rate" tone="info" value={percentWritten(summary.win_pct, 0)} sub={`${String(summary.wins)} of ${String(summary.trades)} completed`} />
+      <StatCard compact label="Win Rate" tone={winTone(summary.win_pct)} value={percentWritten(summary.win_pct, 0)} sub={`${String(summary.wins)} of ${String(summary.trades)} completed`} />
       <StatCard compact label="Avg Trade" tone={toneOf(amountSign(summary.expectancy))} value={amountText(summary.expectancy)} sub={`Best ${amountText(summary.best)} · Worst ${amountText(summary.worst)}`} />
     </>
   )
 }
 
-const inGroup = (rows: readonly Trade[], group: string): number => rows.filter((t) => stateOf(t).group === group).length
+const inGroup = (rows: readonly Trade[], group: string): number => rows.filter((t) => stateOf(t).group === group && t.receipt?.status !== 'VOID').length
 
 /** How many trades of the page the engine sent are in hand. */
 function Loaded({ rows }: { readonly rows: readonly Trade[] | null }) {
@@ -63,22 +66,27 @@ function Loaded({ rows }: { readonly rows: readonly Trade[] | null }) {
   return <StatCard compact label="Loaded" tone="info" value={rows === null ? '—' : String(rows.length)} sub={sub} />
 }
 
-function Views({ rows, mode, onChange }: { readonly rows: readonly Trade[]; readonly mode: ViewMode; readonly onChange: (next: ViewMode) => void }) {
+function Views({ rows, mode, onChange }: { readonly rows: readonly Trade[] | null; readonly mode: ViewMode; readonly onChange: (next: ViewMode) => void }) {
+  const count = (of: ViewMode): number | null => (rows === null ? null : inView(rows, of).length)
   return (
     <ViewPills label="View" current={mode} onChange={onChange} pills={[
-      { key: 'all', label: 'All', icon: '📊', count: rows.length },
-      { key: 'executed', label: 'Executed', icon: '📋', count: inView(rows, 'executed').length },
-      { key: 'active', label: 'Active', icon: '⚡', count: inView(rows, 'active').length },
-      { key: 'rejected', label: 'Rejected', icon: '🚫', count: inView(rows, 'rejected').length, muted: true },
+      { key: 'all', label: 'All', icon: '📊', count: count('all') },
+      { key: 'executed', label: 'Executed', icon: '📋', count: count('executed') },
+      { key: 'active', label: 'Active', icon: '⚡', count: count('active') },
+      { key: 'rejected', label: 'Rejected', icon: '🚫', count: count('rejected'), muted: true },
     ]} />
   )
 }
 
-function Listed({ shown, loaded, empty, onOpen }: { readonly shown: readonly Trade[]; readonly loaded: number; readonly empty: string; readonly onOpen: (id: string) => void }) {
+function Listed({ shown, loaded, view, onOpen }: { readonly shown: readonly Trade[]; readonly loaded: number; readonly view: ListView; readonly onOpen: (id: string) => void }) {
+  const open = (id: string): void => {
+    view.opened.current = id
+    onOpen(id)
+  }
   return (
     <>
       <div className={styles.panel}>
-        {shown.length === 0 ? <EmptyState icon="📊" title="No trades found" text={empty} /> : <TradeTable trades={shown} onOpen={onOpen} />}
+        {shown.length === 0 ? <EmptyState icon="📊" title="No trades found" text={EMPTY[view.mode]} /> : <TradeTable trades={shown} onOpen={open} wanted={view.opened} />}
       </div>
       <p className={styles.footer}>{shown.length} shown · {loaded} loaded</p>
     </>
@@ -99,7 +107,7 @@ function Heading({ engines, rows }: { readonly engines: TradeEngines; readonly r
   return (
     <>
       <p className={styles.footer}>Figures of the book: {named(book)}</p>
-      {book === null ? <Waiting asked={mode} everyMs={UNTIL_CHANGE} what="The book in force" /> : <Waiting asked={all} everyMs={UNTIL_CHANGE} what="The figures" />}
+      {book === null ? <Waiting asked={mode} everyMs={UNTIL_CHANGE} what="The book in force" /> : <Waiting asked={oldAmong(all, [mode, today])} everyMs={UNTIL_CHANGE} what="The figures" />}
       <div className={styles.cards}>
         <Today figures={withBook(today, mode)} />
         <Lifetime figures={withBook(all, mode)} />
@@ -110,9 +118,8 @@ function Heading({ engines, rows }: { readonly engines: TradeEngines; readonly r
   )
 }
 
-function List({ engines, onOpen }: { readonly engines: TradeEngines; readonly onOpen: (id: string) => void }) {
-  const [filters, setFilters] = useState(NO_FILTERS)
-  const [mode, setMode] = useState<ViewMode>('all')
+function List({ engines, view, onOpen }: { readonly engines: TradeEngines; readonly view: ListView; readonly onOpen: (id: string) => void }) {
+  const { filters, setFilters, mode, setMode } = view
   const { day, asked: status } = useEngineDay(engines.trades)
   const list = useTradeList(engines.trades, day === null ? null : asked(filters, day))
   const { strategies, scanners } = useDefinitions(engines)
@@ -122,18 +129,19 @@ function List({ engines, onOpen }: { readonly engines: TradeEngines; readonly on
     <div>
       <Heading engines={engines} rows={list.data === null ? null : rows} />
       <div className={styles.pills}>
-        <Views rows={rows} mode={mode} onChange={setMode} />
+        <Views rows={list.data === null ? null : rows} mode={mode} onChange={setMode} />
       </div>
       <FilterBar filters={filters} today={day ?? ''} strategies={strategies} scanners={scanners} onChange={setFilters} />
       <Waiting asked={day === null ? status : list} everyMs={UNTIL_CHANGE} what="The trade list" />
-      {list.data === null ? null : <Listed shown={shown} loaded={rows.length} empty={EMPTY[mode]} onOpen={onOpen} />}
+      {list.data === null ? null : <Listed shown={shown} loaded={rows.length} view={view} onOpen={onOpen} />}
       <Newest of={list.data} rows={(all) => all.trades} />
     </div>
   )
 }
 
 /** Every trade, filterable. Records are never deleted from here: trades are financial history. */
-export function TradeListTab({ onOpen }: { readonly onOpen: (id: string) => void }) {
+export function TradeListTab({ onOpen, view }: { readonly onOpen: (id: string) => void; readonly view?: ListView }) {
+  const own = useListView()
   const engines = useTradeEngines()
-  return engines === null ? <NeedsApp title="Trade List" /> : <List engines={engines} onOpen={onOpen} />
+  return engines === null ? <NeedsApp title="Trade List" /> : <List engines={engines} view={view ?? own} onOpen={onOpen} />
 }
