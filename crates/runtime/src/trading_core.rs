@@ -9,7 +9,7 @@
 //!
 //! Protection, the stop ladder and the shields run inside the step of an account: they follow in the
 //! same step from the fill, the quote of a held contract or the timer that causes them.
-//! The exits of the owner will be requests, and all their commands leave by the same release.
+//! What the owner orders is a request, and all commands that follow leave by the same release.
 //!
 //! When the journal fails, `failing` hands what reduces risk to the emergency log. A core without one
 //! records nothing from then on, and nothing leaves.
@@ -23,6 +23,8 @@ mod entry;
 mod failing;
 mod inbox;
 mod link;
+pub(crate) mod manual;
+pub(crate) mod owner;
 mod release;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -67,6 +69,7 @@ use intellect_core::trading_types::{
     VenueReport, VenueState,
 };
 use link::Link;
+use manual::Tokens;
 use market::registry::{self, Registry};
 use release::{Held, Place};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -254,6 +257,7 @@ struct Core {
     named: Named,
     /// When it observes again.
     observes_at: MonoNs,
+    tokens: Tokens,
 }
 
 /// Starts the thread. It ends when `ToCore::stop` was called, or by a fault, which halts.
@@ -395,6 +399,7 @@ impl Core {
             traces: Traces::default(),
             named: Named::default(),
             observes_at: parts.clock.mono_ns(),
+            tokens: Tokens::default(),
             clock: parts.clock,
             ids: parts.ids,
             durable_seq: parts.journal.durable_seq(),
@@ -459,7 +464,7 @@ impl Core {
             let Some(request) = self.inbox.request() else {
                 break;
             };
-            self.do_request(request)?;
+            self.do_request(request, is_read)?;
             has_worked = true;
         }
 
@@ -521,9 +526,9 @@ impl Core {
         let late_fills = kept_open.filter(|it| matches!(it.why, Why::LateFill(_)));
         let late_fills = u64::try_from(late_fills.count()).unwrap_or(u64::MAX);
         let cap = self.world.in_force.now().settings().risk_capital_cap;
-        let over = self
-            .world
-            .lend(|sources| RiskAuthority.over_capital(cap, &self.seats, sources));
+        let over = self.world.lend(Action::AutomatedEntry, |sources| {
+            RiskAuthority.over_capital(cap, &self.seats, sources)
+        });
         let none = Money::from_micros(0, CurrencyCode::Usd);
         let over_capital = over.map_or(Some(none), |over| over.by);
         self.inbox.observes(Observed {
@@ -621,7 +626,7 @@ impl Core {
             }
             VenueReport::AccountSummary(summary) => {
                 let (world, seats) = (&self.world, &mut self.seats);
-                world.lend(|sources| {
+                world.lend(Action::AutomatedEntry, |sources| {
                     RiskAuthority.hears(summary.clone(), received, seats, sources);
                 });
             }
@@ -717,7 +722,7 @@ impl Core {
         }
     }
 
-    fn do_request(&mut self, request: Request) -> Result<(), Fault> {
+    fn do_request(&mut self, request: Request, is_read: bool) -> Result<(), Fault> {
         match request {
             Request::Cancel {
                 command,
@@ -728,6 +733,41 @@ impl Core {
                 let done = self.cancel(command, order_id, cause)?;
                 // Whoever has asked can have gone.
                 let _ = answer.send(done);
+            }
+            Request::Owner {
+                command,
+                word,
+                answer,
+            } => {
+                let done = self.owner_says(command, word)?;
+                let _ = answer.send(done);
+            }
+            Request::LeftOut { at, answer } => {
+                let _ = answer.send(self.left_out_at(at));
+            }
+            Request::Check { order, answer } => {
+                let _ = answer.send(self.check(&order, is_read)?);
+            }
+            Request::Place {
+                command,
+                order,
+                consent,
+                answer,
+            } => {
+                let done = self.place(command, &order, consent, is_read)?;
+                let _ = answer.send(done);
+            }
+            Request::Modify {
+                command,
+                order_id,
+                terms,
+                answer,
+            } => {
+                let done = self.modify(command, order_id, terms, is_read)?;
+                let _ = answer.send(done);
+            }
+            Request::CancelAll { command, answer } => {
+                let _ = answer.send(self.cancel_all(command)?);
             }
             Request::Open(answer) => {
                 let _ = answer.send(self.open());
@@ -1104,9 +1144,9 @@ impl World {
         Some(Duration::from_nanos(open))
     }
 
-    /// What a judgement borrows.
-    fn lend<T>(&self, act: impl FnOnce(&Sources) -> T) -> T {
-        let blocked = self.modes.permits(Action::AutomatedEntry).err();
+    /// What a judgement of this kind of entry borrows.
+    fn lend<T>(&self, action: Action, act: impl FnOnce(&Sources) -> T) -> T {
+        let blocked = self.modes.permits(action).err();
         act(&Sources {
             in_force: &|venue, underlying| {
                 let config = self.in_force.for_entry(venue, underlying)?;

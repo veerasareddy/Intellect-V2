@@ -3,9 +3,11 @@
 //! The sample day and its strategy are as they are shipped. No test here changes a rule, a limit or
 //! a setting so that something happens.
 
+mod commanded;
 mod corrected;
 mod hung;
 mod logged;
+mod manual;
 pub(crate) mod short;
 mod shown;
 

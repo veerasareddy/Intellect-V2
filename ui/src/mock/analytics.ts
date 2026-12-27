@@ -43,7 +43,8 @@ function protectionDelay(tradeId: string): number | null {
   return fill && acked ? acked.ts - fill.ts : null
 }
 const toClosed = (r: ReceiptView, symbol: string): Closed => {
-  const zone = instrument(symbol).exchangeTz
+  // Every time on screen is New York time (REQ-UI-047).
+  const zone = 'America/New_York'
   return {
     tradeId: ref(r.tradeRef), strategy: r.strategy, direction: r.direction === 'PUT' ? 'PUT' : 'CALL', instrument: symbol, venue: VENUE_LABEL[r.venue], exitReason: r.exitReason || 'UNKNOWN',
     net: parsePx(r.net), returnPct: r.returnPct, enteredAt: r.firstEntryTs, closedAt: r.lastExitTs, holdS: r.holdS, vix: r.vixAtEntry,

@@ -5,6 +5,7 @@ mod at_risk;
 mod at_stop;
 mod back;
 mod buyback;
+mod cancel_all;
 mod cancels;
 mod changes;
 mod closing;
@@ -28,6 +29,7 @@ mod others;
 mod outage;
 mod oversell;
 mod owner_exit;
+mod owner_target;
 mod protection;
 mod protection_change;
 mod raise;
@@ -481,7 +483,9 @@ impl Desk {
                 self.sessions_asked.update(|number| number + 1);
                 let is_next = self.next_session.is_some_and(|since| since.0 <= at.0);
                 let date = if is_next { "20261112" } else { "20261111" };
-                let closed = self.closed.clone();
+                // It has closed by now. What was before had its session.
+                let is_now = at.0 >= START + self.now;
+                let closed = self.closed.clone().filter(|_| is_now);
                 closed.map_or_else(|| Ok(date.parse().unwrap()), Err)
             },
             capabilities: &self.capabilities,
@@ -786,11 +790,26 @@ impl Desk {
         self.step(What::Cancel { order_id, cause })
     }
 
+    /// The owner for an entry. For a target it is the protection, which asks the orders themselves.
     fn wants_changed(&mut self, order_id: OrderId, qty: u32, cents: i64) -> Step {
-        self.step(What::Change {
-            order_id,
-            qty: NonZeroU32::new(qty).unwrap(),
-            price: OrderPrice::Limit(px(cents)),
+        let qty = NonZeroU32::new(qty).unwrap();
+        let price = OrderPrice::Limit(px(cents));
+        let order = self.account.order(order_id);
+        let is_target =
+            order.is_some_and(|it| matches!(it.created().purpose, OrderPurpose::Protect(_)));
+        if !is_target {
+            return self.step(What::Change {
+                order_id,
+                qty,
+                price,
+            });
+        }
+        self.in_a_turn(|account, turn| {
+            match account.bound().against(order_id, qty) {
+                Some(reason) => turn.refuse(reason),
+                None => account.change(order_id, (qty, price), None, turn)?,
+            }
+            account.follow(turn)
         })
     }
 
@@ -963,6 +982,23 @@ pub(super) fn step_at(account: Account, what: What, now: i64, seed: u64) -> (Acc
         ..Desk::new()
     };
     let mut step = desk.step(what);
+    step.queries = desk.open;
+    (desk.account, step)
+}
+
+/// The step in which other terms are wanted, in the same way.
+pub(super) fn changed_at(
+    account: Account,
+    (order_id, qty, cents): (OrderId, u32, i64),
+    seed: u64,
+) -> (Account, Step) {
+    let mut desk = Desk {
+        account,
+        ids: SeededIds::new(seed),
+        reads_back: false,
+        ..Desk::new()
+    };
+    let mut step = desk.wants_changed(order_id, qty, cents);
     step.queries = desk.open;
     (desk.account, step)
 }

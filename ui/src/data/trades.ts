@@ -3,6 +3,7 @@
 import { z } from 'zod'
 import type { Mode, OptionContract, SystemStatus, Trade, Trades, TradesRequest } from '@/contract/types'
 import { contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
+import { MODE } from './mode'
 import { STATUS } from './owner'
 import { AMOUNT } from './statistics'
 
@@ -41,11 +42,6 @@ export const TRADE = contractSchema<Trade>()(z.discriminatedUnion('state', [
   }),
 ]))
 export const TRADES = contractSchema<Trades>()(z.strictObject({ trades: z.array(TRADE), more: z.boolean() }))
-const perEnvironment = <T extends z.ZodType>(of: T) => z.strictObject({ paper: of, live: of })
-const mode = contractSchema<Mode>()(z.strictObject({
-  environment: z.enum(['paper', 'live']), dry_run: perEnvironment(z.boolean()),
-  manual_route: perEnvironment(z.enum(['ACCOUNT', 'SIM'])), kill_switch: z.boolean(), automated_book: book,
-}))
 
 export interface TradesEngine {
   readonly list: (asked: TradesRequest) => Promise<Answer<Trades>>
@@ -63,7 +59,7 @@ export function tradesEngine(inside: () => boolean = insideApp, transport?: Tran
   return {
     list: (asked) => bridge.query('trades.list', asked, TRADES),
     get: (tradeId) => bridge.query('trades.get', { trade_id: tradeId }, TRADE),
-    mode: () => bridge.query('mode.get', {}, mode),
+    mode: () => bridge.query('mode.get', {}, MODE),
     status: () => bridge.query('system.status', {}, STATUS),
   }
 }

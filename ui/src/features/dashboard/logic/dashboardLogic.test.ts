@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HealthSnapshot } from '@/data/health'
 import { chainReadiness, flowReadiness, optionBarsItem } from './readiness'
-import { RESTART_WINDOW_MS, checklist, isBack, parseSavedRestart, readyMessage, startupOf } from './restart'
 import { dotTone, pipelineView } from './pipelineView'
 
 interface Overrides {
@@ -99,26 +98,3 @@ describe('readiness', () => {
   })
 })
 
-describe('restart', () => {
-  it('is back only when live, connected and priced', () => {
-    expect(isBack(snap())).toBe(true)
-    expect(isBack(snap({ status: 'degraded' }))).toBe(false)
-    expect(isBack(snap({ broker: false }))).toBe(false)
-    expect(isBack(snap({ prices: {} }))).toBe(false)
-  })
-
-  it('builds the checklist from what has come up', () => {
-    expect(checklist(startupOf(snap({ broker: false, prices: {} })))).toBe('… IBKR  … Prices  … Chains')
-    expect(checklist(startupOf(snap({ chains: ['SPX'] })))).toBe('✓ IBKR  ✓ Prices  ✓ Chains (SPX)  ✓ Greeks')
-    expect(readyMessage(snap({ chains: ['SPX'] }))).toContain('🔵 PAPER')
-  })
-
-  it('only resumes a restart saved within the last 90 seconds', () => {
-    const saved = JSON.stringify({ ts: 1000, notice: '⏳ Stopping services…' })
-    expect(parseSavedRestart(saved, 1000 + RESTART_WINDOW_MS - 1)?.notice).toBe('⏳ Stopping services…')
-    expect(parseSavedRestart(saved, 1000 + RESTART_WINDOW_MS)).toBeNull()
-    expect(parseSavedRestart(null, 0)).toBeNull()
-    expect(parseSavedRestart('not json', 0)).toBeNull()
-    expect(parseSavedRestart('{"ts":"x"}', 0)).toBeNull()
-  })
-})

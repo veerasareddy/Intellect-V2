@@ -10,7 +10,7 @@ const chart = (c: TradeStudy['option']): StudyChart => ({ frame: c.frame, covere
 function viewOf(s: TradeStudy): StudyView {
   const percent = s.return_pct === null ? '' : ` (${s.return_pct > 0 ? '+' : ''}${s.return_pct.toFixed(1)}%)`
   return {
-    symbol: s.symbol, contractLabel: s.contract_label, direction: s.direction, qty: s.qty, currency: s.currency, zone: s.zone,
+    symbol: s.symbol, contractLabel: s.contract_label, direction: s.direction, qty: s.qty, currency: s.currency,
     by: { kind: s.how.by_hand ? 'HAND' : 'SCANNER', scanner: s.how.scanner, trigger: s.how.trigger },
     vog: s.how.vog, shield: s.how.shield, target: s.how.target_pct === null ? null : `+${String(s.how.target_pct)}%`,
     entry: { t: s.entry.t, price: s.entry.option_price }, exit: { t: s.exit.t, price: s.exit.option_price }, exitReason: s.exit_reason,

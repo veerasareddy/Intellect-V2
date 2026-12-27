@@ -42,8 +42,10 @@ const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
 const OF_THE_SIMULATOR: [&str; 2] = ["sim.latency_ms", "sim.slippage_ticks"];
 
 /// The stop ladder, the shields and the window before the close read them (M1-31, M1-32, M1-34). The
-/// tests in `trading` show what each of them does.
-const OF_A_TRADE: [&str; 20] = [
+/// tests in `trading` show what each of them does. How long the check of an order is good for shows
+/// `t_api_029_a_check_shows_every_figure_and_changes_nothing`.
+const OF_A_TRADE: [&str; 21] = [
+    "manual.preflight_token_ttl_s",
     "expiry.liquidation_offset_min",
     "shield.{shield}.hard_stop_pct",
     "shield.{shield}.time_stop_minutes",
@@ -173,7 +175,8 @@ const OF_THE_WINDOWS: &str =
     "t_areq_032_a_window_includes_its_start_and_excludes_its_end_in_its_own_zone";
 
 /// Those that have nothing to do with the market.
-const NOT_OF_THE_MARKET: [&str; 3] = [
+const NOT_OF_THE_MARKET: [&str; 4] = [
+    "manual.preflight_token_ttl_s",
     "owner.session_hours",
     "studio.max_conditions_per_scanner",
     "studio.max_group_depth",

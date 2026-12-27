@@ -9,7 +9,7 @@ use crate::types::identity::Id;
 use crate::types::system::{PerBook, Today};
 use crate::types::text::{Masked, Text, Word};
 use crate::types::trading::{
-    AccountCard, BrokerCard, ContractQuote, ExitStep, ExitWait, FailedSell, HeldContract,
+    AccountCard, BrokerCard, ContractQuote, ExitStep, ExitWait, FailedSell, HandBack, HeldContract,
     HeldProtection, NextRule, Order, OrderPurpose, OrderState, Orders, Portfolio, Position,
     PositionShield, PositionSide, PositionTarget, PositionTotals, Positions, Protection,
     ProtectionState, ProtectionWait, Protections, Reject, RunningExit, SlowRetry, UnassignedSale,
@@ -49,6 +49,8 @@ pub struct LivePosition {
     /// The next rule of the shield, and when it is due if it waits for a time.
     pub next: Option<(OrderMark, Option<TsNs>)>,
     pub exit: Option<LiveExit>,
+    /// What a hand-back would sell it by, if it is known whether one would.
+    pub hand_back: Option<Option<OrderMark>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +109,7 @@ impl Seen<'_> {
         })
     }
 
-    fn order(&self, row: &OrderRow) -> Result<Order> {
+    pub(super) fn order(&self, row: &OrderRow) -> Result<Order> {
         let trade = self.rows.trades.iter();
         let trade = trade.clone().find(|it| it.trade_id == row.trade_id);
         let lots = self.rows.lots_of(row.trade_id);
@@ -217,6 +219,9 @@ impl Seen<'_> {
             exit: live
                 .and_then(|it| it.exit.as_ref())
                 .and_then(|exit| self.exit(exit)),
+            hand_back: live
+                .and_then(|it| it.hand_back)
+                .map(|due| HandBack { due: due.map(Word) }),
             entry_working: orders.any(|it| it.is_live && it.role == OrderRole::Entry),
             reconciling: share.reconciling,
         })

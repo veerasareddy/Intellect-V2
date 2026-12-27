@@ -7,7 +7,7 @@ use crate::engine::tests::{fail_the_journal, modes_of};
 use intellect_core::enums::WealthPlan;
 use intellect_core::event::ModeChanged;
 use intellect_core::id::{CommandId, IdempotencyKey};
-use intellect_core::trading_types::PlatformMode;
+use intellect_core::trading_types::{LedgerAccount, PlatformMode, Posting};
 
 const CALL: &str = "spx_oss_call_2m";
 const PUT: &str = "spx_oss_put_2m";
@@ -316,6 +316,98 @@ fn a_long_held_over_the_close_of_a_played_day_ends_with_a_final_receipt() {
     let cut = held(&temp, day(&last_minutes(&quotes)), How::AtOnce);
     assert!(receipts(&cut).is_empty());
     assert_eq!(end(&cut), "EXPIRY_PENDING_SETTLEMENT");
+}
+
+/// The owner buys by hand what the strategy holds, and one outcome of the close ends both trades.
+/// Each has its own receipts and its own window, once, and the books hold what the receipts say. No
+/// question is left for the owner, so a word on the outcome is refused (13 §1, ADR-0051 point 6).
+#[test]
+fn a_trade_of_the_owner_settles_beside_that_of_the_strategy_and_each_counts_once() {
+    let temp = holds_to_settlement("held-both");
+    let of_the_day = Day {
+        text: held_day(&[(0, "5995.00"), (30, "6007.25")]),
+        runs: PlayedWith::Own,
+        capital: "200000",
+        ..SAMPLE
+    };
+    let clock = clock();
+    let engine = loaded_with(&temp, &of_the_day, &clock);
+    let run = run_of(&temp);
+    // 15:49:00: the strategy holds since two minutes, and the owner buys at the ask.
+    let bought = (6 * 60 + 20) * 60_000;
+    goes_on(&engine, &clock, How::Stepped, bought);
+    let holds = |count: usize| {
+        shown::at_last(&engine, "positions.list", move |it| {
+            let held = it["positions"].as_array();
+            held.is_some_and(|all| all.len() == count)
+        })
+    };
+    let contract = holds(1)["positions"][0]["contract"]["contract_id"].clone();
+    let order = json!({
+        "account": "sim:paper:RUN1", "contract": contract, "side": "BUY", "qty": "1",
+        "type": "LMT", "limit_px": "3.70", "target": {"enabled": false, "pct": "0"}, "quick": true,
+    });
+    let placed = send(&engine, &command(1, "orders.place", order));
+    assert_eq!(placed["command_id"], accepted(1)["command_id"], "{placed}");
+    goes_on(&engine, &clock, How::Stepped, bought + 5_000);
+    holds(2);
+    let gone = (6 * 60 + 14) * 60_000 + (18 * 60 + 10) * 1_000;
+    goes_on(&engine, &clock, How::Stepped, gone);
+    holds(0);
+
+    let ended = |records: &[Record]| {
+        let all = records.iter().filter_map(|it| match &it.event {
+            Event::ExecutionConfirmed(it) => match &it.fact {
+                BrokerFact::Expiry { report, .. } => Some(report.key.full_text()),
+                _ => None,
+            },
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let known = up_to(&run, gone);
+    let outcomes = ended(&known);
+    assert_eq!(outcomes.len(), 1, "{:#?}", story(&known));
+    let word = json!({"exec_key": outcomes[0], "trade_id": placed["trade_id"]});
+    let refused = send(&engine, &command(2, "positions.assign_execution", word));
+    assert_eq!(refused["reason_code"], "UNKNOWN_ID", "{refused}");
+    goes_on(&engine, &clock, How::Stepped, gone + 5_000);
+    stop_journal(&engine);
+
+    let records = up_to(&run, gone + 5_000);
+    let trades: Vec<_> = records
+        .iter()
+        .filter_map(|it| match &it.event {
+            Event::TradePlanned(it) => Some(it.trade_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(trades.len(), 2);
+    for trade in trades {
+        let of_it = |it: &&&ReceiptIssued| it.trade_id == trade;
+        let all = receipts(&records);
+        let own: Vec<_> = all.iter().filter(of_it).collect();
+        let kinds: Vec<_> = own.iter().map(|it| it.status.to_string()).collect();
+        assert_eq!(kinds, ["PROVISIONAL", "FINAL"]);
+        let is_window = |it: &&Record| matches!(&it.event, Event::TradeWindowCaptured(it) if it.trade_id == trade);
+        assert_eq!(records.iter().filter(is_window).count(), 1);
+        // All that its entries have put into cash is what the receipt says that it has made.
+        let cash = records.iter().filter_map(|it| match &it.event {
+            Event::LedgerEntryPosted(entry) if entry.trade_id == Some(trade) => Some(&entry.lines),
+            _ => None,
+        });
+        let cash = cash
+            .flatten()
+            .filter(|it| it.account == LedgerAccount::Cash);
+        let cash: i128 = cash
+            .map(|it| match it.amount {
+                Posting::Debit(money) => money.micros(),
+                Posting::Credit(money) => -money.micros(),
+            })
+            .sum();
+        assert_eq!(cash, own[1].figures.net.micros());
+    }
+    engine.shutdown().unwrap();
 }
 
 /// The journal fails while the long is held, and the close comes before the owner's Resume. The trade

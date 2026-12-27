@@ -9,6 +9,9 @@ mod rails;
 mod size;
 pub mod today;
 
+pub use rails::too_far;
+pub use size::{budget_of_one_trade, cost};
+
 use intellect_core::time::{MonoNs, TsNs};
 
 /// The moment of an input, by both clocks.

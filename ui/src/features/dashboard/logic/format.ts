@@ -1,4 +1,4 @@
-const two = (n: number): string => String(n).padStart(2, '0')
+import { etClock, etDate } from '@/shared/etTime'
 
 const toDate = (value: string | null | undefined): Date | null => {
   if (!value) return null
@@ -12,31 +12,19 @@ export function formatPrice(value: number | null | undefined): string {
   return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-/** HH:MM:SS in local time. */
-export function formatClock(value: string | null | undefined): string {
-  const date = toDate(value)
-  return date ? `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}` : '—'
-}
+/** HH:MM:SS ET. */
+export const formatClock = (value: string | null | undefined): string => etClock(value)
 
-/** YYYY-MM-DD in local time. */
+/** YYYY-MM-DD of the New York day. */
 export function formatDate(value: string | null | undefined): string {
   const date = toDate(value)
-  return date ? `${String(date.getFullYear())}-${two(date.getMonth() + 1)}-${two(date.getDate())}` : ''
+  return date ? etDate(date.getTime()) : ''
 }
 
-/** HH:MM in local time. */
+/** HH:MM ET. */
 export function formatMinute(value: string | null | undefined): string {
-  const date = toDate(value)
-  return date ? `${two(date.getHours())}:${two(date.getMinutes())}` : ''
-}
-
-/** PAPER, LIVE, or the raw value upper-cased. */
-export function environmentLabel(environment: string | null | undefined): string {
-  if (!environment) return 'PAPER'
-  const upper = environment.toUpperCase()
-  if (upper.startsWith('PAPER')) return 'PAPER'
-  if (upper.startsWith('LIVE')) return 'LIVE'
-  return upper
+  const clock = etClock(value)
+  return clock === '—' ? '' : `${clock.slice(0, 5)} ET`
 }
 
 /** 45s, 12m, 3h 20m. Used for uptime. */

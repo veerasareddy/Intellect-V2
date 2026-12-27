@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { CandleChart } from '@/shared/chart/CandleChart'
-import { clockSeconds, zoneAbbreviation } from '@/shared/chart/chartText'
+import { clockSeconds } from '@/shared/chart/chartText'
 import { ChartToolbar } from '@/shared/chart/ChartToolbar'
 import { DEFAULT_INDICATORS, type Indicators } from '@/shared/chart/indicators'
 import { DirectionChip } from '@/shared/DirectionChip'
@@ -22,12 +22,12 @@ function Panel({ title, note, children }: { readonly title: string; readonly not
   return <section className={styles.panel} aria-label={title}><header><h3>{title}</h3><span>{note}</span></header>{children}</section>
 }
 
-const when = (s: StudyView, at: StudyMoment | null): string => (at === null ? '—' : clockSeconds(at.t, s.zone))
+const when = (at: StudyMoment | null): string => (at === null ? '—' : clockSeconds(at.t))
 
 function instrumentNote(s: StudyView): string {
-  const zone = s.entry === null ? '' : ` (${zoneAbbreviation(s.zone, (s.exit ?? s.entry).t)})`
+  const zone = s.entry === null ? '' : ' (ET)'
   const unmarked = s.fills.every((f) => f.instrumentPrice === null) ? ' Its price at each fill is not recorded, so no arrow is drawn.' : ''
-  return `The instrument. Bought ${when(s, s.entry)}, sold ${when(s, s.exit)}${zone}.${unmarked}`
+  return `The instrument. Bought ${when(s.entry)}, sold ${when(s.exit)}${zone}.${unmarked}`
 }
 
 function Charts({ s, charts }: { readonly s: StudyView; readonly charts: NonNullable<StudyView['charts']> }) {
@@ -39,12 +39,12 @@ function Charts({ s, charts }: { readonly s: StudyView; readonly charts: NonNull
       <Panel title={`${s.symbol} · ${instrument.frame} Heikin-Ashi with Hull MA 21`} note={instrumentNote(s)}>
         <ChartToolbar frames={[instrument.frame]} frame={instrument.frame} on={slow} onFrame={() => undefined} onToggle={toggle(setSlow)} volumeNote={instrument.volumeNote} />
         {instrument.covered ? null : <p className={styles.gap}>{NOT_COVERED}</p>}
-        <CandleChart bars={instrument.bars} currency={s.currency} zone={s.zone} on={slow} height={270} moxyHeight={90} marks={instrumentMarks(s)} />
+        <CandleChart bars={instrument.bars} currency={s.currency} on={slow} height={270} moxyHeight={90} marks={instrumentMarks(s)} />
       </Panel>
       <Panel title={`${s.contractLabel} · ${option.frame} option chart`} note="The option itself, with the Manual page's standard lines and Moxy.">
         <ChartToolbar frames={[option.frame]} frame={option.frame} on={fast} onFrame={() => undefined} onToggle={toggle(setFast)} volumeNote={option.volumeNote} />
         {option.covered ? null : <p className={styles.gap}>{NOT_COVERED}</p>}
-        <CandleChart bars={option.bars} currency={s.currency} zone={s.zone} on={fast} height={300} moxyHeight={110} marks={optionMarks(s)} />
+        <CandleChart bars={option.bars} currency={s.currency} on={fast} height={300} moxyHeight={110} marks={optionMarks(s)} />
       </Panel>
     </>
   )
@@ -52,7 +52,7 @@ function Charts({ s, charts }: { readonly s: StudyView; readonly charts: NonNull
 
 function Moment({ s, word, at }: { readonly s: StudyView; readonly word: string; readonly at: StudyMoment | null }) {
   if (at === null) return <span>{word} —</span>
-  return <span>{word} <b>{at.price === null ? '—' : formatMoney(at.price, s.currency, { decimals: priceDecimals(at.price) })}</b> at {clockSeconds(at.t, s.zone)} {zoneAbbreviation(s.zone, at.t)}</span>
+  return <span>{word} <b>{at.price === null ? '—' : formatMoney(at.price, s.currency, { decimals: priceDecimals(at.price) })}</b> at {clockSeconds(at.t)} ET</span>
 }
 
 function Summary({ s }: { readonly s: StudyView }) {

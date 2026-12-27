@@ -124,6 +124,12 @@ impl Reader {
         self.record(&by_key(), [key.as_bytes()])
     }
 
+    /// Every record that carries this key, the oldest first.
+    pub fn records_by_key(&self, key: &IdempotencyKey) -> Result<Vec<Record>, ReadError> {
+        let records = self.records(&all_by_key(), [key.as_bytes()])?;
+        Ok(records.into_iter().map(|(_, record)| record).collect())
+    }
+
     /// So many of the newest records up to this `seq`, the newest first.
     pub fn newest_records(&self, up_to: u64, count: u32) -> Result<Vec<Record>, ReadError> {
         let records = self.records(&newest(), params![up_to, count])?;
@@ -350,7 +356,11 @@ fn of_correlation() -> String {
 
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
 fn by_key() -> String {
-    format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq LIMIT 1")
+    format!("{} LIMIT 1", all_by_key())
+}
+
+fn all_by_key() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq")
 }
 
 /// SQLite could not read a row, or the row holds what the writer never stores.
@@ -408,6 +418,14 @@ impl fmt::Display for ReadError {
 }
 
 impl std::error::Error for ReadError {}
+
+impl ReadError {
+    /// Whether the row was found and does not hold what was stored in it. Any other error leaves
+    /// open whether it is there.
+    pub const fn is_of_a_damaged_row(&self) -> bool {
+        matches!(self.0, Cause::Checksum { .. } | Cause::NotARecord { .. })
+    }
+}
 
 /// What names a scanner or a strategy, at any version.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -894,6 +912,8 @@ mod tests {
         assert_eq!(find(8), Some((2, record(2, 8))));
         assert_eq!(find(9), Some((3, record(3, 9))));
         assert_eq!(find(6), None);
+        let all = reader.records_by_key(&IdempotencyKey::from_bytes([8; 32]));
+        assert_eq!(all.unwrap(), [record(2, 8), record(4, 8)]);
 
         // Every command asks, and the journal only grows.
         let index = "SEARCH journal USING INDEX journal_idempotency (idempotency_key=?)";

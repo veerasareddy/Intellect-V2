@@ -474,7 +474,9 @@ export type PositionsChanged = { upsert: Array<Position>, remove: Array<string>,
 
 export type HeldContract = { contract: OptionContract | null, other_contract: string | null, };
 
-export type Position = { trade_id: string, side: PositionSide, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, contract: OptionContract | null, other_contract: string | null, };
+export type Position = { trade_id: string, side: PositionSide, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, hand_back: HandBack | null, entry_working: boolean, reconciling: boolean, contract: OptionContract | null, other_contract: string | null, };
+
+export type HandBack = { due: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" | null, };
 
 export type PositionTotals = { positions: number, working_orders: number, contracts: number, covered: number, cost: Amount | null, value: Amount | null, net_pnl: Amount | null, if_targets_fill: Amount | null, max_loss: Amount | null, reward_to_risk: string | null, };
 
@@ -509,6 +511,14 @@ export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, p
 export type LimitExit = { trade_id: string, price: ExitPrice, };
 
 export type ExitPrice = { "limit_px": string } | { "over_cost_pct": string };
+
+export type Flatten = { trade_id: string, position_unconfirmed?: boolean, };
+
+export type FlattenAll = { position_unconfirmed?: Array<string>, };
+
+export type AllFlattened = { left_out: Array<LeftOut>, command_id: string, };
+
+export type LeftOut = { trade_id: string, reason_code: string, message: string, };
 
 export type SetPolicy = { "policy": "SYSTEM_MANAGED" } & TradeRequest | { "policy": "PROTECTION_ONLY" } & TradeRequest | { "policy": "USER_MANAGED" } & UserManaged;
 

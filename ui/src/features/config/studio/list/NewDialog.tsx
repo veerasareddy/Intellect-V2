@@ -1,5 +1,6 @@
 import { useCallback, useId, useState, type SyntheticEvent } from 'react'
 import type { DefinitionKind, StudioTemplate } from '@/contract/types'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import styles from '../Studio.module.css'
 import { create } from './logic/actions'
@@ -44,6 +45,7 @@ export function NewDialog({ studio, kind, disabled, onClose, onMade, onScanner }
   const template = all.find((t) => t.template === picked) ?? null
   const needs = template === null ? [] : missing(template, all)
   const alive = useAlive()
+  const lock = useCommandLock()
   const submit = (e: SyntheticEvent): void => {
     e.preventDefault()
     setProblem(null)
@@ -81,7 +83,7 @@ export function NewDialog({ studio, kind, disabled, onClose, onMade, onScanner }
         {problem === null ? null : <p className={styles.problem} role="alert">{problem}</p>}
         <div className={styles.actions}>
           <button type="button" className={styles.quiet} onClick={onClose}>Cancel</button>
-          {needs.length === 0 ? <button type="submit" className={styles.primary} disabled={disabled}>Create draft</button> : null}
+          {needs.length === 0 ? <button type="submit" className={styles.primary} {...lock(disabled)}>Create draft</button> : null}
         </div>
       </form>
     </dialog>

@@ -2,6 +2,7 @@
 // figure. It refuses only what is not clearly an amount; the engine judges the figure itself.
 import { useEffect, useState, type SyntheticEvent } from 'react'
 import type { PlayedWith, PlayerSession } from '@/contract/types'
+import { useCommandLock } from '@/shared/locks'
 import type { Player } from './context'
 import { Notes } from './Notes'
 import { amountClear, kindText, runsText, sessionName } from './words'
@@ -48,6 +49,7 @@ export function LoadForm({ player, sessions }: { player: Player; sessions: reado
   const [name, setName] = useState(sessions[0]?.session ?? '')
   const [capital, setCapital] = useState('')
   const [unclear, setUnclear] = useState(false)
+  const lock = useCommandLock()
   // A refusal is about what stood in the field, and the field is empty when the page is opened again.
   const { forget } = player
   useEffect(() => forget, [forget])
@@ -75,7 +77,7 @@ export function LoadForm({ player, sessions }: { player: Player; sessions: reado
       {unclear && <p className={styles.bad} role="alert">{UNCLEAR}</p>}
       <Choice runs={runsOf(chosen)} />
       <p className={styles.note}>Loading closes Intellect and starts it again. You sign in again, and Leave brings you back.</p>
-      <button type="submit" className={styles.button} disabled={player.busy || capital.trim() === ''}>Load the day</button>
+      <button type="submit" className={styles.button} {...lock(player.busy || capital.trim() === '', capital.trim() === '' ? 'Type the starting capital first.' : undefined)}>Load the day</button>
       <Notes player={player} restart={false} />
     </form>
   )

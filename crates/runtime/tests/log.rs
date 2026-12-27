@@ -207,7 +207,8 @@ mod tests {
                 body: concat!(
                     r#"{"backups.keep":20,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
                     r#""ladder.rung_interval_ms":1000,"#,
-                    r#""ladder.ticks_below_bid":2,"market.feed_down_s":60,"#,
+                    r#""ladder.ticks_below_bid":2,"manual.preflight_token_ttl_s":10,"#,
+                    r#""market.feed_down_s":60,"#,
                     r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
                     r#""md.exec_quote_max_age_ms":2000,"#,
                     r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
@@ -488,7 +489,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364{"backups.keep":1"#;
+            br#"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

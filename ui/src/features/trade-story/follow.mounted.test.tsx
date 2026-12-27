@@ -10,19 +10,20 @@ import type * as TradesModule from '@/data/trades'
 import { ShellContext, type Shell } from '@/shared/shell'
 import { TradeStoryPage } from './TradeStoryPage'
 
-interface Held { answers: Record<string, unknown>; refuse: boolean; hear: (message: unknown) => void; readonly sent: { command: string; request: unknown }[] }
-const h = vi.hoisted((): Held => ({ answers: {}, refuse: false, hear: () => undefined, sent: [] }))
+interface Held { answers: Record<string, unknown>; refuse: boolean; readonly channels: Map<string, unknown>; readonly sent: { command: string; request: unknown }[] }
+const h = vi.hoisted((): Held => ({ answers: {}, refuse: false, channels: new Map(), sent: [] }))
 
 const transport: Transport = {
   invoke: (command, args) => {
     h.sent.push({ command, request: args.request })
+    if (command === 'subscribe') (args.request as { topics: string[] }).topics.forEach((topic) => { h.channels.set(topic, args.channel) })
     if (command === 'subscribe') return Promise.resolve(h.refuse ? { reason_code: 'NOT_READY', message: 'The engine is not ready.', evidence: {} } : null)
     if (command === 'unsubscribe' || command === 'resync') return Promise.resolve(null)
     const held = h.answers[command]
     const answer = typeof held === 'function' ? (held as (request: unknown) => unknown)(args.request) : held
     return answer === undefined ? Promise.reject(new Error('not answered')) : Promise.resolve(answer)
   },
-  channel: (onMessage) => { h.hear = onMessage; return {} },
+  channel: (onMessage) => onMessage,
   now: () => 0,
   randomBytes: (length) => new Uint8Array(length),
   after: () => () => undefined,
@@ -43,7 +44,7 @@ vi.mock('@/data/studioEngine', () => ({ studioEngine: () => ({ list: () => Promi
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
-const TOPICS = ['trades', 'decisions', 'scanners', 'mode']
+const TOPICS = [['trades', 'decisions', 'scanners'], ['mode']]
 const message = (topic: string, kind: string, seq: number, data: unknown) => ({ v: 1, topic, kind, seq, ts_ns: 1, data })
 const snapshot = message('trades', 'snapshot', 0, { trades: [], more: false })
 const mode = { environment: 'paper', dry_run: { paper: false, live: true }, manual_route: { paper: 'SIM', live: 'ACCOUNT' }, kill_switch: false, automated_book: 'PAPER' }
@@ -77,7 +78,7 @@ afterEach(() => {
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1) })
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(), go: () => undefined, username: 'o', signOut: () => undefined }
+const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(), go: () => undefined }
 const open = async (strict = false) => {
   const page = <ShellContext.Provider value={shell}><TradeStoryPage /></ShellContext.Provider>
   act(() => { root.render(strict ? <StrictMode>{page}</StrictMode> : page) })
@@ -85,19 +86,21 @@ const open = async (strict = false) => {
   await settle()
 }
 const asked = (command: string) => h.sent.filter((c) => c.command === command).length
-const hear = async (one: unknown) => {
-  await act(async () => { h.hear(one); await vi.advanceTimersByTimeAsync(1) })
+const hear = async (one: ReturnType<typeof message>) => {
+  await act(async () => { (h.channels.get(one.topic) as (message: unknown) => void)(one); await vi.advanceTimersByTimeAsync(1) })
   await settle()
 }
 
 describe('the topics of Trade Story', () => {
   it('subscribes once to the four topics, also where the page is mounted twice, and ends them when left', async () => {
     await open(true)
-    expect(h.sent.filter((c) => c.command === 'subscribe').map((c) => c.request)).toEqual([{ op: 'subscribe', topics: TOPICS }])
+    const told = (op: string) => h.sent.filter((c) => c.command === op).map((c) => c.request)
+    expect(told('subscribe')).toEqual(TOPICS.map((topics) => ({ op: 'subscribe', topics })))
     expect(asked('unsubscribe')).toBe(0)
     act(() => { root.render(<p>gone</p>) })
     await settle()
-    expect(h.sent.filter((c) => c.command === 'unsubscribe').map((c) => c.request)).toEqual([{ op: 'unsubscribe', topics: TOPICS }])
+    expect(told('unsubscribe')).toEqual(expect.arrayContaining(TOPICS.map((topics) => ({ op: 'unsubscribe', topics }))))
+    expect(asked('unsubscribe')).toBe(2)
   })
 
   it('asks nothing while nothing changes, and again when a topic tells of a change', async () => {
@@ -123,7 +126,7 @@ describe('the topics of Trade Story', () => {
     h.refuse = false
     await act(async () => { [...container.querySelectorAll('button')].find((b) => b.textContent === 'Try again')?.click(); await vi.advanceTimersByTimeAsync(1) })
     await settle()
-    expect(asked('subscribe')).toBe(2)
+    expect(asked('subscribe')).toBe(4)
     await hear(snapshot)
     expect(container.textContent).not.toContain('may be old')
   })

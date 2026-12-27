@@ -31,7 +31,7 @@ use api::ops::session::OwnerFinishSetup;
 use api::ops::transport::Topic;
 use api::types::system::{Mode, Safety, SetDryRun, SetKillSwitch};
 use intellect_core::enums::Environment;
-use intellect_core::event::{Event, ModeChanged, OwnerProfileChanged};
+use intellect_core::event::{Event, ModeChanged, OwnerProfileChanged, Record};
 use intellect_core::id::{CommandId, IdSource, IdempotencyKey};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::Clock;
@@ -84,6 +84,17 @@ impl Unrecorded {
             false => Self::NotTaken,
         }
     }
+}
+
+/// What the journal says about the key of a command.
+pub(crate) enum KeyInJournal {
+    New,
+    /// A record has it, and the command that caused the record, when it names one.
+    Recorded(Option<CommandId>),
+    /// A record has it that cannot be read.
+    Damaged,
+    /// It cannot be looked up.
+    Unknown,
 }
 
 /// A cause to halt (20), as the parts of the engine find one.
@@ -497,22 +508,52 @@ impl ModeController {
         }))
     }
 
+    /// What the journal says about the key of a command of another component. A database that cannot
+    /// be read halts (10 §8a).
+    pub(crate) fn look_up(&self, key: &IdempotencyKey) -> Result<KeyInJournal, EngineError> {
+        Ok(
+            match self.read_or_halt(|reader| reader.record_by_key(key))? {
+                Ok(None) => KeyInJournal::New,
+                Ok(Some((_, record))) => {
+                    let caused_by = record.causation_id;
+                    let id = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
+                    KeyInJournal::Recorded(id)
+                }
+                Err(error) if error.is_of_a_damaged_row() => KeyInJournal::Damaged,
+                Err(_) => KeyInJournal::Unknown,
+            },
+        )
+    }
+
+    /// Every record that carries this key, for a command whose answer names what it made.
+    pub(crate) fn records_with(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Option<Vec<Record>>, EngineError> {
+        self.read(|reader| reader.records_by_key(key))
+    }
+
     /// `None` says that the database cannot be read. That halts.
     fn read<A>(
         &self,
         read: impl FnOnce(&Reader) -> Result<A, ReadError>,
     ) -> Result<Option<A>, EngineError> {
+        Ok(self.read_or_halt(read)?.ok())
+    }
+
+    fn read_or_halt<A>(
+        &self,
+        read: impl FnOnce(&Reader) -> Result<A, ReadError>,
+    ) -> Result<Result<A, ReadError>, EngineError> {
         let found = {
             let reader = self.0.reader.lock();
             let reader = reader.unwrap_or_else(PoisonError::into_inner);
             read(reader.as_ref().ok_or(EngineError::Stopped)?)
         };
-        Ok(found
-            .inspect_err(|error| {
-                tracing::error!("the modes halt: {error}");
-                self.halt(HaltCause::DatabaseIntegrity);
-            })
-            .ok())
+        Ok(found.inspect_err(|error| {
+            tracing::error!("the modes halt: {error}");
+            self.halt(HaltCause::DatabaseIntegrity);
+        }))
     }
 
     pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, EngineError> {

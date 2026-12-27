@@ -14,6 +14,7 @@ mod ledger;
 mod orders;
 mod others;
 mod owner_exit;
+mod owner_target;
 mod protection;
 mod protection_change;
 mod receipt;
@@ -33,9 +34,9 @@ pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use owner_exit::{LimitAt, Policy};
-pub use protection::LessRisk;
+pub use protection::{LessRisk, above};
 pub use sell_bound::BoundSource;
-pub use shield::{MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
+pub use shield::{HandBack, MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
 pub use told::OpenExit;
 pub use trade::{Difference, Lent};
 
@@ -65,6 +66,7 @@ use intellect_core::trading_types::{
 };
 use ladder::Ladder;
 use orders::{NewOrder, Orders};
+use owner_target::OwnerTargets;
 use protection::Protection;
 use reconcile::Heard;
 use sell_bound::Bound;
@@ -286,7 +288,8 @@ pub struct Closed {
 }
 
 impl Closed {
-    fn reason(&self, underlying: UnderlyingId, next_step: &str) -> Reason {
+    /// `next_step` is one of the sentences that 05 §5 lists for it.
+    pub fn reason(&self, underlying: UnderlyingId, next_step: &str) -> Reason {
         let text = EvidenceValue::Text;
         let not_known = |what: &str| format!("a {what} that is not known yet");
         let ended = self.ended.map(|date| date.to_string());
@@ -485,14 +488,19 @@ impl Account {
         let mut protection = Protection::default();
         let mut shields = Shields::default();
         let mut ladder = Ladder::default();
+        let mut owner_targets = OwnerTargets::default();
         for record in records {
             orders.replay(&record)?;
             trades.read(&record, &orders)?;
             protection.replay(&record);
-            shields.replay(&record);
+            if let Some(trade_id) = shields.replay(&record) {
+                owner_targets.ends(trade_id);
+            }
+            owner_targets.replay(&record.event);
             ladder.replay(&record, &orders);
         }
-        let (trades, differences) = trades.done();
+        let (mut trades, differences) = trades.done();
+        trades.owner_targets = owner_targets;
         let without_a_timeout =
             orders.give_time_again(|trade_id| trades.strategy_of(trade_id).map(lent.entry_timeout));
         let account = Self {
@@ -545,6 +553,14 @@ impl Account {
         self.protection.flattening()
     }
 
+    /// Each order that can still fill, whoever placed it. One whose cancel is on its way is among
+    /// them: another order can wait for its end, and only the owner's cancel stops that one too.
+    pub fn can_be_cancelled(&self) -> impl Iterator<Item = OrderId> {
+        let orders = self.orders.all();
+        let open = orders.filter(|it| it.keeps_open().is_some());
+        open.map(|order| order.created().order_id)
+    }
+
     /// The last exit of a trade, also after its end. After a restart only what the owner has ordered
     /// is there again.
     pub fn exit(&self, trade_id: TradeId) -> Option<&Exit> {
@@ -571,6 +587,11 @@ impl Account {
         held.is_some_and(|(share, held)| self.window.leaves_to_the_owner(share, held.version))
     }
 
+    /// Whether this trade is of this account, also one that is over.
+    pub fn has_trade(&self, trade_id: TradeId) -> bool {
+        self.trades.ledger.get(trade_id).is_some()
+    }
+
     /// The trades that hold something, long or short.
     pub fn holding(&self) -> impl Iterator<Item = TradeId> {
         let held = self.trades.ledger.all().filter(|share| share.held() != 0);
@@ -583,18 +604,26 @@ impl Account {
         shares.all(|share| share.work_out().is_booked)
     }
 
-    /// The executions that no trade owns, each with its quantity.
+    /// The executions and the outcomes at expiry that no trade owns, each with its quantity.
     pub fn unassigned(&self) -> impl Iterator<Item = (&ExecKey, NonZeroU32)> {
-        let open = self.trades.ledger.open_unmatched(&self.account);
-        open.filter_map(|it| {
-            let qty = u32::try_from(it.qty.get()).ok().and_then(NonZeroU32::new);
-            Some((&it.key, qty?))
-        })
+        let ledger = &self.trades.ledger;
+        let open = ledger.open_unmatched(&self.account);
+        let open = open.map(|it| (&it.key, it.qty.get().unsigned_abs()));
+        let ends = ledger.outcomes().iter().map(|it| &it.report);
+        let ends = ends.map(|it| (&it.key, ledger.left_of(it).unsigned_abs()));
+        let all = open.chain(ends);
+        all.filter_map(|(key, qty)| Some((key, NonZeroU32::new(u32::try_from(qty).ok()?)?)))
     }
 
     /// The shield of a trade. `None` when its policy has none, and before its first fill.
     pub fn shield(&self, trade_id: TradeId) -> Option<&Shield> {
         self.shields.shield(trade_id)
+    }
+
+    /// What a hand-back of this position would sell at once (13 §5c, point 12). `None` when the
+    /// engine manages it already, and when nobody can rule a sale out.
+    pub fn hand_back(&self, trade_id: TradeId) -> Option<HandBack> {
+        self.shields.hand_back(trade_id)
     }
 
     /// The one way to change an account.
@@ -638,7 +667,9 @@ impl Account {
                 qty,
                 price,
             } => {
-                if !self.owner_changes(order_id, price, &mut turn) {
+                if !self.owner_changes(order_id, price, &mut turn)
+                    && !self.owner_moves_target(order_id, price, &mut turn)
+                {
                     match self.bound().against(order_id, qty) {
                         Some(reason) => turn.refuse(reason),
                         None => self.change(order_id, (qty, price), None, &mut turn)?,
@@ -720,6 +751,7 @@ impl Account {
             // A trade is EXITING from the decision on (T-FSM-013).
             trades.follow(orders, turn)?;
         }
+        (self.shields).foresees(&self.window, ladder, orders, trades, turn);
         // Then the exits: what one has begun or ended decides what the protection may do.
         self.ladder.follow(orders, trades, turn)?;
         let judged = self.protection.judged(orders, trades);
@@ -744,11 +776,18 @@ impl Account {
         raise: Option<&Change>,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        if self.trades.is_cut_off() {
+        if self.trades.is_cut_off() || !self.is_named(order_id) {
             self.orders.cannot_change_now(order_id, turn);
             return Ok(());
         }
         self.orders.change(order_id, terms, raise, turn)
+    }
+
+    /// Whether the venue has shown this order since it was back. A change of one that it has not can
+    /// be a change of nothing (ADR-0057).
+    fn is_named(&self, order_id: OrderId) -> bool {
+        let order = self.orders.get(order_id);
+        order.is_none_or(|order| self.trades.sync.has_named(order))
     }
 
     const fn bound(&self) -> Bound<'_> {
@@ -767,6 +806,7 @@ impl Account {
             .or_else(|| turn.expired(self.orders.end_of_raise(record)?))
             .or_else(|| self.against_the_entry(order_id, turn))
             .or_else(|| self.against_the_buy(order_id, record))
+            .or_else(|| self.against_the_change(order_id, turn))
             .or_else(|| self.against_the_sell(order_id, turn))
     }
 
@@ -783,6 +823,15 @@ impl Account {
         let buys = order.created().purpose == OrderPurpose::Entry && is_more;
         let exposure = self.exposure_of(order_id).filter(|_| buys)?;
         self.set_apart(&exposure)
+    }
+
+    /// The venue can have been away since the owner changed an entry.
+    fn against_the_change(&self, order_id: OrderId, turn: &Turn) -> Option<Reason> {
+        let order = self.orders.get(order_id)?;
+        let is_change = order.waits_for_a_change();
+        let is_entry = order.created().purpose == OrderPurpose::Entry;
+        let is_unnamed = is_entry && is_change && !self.is_named(order_id);
+        is_unnamed.then(|| turn.not_ready("it has not named this order yet since it is back"))
     }
 
     /// Why nothing new is bought in a contract until somebody has cleared it up (09 §6, 13 §1).
@@ -822,9 +871,56 @@ impl Account {
         reference: VenueContractRef,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        let (new, series) = match self.judged(intent, reference, turn) {
+            Ok(taken) => taken,
+            Err(reason) => {
+                turn.refuse(reason);
+                return Ok(());
+            }
+        };
+        let contract_id = new.contract.contract_id.clone();
+        let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
+        let planned = trade::planned(trade_id, self.account.clone(), intent);
+        let created = (self.orders).create(trade_id, Some(planned.clone()), new, turn)?;
+        if let Some(order_id) = created {
+            self.trades.enter(planned, contract_id, series);
+            if let Entry::Strategy { proposal, .. } = &intent.entry {
+                let time = Duration::from_secs(proposal.entry.timeout_s.into());
+                self.orders.gives_time_to_fill(order_id, time);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the account would not take this entry now. Nothing comes of the question.
+    pub(crate) fn would_refuse(
+        &self,
+        intent: &Intent,
+        reference: VenueContractRef,
+        (ts_ns, mono_ns): (TsNs, MonoNs),
+        wiring: &mut Wiring,
+    ) -> Option<Reason> {
+        let turn = Turn {
+            account: self.account.clone(),
+            ts_ns,
+            mono_ns,
+            command: None,
+            wiring,
+            asked: self.asked,
+            step: Step::default(),
+        };
+        self.judged(intent, reference, &turn).err()
+    }
+
+    /// The order that an approved entry becomes, or what the account has against it.
+    fn judged(
+        &self,
+        intent: &Intent,
+        reference: VenueContractRef,
+        turn: &Turn,
+    ) -> Result<(NewOrder, OptionSeries), Reason> {
         if let Some(reason) = self.reason_against(intent, turn) {
-            turn.refuse(reason);
-            return Ok(());
+            return Err(reason);
         }
         let (contract_id, series_version, price) = match &intent.entry {
             Entry::Strategy { proposal, .. } => (
@@ -840,16 +936,9 @@ impl Account {
         };
         let overlap = self.bound().overlap(&exposure);
         if let Some(reason) = overlap.or_else(|| self.set_apart(&exposure)) {
-            turn.refuse(reason);
-            return Ok(());
+            return Err(reason);
         }
-        let series = match (turn.wiring.series)(contract_id, series_version) {
-            Ok(series) => series,
-            Err(reason) => {
-                turn.refuse(reason);
-                return Ok(());
-            }
-        };
+        let series = (turn.wiring.series)(contract_id, series_version)?;
         let (version, strategy) = match &intent.entry {
             Entry::Strategy { proposal, .. } => (proposal.config.number, Some(&proposal.strategy)),
             Entry::Manual { config, .. } => (config.number, None),
@@ -861,8 +950,7 @@ impl Account {
             strategy,
         };
         if let Some(reason) = self.window.against(&held, &exposure, turn) {
-            turn.refuse(reason);
-            return Ok(());
+            return Err(reason);
         }
         let new = NewOrder {
             contract: OrderContract {
@@ -882,17 +970,10 @@ impl Account {
             without_list: self.trades.lacks_the_list(),
             expires_at: Some(intent.expires_at),
         };
-        let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
-        let planned = trade::planned(trade_id, self.account.clone(), intent);
-        let created = (self.orders).create(trade_id, Some(planned.clone()), new, turn)?;
-        if let Some(order_id) = created {
-            self.trades.enter(planned, contract_id.clone(), series);
-            if let Entry::Strategy { proposal, .. } = &intent.entry {
-                let time = Duration::from_secs(proposal.entry.timeout_s.into());
-                self.orders.gives_time_to_fill(order_id, time);
-            }
+        match self.orders.would_refuse(&new, turn) {
+            Some(reason) => Err(reason),
+            None => Ok((new, series)),
         }
-        Ok(())
     }
 
     /// What the account itself has against an approved entry. It can refuse one and never change it

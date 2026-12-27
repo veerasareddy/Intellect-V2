@@ -19,8 +19,7 @@ use intellect_core::reason::Reason;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    AckOutcome, CancelCause, NativeId, OrderMark, OrderPurpose, OrderState, OrderTerms,
-    UnknownCause,
+    AckOutcome, CancelCause, NativeId, OrderPurpose, OrderState, OrderTerms, UnknownCause,
 };
 use std::collections::BTreeMap;
 use std::mem;
@@ -60,10 +59,6 @@ pub(super) struct Facts {
     /// Whether that change is to more contracts than were in force when it was asked for, or than
     /// the order ended with. What the venue has shown since does not answer it.
     pub(super) is_increase: bool,
-    /// Whether the owner has asked for that change.
-    is_the_owners: bool,
-    /// The price that the engine has last put in force. A change of the owner leaves it.
-    pub(super) own_price: OrderPrice,
     /// What the RiskAuthority approved for the terms in force.
     approved: Approved,
     /// What it approved for a change that adds exposure. It counts from the record of the change
@@ -248,8 +243,6 @@ impl Known {
             least: created.terms,
             total: created.terms.qty.get(),
             total_before: 0,
-            is_the_owners: false,
-            own_price: created.terms.price,
             created,
             created_at,
             written_at: created_at,
@@ -337,7 +330,6 @@ impl Known {
                 }
                 // One between the least and the terms in force counts with these anyway.
                 it.is_increase = requested.terms.qty > it.terms.qty;
-                it.is_the_owners = requested.mark == Some(OrderMark::OwnerModify);
                 it.change = Some(requested.terms);
                 it.ids_before_change = it.host_ids.len();
                 it.has_changed = true;
@@ -347,9 +339,6 @@ impl Known {
                 it.learn(&replaced.host_ids);
                 it.lacks_new_id = it.host_ids.len() <= it.ids_before_change;
                 it.put_in_force(replaced.terms);
-                if !it.is_the_owners {
-                    it.own_price = replaced.terms.price;
-                }
                 it.least = replaced.terms;
                 it.total = replaced.terms.qty.get();
                 it.change = None;
@@ -461,9 +450,6 @@ impl Facts {
             total_before,
             change,
             is_increase,
-            // They say only what the protection wanted last.
-            is_the_owners: _,
-            own_price: _,
             approved,
             raised,
             // It says only what an execution without a price has cost.

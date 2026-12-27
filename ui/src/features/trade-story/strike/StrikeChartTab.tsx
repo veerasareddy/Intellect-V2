@@ -41,7 +41,7 @@ function Chart({ engines, list, contract, side }: ChartProps) {
       {data !== null && data.bars.length === 0 ? <p className={styles.note} role="status">There are no bars of this option yet.</p> : null}
       {bars === null || data === null || data.bars.length === 0 ? null : (
         <>
-          <CandleChart bars={bars} currency={list.currency} zone={list.zone} on={on} height={430} moxyHeight={150} shadeHistory />
+          <CandleChart bars={bars} currency={list.currency} on={on} height={430} moxyHeight={150} shadeHistory />
           <Counts origins={data.origins} side={side} />
         </>
       )}

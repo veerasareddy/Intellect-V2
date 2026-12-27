@@ -102,6 +102,42 @@ fn a_record_of_the_failed_commit_is_told_and_the_pages_go_on_after_the_resume() 
     inbox.end();
 }
 
+/// The first halt has its record when the journal fails, so the Resume brings none of it. A halt of
+/// the same cause after that is a new one, and so is the next failure of the journal.
+#[test]
+fn a_halt_after_the_resume_asks_the_owner_again_also_for_the_same_cause() {
+    let mut both = Both::new();
+    let inbox = Inbox::start(&both.bench);
+    // It is over at once, and its latch stays.
+    let halt = |both: &Both| {
+        both.bench.modes.halt(HaltCause::EngineHeartbeatAge);
+        both.bench.modes.healthy(HaltCause::EngineHeartbeatAge);
+    };
+    let asks = |both: &mut Both, n| {
+        both.settles();
+        let newest = inbox.of(HALTED).remove(0);
+        let waits = newest["waits_for_owner"] == true;
+        acknowledges(&inbox, n, &newest);
+        assert_eq!(inbox.of(HALTED)[0]["waits_for_owner"], false);
+        waits
+    };
+    halt(&both);
+    assert!(asks(&mut both, 900));
+    both.fails();
+    assert!(asks(&mut both, 901), "the journal has failed too");
+    assert_eq!(both.resumes(), Ok(()));
+    both.goes_on(20);
+    assert_eq!(inbox.of(HALTED)[0]["waits_for_owner"], false);
+
+    halt(&both);
+    assert!(asks(&mut both, 902), "it stands still again");
+    assert_eq!(both.resumes(), Ok(()));
+    both.goes_on(20);
+    both.fails();
+    assert!(asks(&mut both, 903), "the journal fails again");
+    inbox.end();
+}
+
 /// The acknowledgement had no record, so it is lost with the process and the owner is asked again,
 /// once. One from before the failure stays.
 #[test]

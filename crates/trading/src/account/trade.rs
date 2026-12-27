@@ -14,6 +14,7 @@ pub use replay::{Difference, Lent};
 use super::ladder::LadderSettings;
 use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
+use super::owner_target::OwnerTargets;
 use super::reconcile::Sync;
 use super::settlement::{self, Ending, Judged, Outcome, Part};
 use super::shield::ShieldSettings;
@@ -52,6 +53,8 @@ pub(super) struct Trades {
     /// The targets that a rule of a shield has moved. Only the shields write them, and after a
     /// restart they do so in the first step.
     pub(super) moved: BTreeMap<TradeId, MovedTarget>,
+    /// The targets that the owner has set. They count before those.
+    pub(super) owner_targets: OwnerTargets,
     /// The trades whose stop rules could not all be judged in this step. The shields write it anew
     /// in each.
     pub(super) unjudged: BTreeSet<TradeId>,
@@ -370,14 +373,19 @@ impl Trades {
         Ok(())
     }
 
-    /// The owner says that this sale was of this trade. It takes no more than the trade holds. The
-    /// rest stays open.
+    /// The owner says that this sale, or this outcome at expiry, was of this trade. It takes no more
+    /// than the trade holds. The rest stays open.
     pub(super) fn assign_sale(
         &mut self,
         key: &ExecKey,
         trade_id: TradeId,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        if let Some((exposure, part)) = self.part_named(key, trade_id, turn) {
+            self.positions.moved(&exposure);
+            // What is left for the others follows by arithmetic, in the same step.
+            return self.ends(&part, turn);
+        }
         let unknown = |kind: &str, id: String| {
             let evidence = [("kind", kind.to_owned()), ("id", id)];
             let evidence = evidence.map(|(name, text)| (name, EvidenceValue::Text(text)));
@@ -400,6 +408,23 @@ impl Trades {
         };
         self.assign(key, trade_id, open.min(held), turn)?;
         self.positions.reopened(&exposure, &self.ledger, turn)
+    }
+
+    /// The part of an outcome at expiry that this trade gets when the owner says so.
+    fn part_named(
+        &self,
+        key: &ExecKey,
+        trade_id: TradeId,
+        turn: &Turn,
+    ) -> Option<(ExposureKey, Part)> {
+        let share = self.ledger.get(trade_id).filter(|it| !it.is_over())?;
+        let (exposure, series) = (&share.id.exposure, &share.series);
+        if turn.ts_ns.0 < series.times.last_trade().0 {
+            return None;
+        }
+        let close = official_close(series, turn);
+        let part = settlement::named((key, trade_id), exposure, &self.ledger, series, close)?;
+        Some((exposure.clone(), part))
     }
 
     fn assign(
@@ -562,12 +587,7 @@ impl Trades {
             settlement::judge(exposure, &self.ledger, series, official_close(series, turn));
         let holders = self.ledger.holders(exposure);
         for part in &parts {
-            let follows = self.ledger.end(part);
-            turn.record_after(part.outcome.record, Some(part.trade_id), follows)?;
-            for (trade_id, entry) in self.ledger.charge_what_waited() {
-                turn.record_after(part.outcome.record, Some(trade_id), [entry])?;
-            }
-            self.deliver(part, turn)?;
+            self.ends(part, turn)?;
         }
         let left = self.ledger.holders(exposure);
         if left != holders {
@@ -582,6 +602,15 @@ impl Trades {
         self.positions
             .expired(exposure, unsettled, &self.ledger, turn)?;
         Ok(!parts.is_empty())
+    }
+
+    fn ends(&mut self, part: &Part, turn: &mut Turn) -> Result<(), IdError> {
+        let follows = self.ledger.end(part);
+        turn.record_after(part.outcome.record, Some(part.trade_id), follows)?;
+        for (trade_id, entry) in self.ledger.charge_what_waited() {
+            turn.record_after(part.outcome.record, Some(trade_id), [entry])?;
+        }
+        self.deliver(part, turn)
     }
 
     /// The stock that an end of this trade delivers.

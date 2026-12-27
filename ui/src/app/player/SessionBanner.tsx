@@ -2,6 +2,7 @@
 // that was not loaded. It stands outside the page, so it stays when a page breaks.
 import type { LoadedSession, Refusal } from '@/contract/types'
 import { etClock } from '@/shared/etTime'
+import { useCommandLock } from '@/shared/locks'
 import { usePlayer, type Player } from './context'
 import { EventsDrawer } from './EventsDrawer'
 import { CommandNotes, keepKeys, Notes } from './Notes'
@@ -14,6 +15,7 @@ const SHOWS_THE_DAY = ['Options', 'Trade Story', 'the chart and the chain on Man
 const EXAMPLES = `Only ${new Intl.ListFormat('en-US').format(SHOWS_THE_DAY)} show this day. Other trading figures are examples.`
 
 function Loaded({ player, loaded }: { player: Player; loaded: LoadedSession }) {
+  const lock = useCommandLock()
   return (
     <div className={styles.banner} role="region" aria-label="Loaded day" onKeyDown={keepKeys}>
       <p className={styles.line}>
@@ -23,7 +25,7 @@ function Loaded({ player, loaded }: { player: Player; loaded: LoadedSession }) {
       <div className={styles.buttons}>
         <button type="button" className={styles.button} onClick={() => { player.openDrawer(true) }}>Play and events</button>
         <a className={styles.link} href="#player">Sample day page</a>
-        <button type="button" className={styles.leave} disabled={player.busy} onClick={player.leave}>Leave</button>
+        <button type="button" className={styles.leave} {...lock(player.busy)}onClick={player.leave}>Leave</button>
       </div>
       <p className={styles.note}>{EXAMPLES}</p>
       {!player.drawer && <Notes player={player} />}

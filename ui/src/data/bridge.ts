@@ -8,37 +8,18 @@ import type {
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
-  StudioChange, DecisionRow, Decisions, Scanners, ScannersChange, Trade, Trades, Mode,
+  StudioChange, DecisionRow, Decisions, InstrumentQuote, Scanners, ScannersChange, Trade, Trades,
 } from '@/contract/types'
+import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './controlCalls'
 import { after, createLink, type After } from './link'
+import { MARKET_CALLS, type MarketQueries } from './marketCalls'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
 import { STORY_CALLS, type StoryQueries } from './storyCalls'
-
-// The market queries that the Options and Manual pages ask (19 §4), here in one block.
-import type {
-  BarsRequest, ChainRequest, ChartBars, Expiries, HistoryReadiness, InstrumentRequest, Intelligence,
-  InstrumentQuote, MarketContext, NoFields, OptionChain,
-} from '@/contract/types'
-const MARKET_CALLS = {
-  'market.expiries': 'market_expiries',
-  'market.chain': 'market_chain',
-  'market.bars': 'market_bars',
-  'market.history_readiness': 'market_history_readiness',
-  'market.intelligence': 'market_intelligence',
-  'market.context': 'market_context',
-} as const
-interface MarketQueries {
-  'market.expiries': { request: InstrumentRequest; answer: Expiries }
-  'market.chain': { request: ChainRequest; answer: OptionChain }
-  'market.bars': { request: BarsRequest; answer: ChartBars }
-  'market.history_readiness': { request: NoFields; answer: HistoryReadiness }
-  'market.intelligence': { request: InstrumentRequest; answer: Intelligence }
-  'market.context': { request: InstrumentRequest; answer: MarketContext }
-}
 
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
+  ...CONTROL_CALLS,
   ...MARKET_CALLS,
   ...STUDIO_CALLS,
   ...STORY_CALLS,
@@ -66,7 +47,7 @@ interface Queries extends MarketQueries, StudioQueries, StoryQueries {
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
   'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
-interface Commands extends StudioCommands {
+interface Commands extends ControlCommands, StudioCommands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'session.login': { body: SessionLogin; answer: SignedIn }
@@ -75,14 +56,14 @@ interface Commands extends StudioCommands {
   'config.apply': { body: ConfigApply; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
 }
-interface Topics {
+interface Topics extends ControlTopics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }
   studio: { snapshot: Definitions; delta: StudioChange }
   trades: { snapshot: Trades; delta: Trade }
   decisions: { snapshot: Decisions; delta: DecisionRow }
-  scanners: { snapshot: Scanners; delta: ScannersChange }; mode: { snapshot: Mode; delta: Mode }
+  scanners: { snapshot: Scanners; delta: ScannersChange }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }
 }
 type CommandBody = Commands[keyof Commands]['body']

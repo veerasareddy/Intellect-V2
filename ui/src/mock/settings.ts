@@ -24,7 +24,7 @@ const GROUPS: readonly { readonly key: string; readonly label: string; readonly 
     key: 'system', label: 'System',
     sections: [
       { key: 'alerts', label: 'Alerts', icon: '🔔', summary: 'Which alerts leave the app, how often, and what they may say. Connect Telegram and email under Connect.' },
-      { key: 'system', label: 'System & profile', icon: '⚙', summary: 'How the engine runs, updates and backups, and your name and time zone. Dry Run and going live are on the Dashboard.' },
+      { key: 'system', label: 'System & profile', icon: '⚙', summary: 'How the engine runs, updates and backups, and your name and time zone. Dry Run is in the top bar.' },
     ],
   },
 ]

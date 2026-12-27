@@ -2,6 +2,7 @@
 // The focus is on the way that changes nothing, also when another list takes the place of one.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { StopList as List } from '@/contract/types'
+import { useCommandLock } from './locks'
 import { StopList } from './StopList'
 import styles from './StopDialog.module.css'
 
@@ -71,6 +72,7 @@ export function StopDialog({ title, message, list, played, changed, busy, goOn, 
   const ref = useRef<HTMLDialogElement>(null)
   const stayRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
+  const lock = useCommandLock()
   const open = useShownLongEnough(list)
   useEffect(() => {
     const dialog = ref.current
@@ -98,7 +100,7 @@ export function StopDialog({ title, message, list, played, changed, busy, goOn, 
       </div>
       <div className={styles.actions}>
         <button type="button" ref={stayRef} className={styles.stay} disabled={busy} onClick={onStay}>{stay}</button>
-        {list !== null && <button type="button" className={styles.go} disabled={busy} aria-disabled={!open || undefined} onClick={go}>{goOn}</button>}
+        {list !== null && <button type="button" className={styles.go} {...lock(busy)}aria-disabled={!open || undefined} onClick={go}>{goOn}</button>}
       </div>
     </dialog>
   )

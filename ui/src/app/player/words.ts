@@ -1,5 +1,5 @@
 // How the player's figures read. It only writes what the engine sent in plainer form.
-import type { Fact, JournalEvent, LoadedSession, PlayedSession, PlayedWith } from '@/contract/types'
+import type { Fact, JournalEvent, LoadedSession, PlayedSession, PlayedWith, StopList } from '@/contract/types'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -9,6 +9,9 @@ function dayText(date: string): string {
   const name = MONTHS[Number(month) - 1]
   return name === undefined ? date : `${name} ${String(Number(day))}, ${String(year)}`
 }
+
+/** A row that is not simulated would be real, whatever was loaded. */
+export const simulatedOnly = (list: StopList): boolean => [...list.positions, ...list.orders].every((one) => one.simulated)
 
 /** The session as the owner reads it. The locked page is not told the date. */
 export function sessionName(session: string, date?: string): string {

@@ -14,19 +14,21 @@ use crate::types::identity::Id;
 use crate::types::studio::EvaluatedDefinition;
 use crate::types::text::{Masked, OptionSide, Text, Word};
 use crate::types::trading::{
-    Abandoned, ConfigReceipt, ContractQuote, HeldContract, OrderRoute, Receipt, ReceiptFigures,
-    ReceiptHistory, ReceiptLot, ReceiptStatus, Receipts, ResolvedSetting, SettingAdjustment,
-    StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult, TradeState, TradeStudy,
-    TradeTimeline, Trades, TradesRequest,
+    Abandoned, ConfigReceipt, ContractQuote, HeldContract, OrderRoute, OrderTrace, Receipt,
+    ReceiptFigures, ReceiptHistory, ReceiptLot, ReceiptStatus, Receipts, ResolvedSetting,
+    SettingAdjustment, StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult, TradeState,
+    TradeStudy, TradeTimeline, Trades, TradesRequest,
 };
 use intellect_core::calendar::{ClockTime, ZoneName};
 use intellect_core::contract::{ContractId, Holding};
-use intellect_core::enums::{Environment, VogOutcome};
-use intellect_core::event::ReceiptIssued;
+use intellect_core::enums::{Environment, OrderRole, Side, VogOutcome};
+use intellect_core::event::{Event, ReceiptIssued};
 use intellect_core::id::{DecisionId, OrderId, ReceiptId, TradeId, canonical_text};
+use intellect_core::market_types::Quote;
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Pct, Px, average_price};
+use intellect_core::reason::EvidenceValue;
 use intellect_core::scope::{AccountRef, VenueId};
-use intellect_core::signal_types::{ScannerRef, StrategyRef};
+use intellect_core::signal_types::{Gate, GateRecord, Judged, ScannerRef, StrategyRef};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{self, OrderMark, ReceiptReturn};
 use serde_json::Value;
@@ -558,6 +560,87 @@ fn config_receipt(row: ConfigReceiptRow) -> ConfigReceipt {
         waiting: row.waiting,
         adjustments: adjustments.collect(),
     }
+}
+
+/// Whether the owner has sent the order from its checks. Of a quick order nobody knows what the page
+/// has shown.
+fn has_seen_the_checks(gates: &[GateRecord]) -> bool {
+    gates.iter().any(|it| {
+        let consent = it.values.get("consent");
+        let is_token = |it: &EvidenceValue| matches!(it, EvidenceValue::Text(it) if it == "TOKEN");
+        it.gate == Gate::IntentValid && consent.is_some_and(is_token)
+    })
+}
+
+/// The answer to `orders.trace` (17b L-26). `None`: there is no such order.
+///
+/// The Decision has the last quote that is recorded before the send. The one of the release is not
+/// in the journal, so the page is not told of another one.
+pub fn order_trace(
+    moment: &Moment<'_>,
+    order_id: &OrderId,
+    around: &dyn Around,
+    at: &dyn Fn(Quote, TsNs) -> ContractQuote,
+) -> Result<Option<OrderTrace>> {
+    let Some(order) = moment.order(order_id)? else {
+        return Ok(None);
+    };
+    let rows = Rows::of_trade(moment, &order.trade_id)?.unwrap_or_default();
+    let is_entry = order.role == OrderRole::Entry;
+    let decision_id = rows.decision_id().filter(|_| is_entry);
+    let decision = decision_id
+        .map(|id| moment.recorded_decision(&id))
+        .transpose()?;
+    let (mut shown, mut checked) = (None, None);
+    if let Some((decided, decision)) = decision.flatten() {
+        let was_shown = has_seen_the_checks(&decision.gates);
+        match decision.judged {
+            Judged::Manual(ticket) => {
+                // A token holds only while the quote is the one that was shown (REQ-API-006).
+                shown = was_shown.then(|| at(ticket.market.quote, decided));
+                checked = Some(at(ticket.market.quote, decided));
+            }
+            Judged::Signal { proposal, .. } => {
+                checked = proposal.map(|it| at(it.market.quote, decided));
+            }
+        }
+    }
+    let marketable = order
+        .limit_px
+        .and_then(|limit| match (order.side, &checked) {
+            (Side::Buy, Some(quote)) => Some(limit >= quote.ask.as_ref()?.0),
+            (Side::Sell, Some(quote)) => Some(limit <= quote.bid.as_ref()?.0),
+            (_, None) => None,
+        });
+    let mut native_contract = String::new();
+    let mut events = Vec::new();
+    for (_, record) in moment.records_of(&order.trade_id)? {
+        let event = journal_event(&record, around.time_with_ms(record.ts_ns));
+        if event.order_id.as_ref().is_none_or(|id| id.0 != *order_id) {
+            continue;
+        }
+        if let Event::OrderCreated(created) = &record.event {
+            created
+                .contract
+                .reference
+                .native_id()
+                .clone_into(&mut native_contract);
+        }
+        events.push(event);
+    }
+    let seen = Seen {
+        rows: &rows,
+        around,
+        view: None,
+    };
+    Ok(Some(OrderTrace {
+        order: seen.order(&order)?,
+        shown,
+        checked,
+        native_contract,
+        marketable,
+        events,
+    }))
 }
 
 /// The option of the trade and the window of its bars, from the first fill to the last one.

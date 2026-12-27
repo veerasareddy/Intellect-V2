@@ -32,7 +32,7 @@ export function WorkstationDialogs({ data, market, chain, contract, strip,sessio
       <OrderConfirm staged={flow.staged} route={data.route} currency={data.currency} label={option?.label ?? ''} busy={flow.busy} notice={flow.notice} onConfirm={flow.commit} onCancel={flow.cancel} />
       <ConflictDialog conflict={sw.conflict} busy={sw.switching !== null} onConfirm={sw.confirm} onCancel={sw.cancel} />
       <StripDialogs action={actions.action} busy={actions.busy} real={data.route.real_money} positions={strip?.summary.positions ?? 0} orders={strip?.summary.working_orders ?? 0} onConfirm={actions.confirm} onClose={actions.dismiss} />
-      <StrikeChartModal open={strikeChart} market={market} chain={chain} symbol={data.symbol} currency={data.currency} zone={data.zone} contract={contract} onClose={() => { onStrikeChart(false) }} />
+      <StrikeChartModal open={strikeChart} market={market} chain={chain} symbol={data.symbol} currency={data.currency} contract={contract} onClose={() => { onStrikeChart(false) }} />
       <LegendDialog open={legend} onClose={() => { onLegend(false) }} />
     </>
   )

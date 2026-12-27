@@ -353,7 +353,7 @@ impl Entry<'_> {
         entry: &EntryRules,
         exit: &ExitRules,
     ) -> TradeProposal {
-        let market = self.market(market);
+        let market = entry_market(market, self.state, Some(self.strike));
         TradeProposal {
             decision_id: by.decision_id,
             strategy: by.strategy,
@@ -373,23 +373,29 @@ impl Entry<'_> {
             market,
         }
     }
+}
 
-    fn market(&self, market: &MarketSnapshot) -> EntryMarket {
-        let underlying = self.state.last.map(|last| last.value.price);
-        let strikes = self.state.chain.iter().flat_map(|chain| &chain.contracts);
-        let strikes = strikes.map(|strike| strike.contract.strike());
-        let atm_strike = underlying.and_then(|price| {
-            strikes.min_by_key(|strike| (strike.micros().abs_diff(price.micros()), *strike))
-        });
-        EntryMarket {
-            at: market.at,
-            underlying,
-            atm_strike,
-            quote: self.strike.quote,
-            greeks: self.strike.greeks,
-            vix: vix(market),
-            figures: self.state.figures,
-        }
+/// What an entry in this contract is decided on, whoever decides it. Without a state of the contract
+/// it has no quote.
+pub fn entry_market(
+    market: &MarketSnapshot,
+    instrument: &InstrumentState,
+    contract: Option<&OptionState>,
+) -> EntryMarket {
+    let underlying = instrument.last.map(|last| last.value.price);
+    let strikes = instrument.chain.iter().flat_map(|chain| &chain.contracts);
+    let strikes = strikes.map(|strike| strike.contract.strike());
+    let atm_strike = underlying.and_then(|price| {
+        strikes.min_by_key(|strike| (strike.micros().abs_diff(price.micros()), *strike))
+    });
+    EntryMarket {
+        at: market.at,
+        underlying,
+        atm_strike,
+        quote: contract.map_or_else(Default::default, |it| it.quote),
+        greeks: contract.and_then(|it| it.greeks),
+        vix: vix(market),
+        figures: instrument.figures,
     }
 }
 

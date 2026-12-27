@@ -348,6 +348,53 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 assert_eq!(code(&send(with(PASSWORD))), "UNKNOWN_ID");
                 continue;
             }
+            "positions.flatten_all" => {
+                let found = send(json!({}));
+                assert_eq!(found["left_out"], json!([]));
+                json!({"command_id": found["command_id"]})
+            }
+            // Without a session no account has a capital (30 §3).
+            "orders.preflight" | "orders.place" => {
+                let mut ticket = json!({
+                    "account": "sim:paper:RUN1", "contract": "SPXW:SPX:20270310:5900:C",
+                    "side": "BUY", "qty": "1", "type": "LMT", "limit_px": "1.00",
+                    "target": {"enabled": false, "pct": "0"},
+                });
+                if operation.name == "orders.place" {
+                    ticket["quick"] = json!(true);
+                }
+                assert_eq!(code(&send(ticket)), "NO_EQUITY", "{}", operation.name);
+                continue;
+            }
+            "orders.cancel_all" => send(json!({})),
+            // There is no position and no order. Each is looked for, so it is not held up.
+            "orders.modify"
+            | "orders.cancel"
+            | "positions.limit_exit"
+            | "positions.flatten"
+            | "positions.set_policy"
+            | "positions.assign_execution"
+            | "orders.owner_resolution" => {
+                let id = "019b76da-a87b-7f5a-875c-0000000000ff";
+                let body = match operation.name {
+                    "orders.modify" => json!({"order_id": id, "limit_px": "1.00"}),
+                    "orders.cancel" => json!({"order_id": id}),
+                    "positions.limit_exit" => {
+                        json!({"trade_id": id, "price": {"limit_px": "1.00"}})
+                    }
+                    "positions.set_policy" => json!({"trade_id": id, "policy": "SYSTEM_MANAGED"}),
+                    "positions.assign_execution" => {
+                        json!({"trade_id": id, "exec_key": "sim:paper:RUN1:E1:1"})
+                    }
+                    "orders.owner_resolution" => json!({
+                        "kind": "ACKNOWLEDGE_RISK", "ack_text": "1", "order_id": id,
+                        "reauth": {"password": PASSWORD},
+                    }),
+                    _ => json!({"trade_id": id}),
+                };
+                assert_eq!(code(&send(body)), "UNKNOWN_ID", "{}", operation.name);
+                continue;
+            }
             other if other.starts_with("studio.") => {
                 let mut answer = send(studio::ready(&engine, n, other));
                 json!({"command_id": answer["command_id"].take()})

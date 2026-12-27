@@ -77,6 +77,38 @@ fn the_owner_closes_a_short_with_one_buy_for_all_of_it() {
     assert_eq!(held, Some(0));
 }
 
+/// What a flatten of all has left out is what was short then, whatever has become of it.
+#[test]
+fn a_short_that_was_bought_back_was_still_left_out_before() {
+    let mut trade = ordered();
+    trade.arrives(4);
+    let left_out = |trade: &Leaving, at: i64| {
+        let account = &trade.desk.account;
+        let open = |_, _| Ok("20261112".parse().unwrap());
+        account.left_out_at(TsNs(START + at), &open)
+    };
+    trade.desk.now = 5 * SECOND;
+    let before = trade.desk.now;
+    let now = left_out(&trade, before);
+    let [(trade_id, Refusal::Because(reason))] = now.as_slice() else {
+        panic!("{now:?}");
+    };
+    assert_eq!(*trade_id, trade.trade());
+    assert_eq!(reason.code, ReasonCode::SellWouldExceedLong);
+    assert_eq!(reason.evidence["asked_qty"], EvidenceValue::Integer(2));
+
+    trade.desk.now += SECOND;
+    trade.does(heard_of(fill(4, "B", 2, 50, trade.desk.now / SECOND)));
+    assert_eq!(left_out(&trade, before).len(), 1);
+    assert_eq!(left_out(&trade, trade.desk.now), []);
+    // After the close there was nothing to sell.
+    let closed = left_out(&ordered(), CLOSE);
+    assert!(
+        matches!(closed.as_slice(), [(_, Refusal::NoTrade(_))]),
+        "{closed:?}"
+    );
+}
+
 const RUNG_TIME: i64 = 10 * SECOND;
 
 fn exposure_of(trade: &Leaving) -> ExposureKey {

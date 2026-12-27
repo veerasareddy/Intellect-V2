@@ -132,7 +132,7 @@ export function ConfigPage() {
   const ready = feed.state === 'ready' ? feed : null
   return (
     <div className={styles.page}>
-      <PageHeader title="Configuration Console" environment={ready?.value.environment} subtitle={ready ? `Editing ${ready.value.environment} · every section saves together` : 'Connecting…'}>
+      <PageHeader title="Configuration Console" subtitle={ready ? `Editing ${ready.value.environment} · every section saves together` : 'Connecting…'}>
         {ready ? <Chip tone={ready.stale ? 'warn' : 'live'}>{ready.stale ? 'Settings STALE' : 'Settings LIVE'}</Chip> : null}
       </PageHeader>
       {feed.state === 'failed' ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The settings could not be loaded. The page tries again every few seconds. Nothing on this screen is a guess.</div> : null}

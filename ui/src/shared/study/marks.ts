@@ -14,7 +14,7 @@ function arrows(s: StudyView, priceOf: (f: StudyFill) => number | null): Mark[] 
     const at = priceOf(f)
     if (at === null) return []
     const why = i === lastSell && s.exit !== null ? ` · ${exitView(s.exitReason).label}` : ''
-    return [{ t: f.t, price: at, kind: f.side === 'BUY' ? 'ENTRY' as const : 'EXIT' as const, title: `${f.side} ${String(f.qty)} @ ${price(at)} at ${clockSeconds(f.t, s.zone)}${why}` }]
+    return [{ t: f.t, price: at, kind: f.side === 'BUY' ? 'ENTRY' as const : 'EXIT' as const, title: `${f.side} ${String(f.qty)} @ ${price(at)} at ${clockSeconds(f.t)} ET${why}` }]
   })
 }
 

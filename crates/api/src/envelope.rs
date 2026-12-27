@@ -237,6 +237,15 @@ impl From<Reason> for Refusal {
     }
 }
 
+impl From<Refusal> for ShownReason {
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            reason_code: refusal.reason_code,
+            message: refusal.message,
+        }
+    }
+}
+
 impl From<Reason> for ShownReason {
     fn from(reason: Reason) -> Self {
         Self::new(reason.code, &in_json(reason.evidence))

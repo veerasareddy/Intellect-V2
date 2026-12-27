@@ -375,6 +375,7 @@ mod tests {
             terms: created().terms,
             mark,
             reservation: usd(4_000),
+            adds_exposure: None,
         })
     }
 

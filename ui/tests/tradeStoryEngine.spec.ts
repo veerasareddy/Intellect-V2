@@ -64,6 +64,66 @@ test('the figures of a played day count the dry run, and its trade opens with it
   await expect(study).toBeHidden()
 })
 
+test('every tab, filter and story of the page can be used while the engine link is lost, and only the bar asks for the positions', async ({ page, engine }) => {
+  test.slow()
+  const replay = await engine.play('trade-story')
+  const answers = replay.call.bind(replay)
+  // The shell keeps one subscription of the window to a topic, so a second one would end the first.
+  const followed = new Set<string>()
+  const wrong: string[] = []
+  replay.call = (command, request) => {
+    const line = request as { op?: string; topics?: string[] }
+    for (const topic of line.topics ?? []) {
+      if (line.op === 'subscribe' && followed.has(topic)) wrong.push(topic)
+      if (line.op === 'subscribe') followed.add(topic)
+      else followed.delete(topic)
+    }
+    if (line.op?.startsWith('positions.') === true) wrong.push(line.op)
+    return answers(command, request)
+  }
+  await playedDay(page)
+  await page.goto('/#trade-center?tab=story')
+  await expect(page.getByText('$116.70').first()).toBeVisible()
+  await page.evaluate(() => { (window as unknown as { replaySilent: boolean }).replaySilent = true })
+  await expect(page.locator('[data-link="lost"]')).toBeVisible({ timeout: 15_000 })
+
+  // Nothing on the page sells, cancels or opens, so the lost link locks nothing of it.
+  const main = page.locator('main')
+  const tabs = main.getByRole('tablist', { name: 'Trade Story' })
+  const isFree = async (): Promise<void> => {
+    await expect(main.getByTitle('The engine link is lost.').and(main.locator('fieldset'))).toHaveCount(0)
+    for (const one of await main.getByRole('group', { name: 'Filters' }).locator('input, select').all()) await expect(one).toBeEnabled()
+  }
+  for (const name of ['Decisions', 'Strike chart', 'Trade List', 'Story']) {
+    await tabs.getByRole('tab', { name, exact: true }).click()
+    await expect(tabs.getByRole('tab', { name, exact: true })).toHaveAttribute('aria-selected', 'true')
+    await isFree()
+  }
+  await tabs.getByRole('tab', { name: 'Trade List', exact: true }).click()
+  const filters = main.getByRole('group', { name: 'Filters' })
+  await filters.getByLabel('Direction').selectOption('PUT')
+  await expect(filters.getByLabel('Direction')).toHaveValue('PUT')
+  await filters.getByRole('button', { name: '✕ Clear' }).click()
+  await expect(filters.getByLabel('Direction')).toHaveValue('')
+
+  await tabs.getByRole('tab', { name: 'Story', exact: true }).click()
+  await page.getByLabel('Search trades').fill(TRADE)
+  await page.getByRole('button', { name: 'Search' }).click()
+  await expect(page).toHaveURL(new RegExp(`trade=${TRADE}`))
+  await page.getByRole('button', { name: 'Study the charts' }).click()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '← Back to Story' }).click()
+  await expect(page.getByLabel('Search trades')).toBeVisible()
+  expect([...followed]).toEqual(expect.arrayContaining(['mode', 'positions', 'trades']))
+  // The bar goes on with its topics, also the one that the page read too, when the page is left.
+  await page.goto('/#portfolio')
+  await expect.poll(() => [...followed]).not.toContain('trades')
+  expect([...followed]).toEqual(expect.arrayContaining(['mode', 'positions', 'safety', 'system']))
+  expect(wrong).toEqual([])
+  // A filter that was not recorded has no answer, and that is no matter here.
+  replay.misses.length = 0
+})
+
 test('a day without a trade shows each reason in words, and says where the market was not recorded', async ({ page, engine }) => {
   await engine.play('trade-story-no-trade')
   await playedDay(page)

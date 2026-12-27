@@ -77,6 +77,7 @@ fn send_a_change(from: OrderState) {
         terms: new,
         mark: None,
         reservation: usd(sums.2),
+        adds_exposure: Some(false),
     });
     assert_eq!(only_records(&step), [requested]);
     assert_eq!(desk.state(order_id), from);
@@ -122,8 +123,9 @@ fn a_change_of_a_sell_has_its_mark_and_counts_from_its_record_on() {
     let requested = Event::OrderReplaceRequested(OrderReplaceRequested {
         order_id,
         terms: terms(Side::Sell, 8, 160),
-        mark: Some(OrderMark::OwnerModify),
+        mark: Some(OrderMark::FillProtection),
         reservation: usd(0),
+        adds_exposure: Some(false),
     });
     assert_eq!(only_records(&step), [requested]);
     assert_eq!(desk.sums(order_id), (0, 8, 0));

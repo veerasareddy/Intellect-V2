@@ -59,6 +59,7 @@ fn t_rsk_005_a_raise_holds_the_higher_amount_from_its_record_on() {
         terms: terms(Side::Buy, 5, 130),
         mark: None,
         reservation: usd(520),
+        adds_exposure: Some(true),
     });
     assert_eq!(only_records(&step), [requested]);
     assert_eq!(desk.sums(order_id), (1, 4, 520));

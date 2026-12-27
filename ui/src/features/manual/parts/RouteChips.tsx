@@ -3,8 +3,7 @@ import styles from './RouteChips.module.css'
 interface Props { readonly data: Manual; readonly onBroker: (id: string | null) => void; readonly onLegend: () => void }
 /**
  * Where a manual order goes (REQ-UI-050), in the page header: any connected broker can be chosen for this order (the order broker set in
- * Config is the starting choice, and the engine's own orders always use it), LIVE in red when it is real money, and a Dry Run chip that says
- * what Dry Run covers: automated entries only. A manual order reaches the broker either way.
+ * Config is the starting choice, and the engine's own orders always use it), LIVE in red when it is real money. Dry Run is in the top bar.
  */
 export function RouteChips({ data, onBroker, onLegend }: Props) {
   const r = data.route
@@ -17,7 +16,6 @@ export function RouteChips({ data, onBroker, onLegend }: Props) {
         </select>
         {r.real_money ? <em>REAL MONEY</em> : null}{r.broker_connected ? null : <em>BROKER {r.venue_state}</em>}
       </span>
-      <span className={styles.dry} data-on={data.dry_run} title="Dry Run simulates automated entries only. A manual order is sent to the broker either way.">AUTO: Dry Run {data.dry_run ? 'ON' : 'OFF'} <i>(automated entries only)</i></span>
       <button type="button" className={styles.keys} onClick={onLegend} aria-label="Show keyboard shortcuts">⌨ Keys <kbd>?</kbd></button>
     </>
   )

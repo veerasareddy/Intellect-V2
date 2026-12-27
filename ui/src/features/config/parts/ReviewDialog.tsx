@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Applied, Edits, Review } from '@/data/settings'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import { useReviewSave } from '../useReviewSave'
 import styles from './Dialog.module.css'
@@ -64,6 +65,7 @@ export function ReviewDialog({ open, edits, engine, onClose, onSaved }: Props) {
   const ready = r.state.status === 'ready' ? r.state.review : null
   const problems = { ...Object.fromEntries((ready?.rows ?? []).flatMap((x) => (x.error === null ? [] : [[x.id, x.error] as const]))), ...r.refused }
   const blocked = isBlocked(ready, r.refused, engine)
+  const lock = useCommandLock()
   return (
     <dialog ref={ref} className={styles.dialog} aria-labelledby="review-title" onCancel={(e) => { e.preventDefault(); if (!r.saving) onClose(problems) }}>
       <h2 id="review-title" className={styles.title}>Review & save</h2>
@@ -74,7 +76,7 @@ export function ReviewDialog({ open, edits, engine, onClose, onSaved }: Props) {
       {Object.keys(edits).length === 0 ? null : <label className={styles.field}><span>Note for the history (optional)</span><input value={note} maxLength={120} onChange={(e) => { setNote(e.target.value) }} /></label>}
       <div className={styles.actions}>
         <button type="button" className={styles.cancel} onClick={() => { onClose(problems) }} disabled={r.saving}>Back to editing</button>
-        <button type="button" className={styles.submit} disabled={blocked || r.saving} onClick={() => { r.save(note) }}>{r.saving ? 'Saving…' : 'Save and apply'}</button>
+        <button type="button" className={styles.submit} {...lock(blocked || r.saving)}onClick={() => { r.save(note) }}>{r.saving ? 'Saving…' : 'Save and apply'}</button>
       </div>
     </dialog>
   )

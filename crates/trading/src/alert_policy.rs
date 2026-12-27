@@ -177,7 +177,8 @@ pub fn is_repeated(key: &str, cause: &str) -> bool {
 /// newer one.
 const UNCOVERED: &str = "uncovered";
 
-/// Whether a record can raise a CRITICAL alert. Such a one is never dropped for want of room.
+/// Whether a record can raise a CRITICAL alert, or is what one rests on. Such a one is never dropped
+/// for want of room.
 pub fn can_be_critical(event: &Event) -> bool {
     match event {
         Event::OrderCreated(created) => created.purpose == OrderPurpose::Unknown,
@@ -190,6 +191,8 @@ pub fn can_be_critical(event: &Event) -> bool {
             )
         }
         Event::OrderUnknown(_)
+        | Event::OrderAcked(_)
+        | Event::OrderResolvedOffPlatform(_)
         | Event::ExecutionConfirmed(_)
         | Event::AllocationChanged(_)
         | Event::ProtectionChanged(_)
@@ -208,6 +211,8 @@ pub struct AlertPolicy {
     cancels: HashMap<OrderId, CancelCause>,
     /// Why the broker refused a sell.
     refused: HashMap<OrderId, RejectClass>,
+    /// Orders that the owner has settled with the broker.
+    settled: HashSet<OrderId>,
     shields: HashMap<TradeId, ShieldState>,
     managed: HashMap<TradeId, Management>,
     /// Trades with an exit that is decided.
@@ -227,11 +232,21 @@ impl AlertPolicy {
                 vec![orphan(created)]
             }
             Event::OrderSubmitted(sent) => self.submitted(sent.order_id, known),
-            Event::OrderAcked(acked) => no_more_unknown(acked.order_id),
+            Event::OrderAcked(acked) => {
+                let mut wishes = no_more_unknown(acked.order_id);
+                // It works after all, so the word of the owner on it is void (08 T-FSM-255).
+                if self.settled.remove(&acked.order_id) {
+                    wishes.push(works_after_all(acked.order_id, known));
+                }
+                wishes
+            }
             Event::OrderReplaced(replaced) => no_more_unknown(replaced.order_id),
             Event::OrderNotAccepted(order) => no_more_unknown(order.order_id),
             Event::OrderOwnerAcknowledged(order) => no_more_unknown(order.order_id),
-            Event::OrderResolvedOffPlatform(order) => no_more_unknown(order.order_id),
+            Event::OrderResolvedOffPlatform(order) => {
+                self.settled.insert(order.order_id);
+                no_more_unknown(order.order_id)
+            }
             Event::OrderUnknown(order) if order.owner_acknowledged => Vec::new(),
             Event::OrderUnknown(order) => self.unknown(order, known),
             Event::OrderRejected(order) => {
@@ -769,6 +784,17 @@ fn came_back(order_id: OrderId, known: &Known) -> Wish {
         "An order for {what} works at the broker again, after it had ended. Intellect cancels it, \
          and until the broker confirms that, it can fill. Look at the orders in the app of your \
          broker"
+    );
+    event(LATE_FILL, AlertScope::Order(order_id), text)
+}
+
+fn works_after_all(order_id: OrderId, known: &Known) -> Wish {
+    let order = (known.order)(order_id);
+    let what = named(order.as_ref().and_then(|order| order.exposure.as_ref()));
+    let text = format!(
+        "An order for {what} that you had settled with your broker works there after all, so it \
+         can fill. Intellect counts it as an open order again. Look at the orders in the app of \
+         your broker, and cancel it on the Positions page if you do not want it"
     );
     event(LATE_FILL, AlertScope::Order(order_id), text)
 }

@@ -11,7 +11,6 @@ interface ChartProps {
   readonly market: Market
   readonly symbol: string
   readonly currency: string
-  readonly zone: string
   /** The contract of the engine's chain at the ticket's strike, when there is one. */
   readonly contract: Contract | null
   readonly onOpenStrike: () => void
@@ -33,7 +32,7 @@ export function PriceChart(p: ChartProps) {
   const frame = contract !== null && !CONTRACT_FRAMES.includes(timeframe) ? '2m' : timeframe
   return (
     <Panel title="Chart" headerRight={<><Source symbol={p.symbol} label={p.contract?.label ?? null} source={contract === null ? 'underlying' : 'contract'} onSource={setSource} />{p.contract ? <button type="button" className={styles.open} onClick={p.onOpenStrike} title="Open the chosen contract's chart, large">⤢ Strike chart</button> : null}</>} className={styles.panel} bodyClassName={styles.body}>
-      <EngineChart market={p.market} symbol={p.symbol} contractId={contract?.contractId ?? null} frame={frame} on={on} currency={p.currency} zone={p.zone} height={300} moxyHeight={90} onFrame={setTimeframe} onToggle={(key) => { setOn((o) => ({ ...o, [key]: !o[key] })) }} />
+      <EngineChart market={p.market} symbol={p.symbol} contractId={contract?.contractId ?? null} frame={frame} on={on} currency={p.currency} height={300} moxyHeight={90} onFrame={setTimeframe} onToggle={(key) => { setOn((o) => ({ ...o, [key]: !o[key] })) }} />
     </Panel>
   )
 }

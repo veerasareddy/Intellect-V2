@@ -6,7 +6,6 @@
   background: var(--bg-panel-flat);
   border-right: 1px solid var(--border);
 }
-.brand { margin-bottom: var(--space-3); color: var(--gold); font: 700 9px var(--font-mono); letter-spacing: 1.5px; }
 .item {
   display: flex; flex-direction: column; align-items: center; gap: var(--space-1);
   width: 62px; padding: var(--space-2) 0;

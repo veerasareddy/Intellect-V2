@@ -6,6 +6,8 @@ pub(crate) mod bench;
 mod exits;
 mod failing;
 mod link;
+mod manual;
+mod owner;
 mod planned_stop;
 mod release;
 mod view;

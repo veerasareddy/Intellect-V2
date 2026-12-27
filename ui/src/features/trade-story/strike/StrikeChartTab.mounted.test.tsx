@@ -73,7 +73,7 @@ afterEach(() => {
 
 const settle = () => new Promise((resolve) => { setTimeout(resolve) })
 const open = async (query = '') => {
-  const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(query), go: () => undefined, username: 'o', signOut: () => undefined }
+  const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(query), go: () => undefined }
   act(() => { root.render(<ShellContext.Provider value={shell}><StrikeChartTab /></ShellContext.Provider>) })
   await act(settle)
   await act(settle)

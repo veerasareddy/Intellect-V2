@@ -1,5 +1,6 @@
 import { useId, useState, type SyntheticEvent } from 'react'
 import type { DefinitionRow } from '@/contract/types'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import styles from '../Studio.module.css'
 import { restore } from './logic/actions'
@@ -16,6 +17,7 @@ export function RestoreDialog({ studio, row, disabled, onClose }: Props) {
   const [password, setPassword] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const alive = useAlive()
+  const lock = useCommandLock()
   const submit = (e: SyntheticEvent): void => {
     e.preventDefault()
     setProblem(null)
@@ -37,7 +39,7 @@ export function RestoreDialog({ studio, row, disabled, onClose }: Props) {
         {problem === null ? null : <p className={styles.problem} role="alert">{problem}</p>}
         <div className={styles.actions}>
           <button type="button" className={styles.quiet} onClick={onClose}>Cancel</button>
-          <button type="submit" className={styles.primary} disabled={disabled || password === ''}>Restore</button>
+          <button type="submit" className={styles.primary} {...lock(disabled || password === '', password === '' ? 'Type your password first.' : undefined)}>Restore</button>
         </div>
       </form>
     </dialog>

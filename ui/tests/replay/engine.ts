@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test as base, type Page } from '@playwright/test'
 import { createReplay, readRecording } from './replay'
+import { withBar } from './withBar'
 
 type Options = Parameters<typeof createReplay>[1] & {
   readonly late?: boolean
@@ -37,6 +38,8 @@ function shim(late: boolean) {
   // The heartbeat of the host (19 §5) is no part of a recording: it comes every 2 s on the channel
   // of the oldest subscription, and the call that answers it needs no exchange.
   setInterval(() => {
+    // A test sets `replaySilent` to stand for an engine that has ended.
+    if (page.replaySilent === true) return
     const [oldest] = channels.values()
     if (oldest !== undefined) send(oldest, { v: 1, kind: 'heartbeat', ts_ns: Date.now() * 1_000_000 })
   }, 2000)
@@ -63,7 +66,8 @@ function shim(late: boolean) {
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'))
 
 async function install(page: Page, recording: string | object, options?: Options) {
-  const replay = createReplay(readRecording(typeof recording === 'string' ? fixture(recording) : recording), options)
+  const exchanges = (typeof recording === 'string' ? fixture(recording) : recording) as Parameters<typeof withBar>[0]
+  const replay = createReplay(readRecording(withBar(exchanges)), options)
   await page.exposeFunction('replayCall', async (command: string, request: unknown) => {
     const reply = replay.call(command, request)
     await options?.before?.(command)

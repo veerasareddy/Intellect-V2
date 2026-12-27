@@ -216,26 +216,14 @@ impl<'a> Rails<'a> {
         let contract = &self.entry.contract;
         let nbbo = (self.sources.nbbo)(contract);
         let allowed = self.settings.risk_fat_finger_pct;
-        let is_kept = self.limit.zip(nbbo).is_some_and(|it| is_near(it, allowed));
-        let middle = nbbo.map(|(bid, ask)| Px::from_micros(bid.micros().midpoint(ask.micros())));
-        let price = |it: Option<Px>| it.map_or(EvidenceValue::Absent, EvidenceValue::Price);
-        let allowed = EvidenceValue::Percent(allowed);
         Check {
             name: "entry_limit",
             values: evidence([
                 ("entry_limit", price(self.limit)),
-                ("nbbo_middle", price(middle)),
-                ("entry_limit_distance", allowed.clone()),
+                ("nbbo_middle", price(middle(nbbo))),
+                ("entry_limit_distance", EvidenceValue::Percent(allowed)),
             ]),
-            refusal: (!is_kept).then(|| {
-                let evidence = [
-                    ("contract", EvidenceValue::Text(contract.to_string())),
-                    ("limit_price", price(self.limit)),
-                    ("reference", price(middle)),
-                    ("allowed_pct", allowed),
-                ];
-                Reason::new(ReasonCode::RiskFatFinger, evidence)
-            }),
+            refusal: too_far(contract, self.limit, nbbo, allowed),
         }
     }
 
@@ -255,6 +243,34 @@ impl<'a> Rails<'a> {
             refusal,
         }
     }
+}
+
+/// The row on the limit of an entry for its own: whoever sends an order of the owner asks it once
+/// more, on the bid and the ask of that moment (19 §4).
+pub fn too_far(
+    contract: &ContractId,
+    limit: Option<Px>,
+    nbbo: Option<(Px, Px)>,
+    allowed: Pct,
+) -> Option<Reason> {
+    let is_kept = limit.zip(nbbo).is_some_and(|it| is_near(it, allowed));
+    (!is_kept).then(|| {
+        let evidence = [
+            ("contract", EvidenceValue::Text(contract.to_string())),
+            ("limit_price", price(limit)),
+            ("reference", price(middle(nbbo))),
+            ("allowed_pct", EvidenceValue::Percent(allowed)),
+        ];
+        Reason::new(ReasonCode::RiskFatFinger, evidence)
+    })
+}
+
+fn middle(nbbo: Option<(Px, Px)>) -> Option<Px> {
+    nbbo.map(|(bid, ask)| Px::from_micros(bid.micros().midpoint(ask.micros())))
+}
+
+fn price(it: Option<Px>) -> EvidenceValue {
+    it.map_or(EvidenceValue::Absent, EvidenceValue::Price)
 }
 
 fn is_of(holding: &Holding, contract: &ContractId) -> bool {

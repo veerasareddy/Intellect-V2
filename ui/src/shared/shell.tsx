@@ -14,8 +14,6 @@ export interface Shell {
   readonly params: URLSearchParams
   /** Opens a page, optionally with query parameters. Same page + new params only changes the URL. */
   readonly go: (key: string, params?: Readonly<Record<string, string>>) => void
-  readonly username: string
-  readonly signOut: () => void
 }
 
 export const ShellContext = createContext<Shell | null>(null)

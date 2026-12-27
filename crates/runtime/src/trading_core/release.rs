@@ -65,11 +65,11 @@ impl Held {
                     (created.order_id, Leaves::Exit)
                 }
             },
-            // An entry has no mark. The record does not say whether its change adds exposure, so it
-            // counts as one that does.
-            Event::OrderReplaceRequested(asked) => match asked.mark {
-                None => (asked.order_id, Leaves::Entry(None)),
-                Some(_) => (asked.order_id, Leaves::Exit),
+            // A record that does not say whether it adds exposure counts as one that does. Only a
+            // sell of the engine has a mark.
+            Event::OrderReplaceRequested(asked) => match (asked.mark, asked.adds_exposure) {
+                (None, None | Some(true)) => (asked.order_id, Leaves::Entry(terms.take())),
+                (Some(_), _) | (None, Some(false)) => (asked.order_id, Leaves::Exit),
             },
             Event::OrderCancelRequested(asked) if !asked.is_wish => (asked.order_id, Leaves::Exit),
             _ => return None,
@@ -86,6 +86,15 @@ impl Held {
             creates,
             leaves,
         })
+    }
+
+    /// The row of 16 §7 that an entry stands in.
+    fn action(&self, terms: Option<&Terms>) -> Action {
+        match (self.creates, terms) {
+            (None, _) => Action::AddToEntry,
+            (Some(_), Some(terms)) if terms.is_the_owners() => Action::ManualEntry,
+            (Some(_), _) => Action::AutomatedEntry,
+        }
     }
 
     pub fn is_durable(&self, durable_seq: u64) -> bool {
@@ -236,13 +245,20 @@ impl Core {
         let gate = match &held.leaves {
             Leaves::Exit => None,
             Leaves::Entry(terms) => {
-                let gate = match modes.gate(Action::AutomatedEntry) {
+                let gate = match modes.gate(held.action(terms.as_deref())) {
                     Ok(gate) => gate,
                     Err(reason) => return Ok(Err(reason)),
                 };
-                let book = terms.as_ref().map(|terms| terms.book);
-                if book.is_some_and(|book| book != gate.automated_book()) {
-                    let cause = EvidenceValue::Text("DRY_RUN".to_owned());
+                let changed = terms.as_ref().and_then(|terms| {
+                    let (book, cause) = if terms.is_the_owners() {
+                        (gate.manual_book(), "MANUAL_ROUTE")
+                    } else {
+                        (gate.automated_book(), "DRY_RUN")
+                    };
+                    (terms.book != book).then_some(cause)
+                });
+                if let Some(cause) = changed {
+                    let cause = EvidenceValue::Text(cause.to_owned());
                     let code = ReasonCode::CancelledBeforeSend;
                     return Ok(Err(Reason::new(code, [("cause", cause)])));
                 }

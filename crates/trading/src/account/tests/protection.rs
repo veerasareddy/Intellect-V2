@@ -255,7 +255,7 @@ impl Guarded {
                 let number = orders.position(|id| *id == wanted.order_id).unwrap() + 1;
                 Some(format!("cancel {number} {}", wanted.cause))
             }
-            Event::OrderReplaceRequested(asked) if asked.mark != Some(OrderMark::OwnerModify) => {
+            Event::OrderReplaceRequested(asked) => {
                 self.held.push(record.event_id);
                 let mut orders = self.orders.iter();
                 let number = orders.position(|id| *id == asked.order_id).unwrap() + 1;
@@ -1172,13 +1172,17 @@ fn a_partial_exit_between_two_buys_does_not_change_the_mean() {
     assert_eq!(placed, ["sell 4 at 1.63", "OBLIGATED 4 0 4"]);
 }
 
-/// The owner has changed the price of the target in place. It stays until the price or the quantity
-/// that is wanted changes.
+/// The owner has changed the price of the target in place. It stays when another quantity is wanted
+/// (13 §5c, point 8).
 #[test]
-fn a_change_of_the_owner_stands_until_something_else_is_wanted() {
+fn a_change_of_the_owner_stands_when_the_quantity_changes() {
     let mut trade = Guarded::covered().in_place();
     let order_id = trade.orders[1];
-    let step = trade.desk.wants_changed(order_id, 4, 160);
+    let step = trade.desk.step(What::Change {
+        order_id,
+        qty: NonZeroU32::new(4).unwrap(),
+        price: OrderPrice::Limit(px(160)),
+    });
     trade.desk.step(What::Release(record_of(&step)));
     // While it waits for its answer, the order is not replaced.
     let waits = ["GAP 6 4 4: SELL_WOULD_EXCEED_LONG"];
@@ -1194,7 +1198,7 @@ fn a_change_of_the_owner_stands_until_something_else_is_wanted() {
     let settled = answered(order_id, ReportedStatus::Working, 0);
     assert_eq!(again.does(settled), ["COVERED 4 4 4"]);
     let more = trade.fills(1, "C", 2);
-    assert_eq!(more, ["change 2 to 6 at 1.50", "GAP 6 4 6"]);
+    assert_eq!(more, ["change 2 to 6 at 1.60", "GAP 6 4 6"]);
 
     // One that has not left is not taken back for that.
     let mut trade = Guarded::covered().in_place();
@@ -1211,7 +1215,8 @@ fn a_change_of_the_owner_stands_until_something_else_is_wanted() {
     });
     trade.fills(1, "B", 2);
     let step = trade.desk.wants_changed(trade.orders[1], 6, 150);
-    assert_eq!(trade.reads(&step), ["GAP 6 4 6: SESSION_CLOSED"]);
+    let said = ["change 2 to 6 at 1.50", "GAP 6 4 6: SESSION_CLOSED"];
+    assert_eq!(trade.reads(&step), said);
 }
 
 #[test]

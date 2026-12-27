@@ -168,10 +168,11 @@ const FIGURES_OF_THE_DAY: [&str; 3] = [
     r#"{"op":"stats.single","request":{"book":"DRY","days":7}}"#,
 ];
 
-/// The Trade Story page asks again when one of these has news, and lets them go when it is left.
+/// The Trade Story page asks again when one of these has news, and lets them go when it is left. The
+/// topic `mode` it shares with the top bar.
 const STORY_TOPICS: [&str; 2] = [
-    r#"{"op":"subscribe","topics":["trades","decisions","scanners","mode"]}"#,
-    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners","mode"]}"#,
+    r#"{"op":"subscribe","topics":["trades","decisions","scanners"]}"#,
+    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners"]}"#,
 ];
 
 /// What the Trade Story page asks before it knows an id.

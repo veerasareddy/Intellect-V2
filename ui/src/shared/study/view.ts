@@ -13,7 +13,6 @@ export interface StudyView {
   readonly direction: string
   readonly qty: number
   readonly currency: string
-  readonly zone: string
   readonly by: { readonly kind: 'HAND' | 'OUTSIDE' | 'SCANNER'; readonly scanner: string | null; readonly trigger: string | null }
   /** The result of the strike's own check; null when there was none. */
   readonly vog: string | null

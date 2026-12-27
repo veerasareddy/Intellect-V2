@@ -13,7 +13,6 @@ import { PerformanceTab } from './parts/PerformanceTab'
 import { useAnalytics } from './useAnalytics'
 import styles from './AnalyticsPage.module.css'
 type Section = 'performance' | 'context' | 'execution'
-const envLabel = (environment: string): string => (environment.toLowerCase().startsWith('live') ? 'LIVE' : 'PAPER')
 function Sections({ data }: { data: Analytics }) {
   const [section, setSection] = useState<Section>('performance')
   const tabs = [{ key: 'performance', label: 'Performance' }, { key: 'context', label: 'Timing and context' }, { key: 'execution', label: 'Execution' }] as const
@@ -51,7 +50,7 @@ export function AnalyticsPage() {
   const ready = feed.state === 'ready' ? feed : null
   return (
     <div className={styles.page}>
-      <PageHeader title="Analytics" environment={ready ? envLabel(ready.value.environment) : undefined} subtitle={ready ? `Updated ${etClock(ready.value.generated_at)}` : 'Connecting…'}>
+      <PageHeader title="Analytics" subtitle={ready ? `Updated ${etClock(ready.value.generated_at)}` : 'Connecting…'}>
         {ready ? <Chip tone={ready.stale ? 'warn' : 'live'}>{ready.stale ? 'Analytics feed STALE' : 'Analytics feed LIVE'}</Chip> : null}
       </PageHeader>
       <Body feed={feed} range={range} book={book} onRange={setRange} onBook={setBook} />

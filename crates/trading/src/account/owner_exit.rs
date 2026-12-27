@@ -7,16 +7,18 @@
 use super::buyback::is_buyback;
 use super::ladder::{Exit, is_closed, is_the_owners};
 use super::ledger::Allocation;
-use super::orders::Order;
 use super::protection::{is_protected, no_target, own_target, target_in, unknown};
 use super::shield::kind_in;
-use super::{Account, Refusal, Turn};
+use super::{Account, Closed, Refusal, Turn};
+use intellect_core::calendar::SessionDate;
 use intellect_core::enums::{Shield, Side};
 use intellect_core::event::Event;
 use intellect_core::id::{IdError, OrderId, TradeId};
 use intellect_core::num::{Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::UnderlyingId;
 use intellect_core::signal_types::OrderPrice;
+use intellect_core::time::TsNs;
 use intellect_core::trading_types::{CancelCause, Management, OrderMark, OrderPurpose, OrderState};
 
 /// The price of the owner's own limit exit.
@@ -40,6 +42,12 @@ pub enum Policy {
     },
 }
 
+/// Why the owner cannot sell it now: its session is closed.
+fn not_open(share: &Allocation, closed: Option<Closed>) -> Option<Refusal> {
+    let next_step = "Order the exit again when it opens.";
+    closed.map(|closed| Refusal::Because(closed.reason(share.series.underlying, next_step)))
+}
+
 impl Account {
     /// `positions.limit_exit`: one order for all that is open.
     pub(super) fn limit_exit(
@@ -60,7 +68,7 @@ impl Account {
         }
         let is_there = self.ladder.exit(trade_id).is_some_and(Exit::is_the_owners);
         if is_there || share.held() == 0 {
-            turn.refuse(self.exceeds(share, OrderMark::OwnerLimitExit));
+            turn.refuse(self.exceeds(share, share.held(), OrderMark::OwnerLimitExit));
             return Ok(());
         }
         let contract = share.id.exposure.holding.to_string();
@@ -76,13 +84,43 @@ impl Account {
     pub(super) fn flatten(&mut self, trade_id: TradeId, is_confirmed: bool, turn: &mut Turn) {
         match self.owners_exit(trade_id, turn) {
             Ok((share, _)) if share.held() < 0 => {
-                turn.refuse(self.exceeds(share, OrderMark::OwnerFlatten));
+                turn.refuse(self.exceeds(share, share.held(), OrderMark::OwnerFlatten));
             }
-            Ok((_, exit)) => {
+            Ok((share, exit)) => {
+                // It is the owner's word about what the broker has not named now. One that nothing
+                // asked for would sell after a link that is lost later, whatever was sold meanwhile.
+                let is_confirmed =
+                    is_confirmed && self.trades.lacks_the_position(&share.id.exposure);
                 (self.ladder).flattens(trade_id, exit, is_confirmed, &mut self.trades);
             }
             Err(refusal) => turn.step.refused = Some(refusal),
         }
+    }
+
+    /// What a flatten of all at that time has left out, each with its refusal. A refusal has no
+    /// record, so after a restart it is worked out from what each trade held then.
+    pub fn left_out_at(
+        &self,
+        at: TsNs,
+        session: &dyn Fn(UnderlyingId, TsNs) -> Result<SessionDate, Closed>,
+    ) -> Vec<(TradeId, Refusal)> {
+        let held = self.trades.ledger.all().map(|it| (it, it.held_at(at)));
+        let refused = held
+            .filter(|(_, held)| *held != 0)
+            .filter_map(|(share, held)| {
+                let trade_id = share.id.trade_id;
+                let is_over = at.0 >= share.series.times.last_trade().0;
+                let refusal = not_open(share, session(share.series.underlying, at).err())
+                    .or_else(|| is_over.then_some(Refusal::NoTrade(trade_id)))
+                    .or_else(|| {
+                        let is_short = held < 0;
+                        is_short.then(|| {
+                            Refusal::Because(self.exceeds(share, held, OrderMark::OwnerFlatten))
+                        })
+                    });
+                Some((trade_id, refusal?))
+            });
+        refused.collect()
     }
 
     /// An exit for this trade, when the owner can order one now.
@@ -91,11 +129,9 @@ impl Account {
         let share = share.filter(|share| !share.is_over());
         let exit = Exit::new(trade_id, &self.orders, &self.trades, turn);
         let (share, exit) = share.zip(exit).ok_or(Refusal::NoTrade(trade_id))?;
-        if let Err(closed) = (turn.wiring.session)(share.series.underlying, turn.ts_ns) {
-            let next_step = "Order the exit again when it opens.";
-            return Err(Refusal::Because(
-                closed.reason(share.series.underlying, next_step),
-            ));
+        let closed = (turn.wiring.session)(share.series.underlying, turn.ts_ns).err();
+        if let Some(refusal) = not_open(share, closed) {
+            return Err(refusal);
         }
         let has_more = || self.bound().entries_of(share).next().is_some();
         if is_closed(share, turn) || share.held() == 0 && !has_more() {
@@ -105,8 +141,8 @@ impl Account {
         }
     }
 
-    fn exceeds(&self, share: &Allocation, mark: OrderMark) -> Reason {
-        let asked = u32::try_from(share.held().unsigned_abs()).unwrap_or(u32::MAX);
+    fn exceeds(&self, share: &Allocation, held: i64, mark: OrderMark) -> Reason {
+        let asked = u32::try_from(held.unsigned_abs()).unwrap_or(u32::MAX);
         let purpose = OrderPurpose::Exit(mark);
         self.bound().no_room(share, purpose, asked, None)
     }
@@ -163,6 +199,7 @@ impl Account {
         };
         if share.management != management {
             let changed = share.is_managed_by(management);
+            (self.trades.owner_targets).is_managed_by(trade_id, &management);
             turn.record(Some(trade_id), Event::AllocationChanged(changed))?;
         }
         if let Management::UserManaged { target_pct } = management {
@@ -222,15 +259,23 @@ impl Account {
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         let order = self.orders.get(order_id).filter(|it| !it.has_ended());
-        let of_the_engine = order.map(Order::created).filter(|created| {
-            let is_other = matches!(created.purpose, OrderPurpose::Entry | OrderPurpose::Unknown);
-            !is_other && !is_the_owners(created.purpose)
+        let of_an_exit = order.filter(|order| {
+            let purpose = order.created().purpose;
+            !matches!(purpose, OrderPurpose::Entry | OrderPurpose::Unknown)
         });
-        let Some(created) = of_the_engine else {
+        let Some(order) = of_an_exit else {
             return self.orders.cancel(order_id, CancelCause::Owner, turn);
         };
+        let created = order.created();
         let trade_id = self.trades.chain(created.trade_id).last().copied();
         let trade_id = trade_id.unwrap_or(created.trade_id);
+        if is_the_owners(created.purpose) {
+            if let OrderPrice::Limit(price) = order.asked_terms().price {
+                let own = (order_id, price);
+                (self.ladder).withdraws_the_next(trade_id, own, &mut self.trades);
+            }
+            return self.orders.cancel(order_id, CancelCause::Owner, turn);
+        }
         let management = Management::UserManaged { target_pct: None };
         self.is_managed_by(trade_id, management, turn)
     }

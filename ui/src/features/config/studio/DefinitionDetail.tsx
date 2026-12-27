@@ -2,6 +2,7 @@ import { useState, type SyntheticEvent } from 'react'
 import { renameDefinition, type DefinitionDetail as Detail, type DefinitionRow } from '@/data/studio'
 import { etDateTime } from '@/shared/etTime'
 import { failureText } from '@/shared/failureText'
+import { useCommandLock } from '@/shared/locks'
 import { ScannerBuilder } from './builder/ScannerBuilder'
 import type { Result } from './lifecycle'
 import { StateBadge } from './StateBadge'
@@ -14,11 +15,12 @@ interface Props { readonly row: DefinitionRow; readonly scanners: readonly Defin
 const CAUSE: Readonly<Record<string, string>> = { TEMPLATE: 'starter', OWNER_EDIT: 'your edit', SCANNER_RETIRED: 'a scanner was deleted', ROLLBACK: 'rolled back', RESTORE: 'restored', IMPORT: 'imported' }
 function Rename({ row, onDone }: { row: DefinitionRow; onDone: (r: Result) => void }) {
   const [name, setName] = useState(row.name)
+  const lock = useCommandLock()
   const save = (e: SyntheticEvent): void => {
     e.preventDefault()
     void renameDefinition(row.id, name).then((r) => { onDone(r.ok ? { ok: true, text: 'Renamed. The name is the only thing that changed.' } : { ok: false, text: failureText(r.failure) }) })
   }
-  return <form className={styles.rename} onSubmit={save}><input aria-label="Name" value={name} maxLength={60} onChange={(e) => { setName(e.target.value) }} /><button type="submit" className={styles.quiet} disabled={name.trim() === row.name}>Rename</button></form>
+  return <form className={styles.rename} onSubmit={save}><input aria-label="Name" value={name} maxLength={60} onChange={(e) => { setName(e.target.value) }} /><button type="submit" className={styles.quiet} {...lock(name.trim() === row.name, name.trim() === row.name ? 'Type another name first.' : undefined)}>Rename</button></form>
 }
 function History({ detail }: { detail: Detail | null }) {
   const versions = detail?.versions ?? []
@@ -44,19 +46,20 @@ export function DefinitionDetail({ row, scanners, onChanged, onSelect, onBack }:
   const a = useActions(row, onChanged, onSelect)
   const feed = useDefinition(row.id, a.refresh)
   const detail = feed.state === 'ready' ? feed.value : null
+  const lock = useCommandLock()
   return (
     <article className={styles.detail} aria-label={row.name}>
       <header className={styles.detailHead}>
         <button type="button" className={styles.back} onClick={() => { onBack() }}>← All {row.kind === 'STRATEGY' ? 'strategies' : 'scanners'}</button>
         <div className={styles.titles}><h3>{row.name}</h3><StateBadge state={row.state} /><span className={styles.id}>{row.kind_label} · id {row.id}</span></div>
         <div className={styles.actions}>
-          {row.state === 'ACTIVE' ? <button type="button" className={styles.primary} disabled={a.busy} onClick={a.pause}>Pause</button> : null}
-          {row.state === 'PAUSED' ? <button type="button" className={styles.primary} disabled={a.busy} onClick={a.resume}>Resume</button> : null}
+          {row.state === 'ACTIVE' ? <button type="button" className={styles.primary} {...lock(a.busy)} onClick={a.pause}>Pause</button> : null}
+          {row.state === 'PAUSED' ? <button type="button" className={styles.primary} {...lock(a.busy)}onClick={a.resume}>Resume</button> : null}
           <details className={styles.menu}>
             <summary>More</summary>
             <div className={styles.menuBody}>
               <Rename key={row.name} row={row} onDone={a.done} />
-              <button type="button" className={styles.quiet} disabled={a.busy} onClick={a.copy}>Duplicate</button>
+              <button type="button" className={styles.quiet} {...lock(a.busy)} onClick={a.copy}>Duplicate</button>
             </div>
           </details>
         </div>

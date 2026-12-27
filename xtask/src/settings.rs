@@ -98,6 +98,7 @@ const BUILD: Build<'_> = Build {
         "sim.latency_ms",
         "backups.keep",
         "owner.session_hours",
+        "manual.preflight_token_ttl_s",
     ],
     remarks: &[
         ("scanner.{scanner}.cooldown_seconds", "; kept per contract"),

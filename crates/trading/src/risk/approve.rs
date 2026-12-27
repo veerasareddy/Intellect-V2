@@ -79,6 +79,15 @@ impl Seat {
         &self.account
     }
 
+    pub const fn book(&self) -> Book {
+        self.book
+    }
+
+    /// The account whose capital judges its entries.
+    pub const fn capital(&self) -> &AccountRef {
+        &self.capital
+    }
+
     /// As for the account: on an error it is gone. Every step goes through here, so none passes by
     /// the lowest equity since the last summary.
     pub fn step(self, input: Input, wiring: &mut Wiring) -> Result<(Self, Step), IdError> {
@@ -268,6 +277,13 @@ impl Approval<'_, ApprovedChange> {
 }
 
 impl Approval<'_, ApprovedIntent> {
+    /// Why its account would not take it now. Nothing is reserved by the question.
+    pub fn would_refuse(&self, reference: VenueContractRef, wiring: &mut Wiring) -> Option<Reason> {
+        let (now, intent) = (self.now, self.approved.intent());
+        let seat = self.seats.get(self.at)?;
+        (seat.account).would_refuse(intent, reference, (now.ts_ns, now.mono_ns), wiring)
+    }
+
     /// Gives it to its account, which reserves for it in the record of the order. The account can
     /// still refuse it.
     pub fn hand_over(

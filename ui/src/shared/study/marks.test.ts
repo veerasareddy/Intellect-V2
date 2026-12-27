@@ -8,7 +8,7 @@ const fills: StudyFill[] = [
   { t: '2026-11-12T15:43:05.000Z', side: 'SELL', qty: 2, price: 3.1, instrumentPrice: 5920 },
 ]
 const study = (over: Partial<StudyView> = {}): StudyView => ({
-  zone: 'America/Chicago', fills, exit: { t: fills[2]?.t ?? '', price: 3.1 }, exitReason: 'TARGET', ...over,
+  fills, exit: { t: fills[2]?.t ?? '', price: 3.1 }, exitReason: 'TARGET', ...over,
 } as StudyView)
 
 describe('the buy and sell arrows of a trade study', () => {
@@ -19,11 +19,11 @@ describe('the buy and sell arrows of a trade study', () => {
   })
 
   it('says the quantity, the price and the time to the second when pointed at, and for the last sell why the trade ended', () => {
-    expect(optionMarks(study()).map((m) => m.title)).toEqual(['BUY 1 @ 2.40 at 09:21:10', 'BUY 1 @ 2.50 at 09:21:40', 'SELL 2 @ 3.10 at 09:43:05 · Target'])
+    expect(optionMarks(study()).map((m) => m.title)).toEqual(['BUY 1 @ 2.40 at 10:21:10 ET', 'BUY 1 @ 2.50 at 10:21:40 ET', 'SELL 2 @ 3.10 at 10:43:05 ET · Target'])
   })
 
   it('gives no reason while the trade has not ended', () => {
-    expect(optionMarks(study({ exit: null })).at(-1)?.title).toBe('SELL 2 @ 3.10 at 09:43:05')
+    expect(optionMarks(study({ exit: null })).at(-1)?.title).toBe('SELL 2 @ 3.10 at 10:43:05 ET')
   })
 
   it('draws the instrument’s arrows at the instrument price recorded at each fill', () => {

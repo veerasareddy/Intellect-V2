@@ -2,6 +2,7 @@
 //! emergency log and simulated broker are the real ones. A commit fails by a record that contradicts
 //! the tables, and an append by the word of the test in the place of its "yes".
 
+mod by_hand;
 mod inbox;
 mod runs;
 

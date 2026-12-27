@@ -6,6 +6,7 @@ import { neighbourStrike, optionAt, pickByDelta } from './logic/chain'
 import { followOrder } from './logic/follow'
 import { buildRequest } from './logic/request'
 import { initialTicket, ticketReducer, type Right } from './logic/ticket'
+import { useLocks } from '@/shared/locks'
 import { useOrderFlow } from './useOrderFlow'
 import { usePreflight } from './usePreflight'
 /** What the owner has chosen and the contract it loads. The first strike is picked from the configured delta; after that only the owner changes it. */
@@ -36,7 +37,8 @@ export function useTicketSession(data: Manual, strip: Positions | null, onPlaced
   const request = built.ok ? built.request : null
   const preflight = usePreflight(request, facts.quoteKey)
   const tick = preflight.state.status === 'ready' ? preflight.state.result.quote.tick : facts.tick
-  const flow = useOrderFlow({ request, choices: built.ok ? built.choices : null, preflight, bid: facts.bid, tick, quick: ticket.quick && !data.route.real_money, armWindowS: data.defaults.arm_window_s, summary: `BUY ${facts.label ?? ''}`, onPlaced })
+  const lock = useLocks().opening(data.instruments.find((i) => i.selected)?.symbol ?? '')
+  const flow = useOrderFlow({ lock, request,choices: built.ok ? built.choices : null, preflight, bid: facts.bid, tick, quick: ticket.quick && !data.route.real_money, armWindowS: data.defaults.arm_window_s, summary: `BUY ${facts.label ?? ''}`, onPlaced })
   const buy = buyState({ built, state: preflight.state, contract: facts.label, busy: flow.busy, bid: facts.bid })
   const followed = flow.placed && strip ? followOrder(flow.placed, strip.orders, strip.positions) : null
   return { ticket, dispatch, option, contractId: facts.contractId, built, preflight, flow, buy, followed, pick, move }

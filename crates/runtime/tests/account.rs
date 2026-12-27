@@ -13,7 +13,7 @@ use intellect_core::id::{ConfigVersion, DecisionId, OrderId, SeededIds};
 use intellect_core::market_types::{
     FeedEpoch, HistoryState, OptionFigures, OptionState, Quote, QuoteSide, Timed,
 };
-use intellect_core::num::{CurrencyCode, Money, Px, Qty};
+use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::{EntryMarket, OrderPrice, Ticket};
@@ -26,7 +26,10 @@ use market::registry::Registry;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
-use trading::account::{Account, Input, LadderSettings, Refusal, Step, Waits, What, Wiring};
+use trading::account::{
+    Account, Input, LadderSettings, MaxHoldAction, Refusal, ShieldSettings, Step, Waits, What,
+    Wiring,
+};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent};
 
 const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -60,6 +63,23 @@ fn series(
 ) -> Result<OptionSeries, Reason> {
     let series = registry.series_version(id.underlying(), id.class(), id.expiry(), version);
     series.map_err(|refusal| refusal.reason())
+}
+
+fn a_shield() -> ShieldSettings {
+    let percent = |of: &str| of.parse::<Pct>().unwrap();
+    ShieldSettings {
+        hard_stop: percent("0.60"),
+        last_valid_hard_stop: None,
+        time_stop: Duration::from_secs(900),
+        time_stop_trail: percent("0.05"),
+        time_stop_negative_trail: percent("0.02"),
+        extension: Duration::from_secs(300),
+        extension_loss: None,
+        soft_stop: None,
+        max_hold: Duration::from_secs(3_600),
+        max_hold_action: MaxHoldAction::MarketSell,
+        stale_sell_gap: None,
+    }
 }
 
 struct Station {
@@ -162,7 +182,9 @@ impl Station {
                 rung_interval: Duration::from_secs(1),
                 reprices: 3,
             },
-            shield: &|_, _| panic!("the owner watches over these trades"),
+            // The owner watches over these trades. They are asked for all the same, because the
+            // owner reads what a hand-back would do.
+            shield: &|_, _| a_shield(),
             market_time: &|_, _, _| None,
             liquidation_offset: &|_| Duration::ZERO,
             holds_to_settlement: &|_| false,

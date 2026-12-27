@@ -114,7 +114,7 @@ registry! {
     LateFillWatchReleased = 13, version 1;
     OrderCancelRequested = 14, version 1;
     OrderCancelled = 15, version 1;
-    OrderReplaceRequested = 16, version 1;
+    OrderReplaceRequested = 16, version 2;
     OrderReplaced = 17, version 1;
     OrderExpired = 18, version 1;
     ExecutionConfirmed = 19, version 1;
@@ -553,7 +553,7 @@ mod tests {
             ("LateFillWatchReleased", 13, 1),
             ("OrderCancelRequested", 14, 1),
             ("OrderCancelled", 15, 1),
-            ("OrderReplaceRequested", 16, 1),
+            ("OrderReplaceRequested", 16, 2),
             ("OrderReplaced", 17, 1),
             ("OrderExpired", 18, 1),
             ("ExecutionConfirmed", 19, 1),

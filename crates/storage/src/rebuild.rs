@@ -669,6 +669,7 @@ mod tests {
             terms: terms(12, 400),
             mark: None,
             reservation: usd(4_800),
+            adds_exposure: Some(true),
         });
         let corrected = Event::ExecutionCorrected(ExecutionCorrected {
             now: filled(

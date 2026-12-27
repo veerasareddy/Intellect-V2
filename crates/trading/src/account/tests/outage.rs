@@ -181,6 +181,61 @@ fn a_change_that_waited_gives_way_to_a_later_one_while_the_venue_is_away() {
     }
 }
 
+/// The venue is back and has not said yet what became of the entry.
+fn is_back_without_a_word(desk: &mut Desk) {
+    desk.syncs = true;
+    desk.now += SECOND;
+    desk.step(connection(ConnectionChange::SignedIn));
+}
+
+/// The list of the venue comes, and the entry works as before.
+fn names(desk: &mut Desk, order_id: OrderId) {
+    let terms = desk.account.order(order_id).unwrap().terms();
+    desk.step(listed(vec![shown(order_id, ReportSource::Query, terms, 0)]));
+}
+
+/// It can have filled or ended meanwhile, and then the change would be one of nothing (ADR-0057).
+#[test]
+fn an_entry_is_changed_only_after_the_venue_has_named_it_again() {
+    let (mut desk, order_id) = cut_off(3_600);
+    desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    is_back_without_a_word(&mut desk);
+    let step = desk.wants_changed(order_id, 5, 120);
+    assert_eq!(step.refused, Some(Refusal::NotNow(order_id)));
+    assert_eq!(step.records, []);
+    names(&mut desk, order_id);
+    let step = desk.wants_changed(order_id, 5, 120);
+    assert_eq!(step.refused, None);
+    let step = desk.step(What::Release(record_of(&step)));
+    assert!(matches!(step.commands[..], [VenueCommand::Replace { .. }]));
+}
+
+/// The same for a change that was decided before the venue went away.
+#[test]
+fn a_change_from_before_the_outage_leaves_only_when_the_venue_has_named_the_entry() {
+    for is_named in [false, true] {
+        let (mut desk, order_id) = cut_off(3_600);
+        desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+        desk.step(connection(ConnectionChange::SignedIn));
+        let change = record_of(&desk.wants_changed(order_id, 5, 120));
+        desk.step(connection(ConnectionChange::Lost));
+        is_back_without_a_word(&mut desk);
+        if is_named {
+            names(&mut desk, order_id);
+        }
+        let step = desk.step(What::Release(change));
+        let is_sent = matches!(step.commands[..], [VenueCommand::Replace { .. }]);
+        assert_eq!(is_sent, is_named, "{step:?}");
+        if !is_named {
+            let Some(Refusal::Because(reason)) = step.refused else {
+                panic!("{:?}", step.refused);
+            };
+            assert_eq!(reason.code, ReasonCode::VenueNotReady);
+            assert_eq!(step.commands, []);
+        }
+    }
+}
+
 /// The cancel that waits is still wanted, so it does not give way.
 #[test]
 fn a_cancel_that_waited_does_not_give_way_to_a_change_while_the_venue_is_away() {

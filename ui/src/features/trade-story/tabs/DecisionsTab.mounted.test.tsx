@@ -73,7 +73,7 @@ const detail: DecisionDetail = {
 let root: Root
 let container: HTMLDivElement
 const go = vi.fn()
-const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(), go, username: 'o', signOut: () => undefined }
+const shell: Shell = { current: 'trade-center', items: [], params: new URLSearchParams(), go }
 
 beforeEach(() => {
   h.inside = true

@@ -22,12 +22,12 @@ function result(trade: Trade): StudyView['result'] {
   return { sign, text: `${amountText(trade.net)}${share === null ? '' : ` (${percentWritten(share)})`}` }
 }
 
-export function viewOf({ trade, vog, shield, target_pct: target, fills, currency, time_zone: zone, trigger, charts }: TradeStudy): StudyView {
+export function viewOf({ trade, vog, shield, target_pct: target, fills, currency, trigger, charts }: TradeStudy): StudyView {
   const contract = trade.contract
   const symbol = contract?.instrument ?? trade.other_contract ?? '—'
   return {
     symbol, contractLabel: contract === null ? symbol : `${symbol} ${String(Number(contract.strike))} ${contract.side === 'CALL' ? 'Call' : 'Put'}`,
-    direction: contract?.side ?? '', qty: Number(trade.qty), currency, zone,
+    direction: contract?.side ?? '', qty: Number(trade.qty), currency,
     by: { kind: BY[trade.origin], scanner: trade.scanner?.name ?? null, trigger },
     vog, shield, target: target === null ? null : `+${percentWritten(target, 0)}`,
     entry: moment(trade.opened, trade.entry_px), exit: moment(trade.closed, trade.exit_px), exitReason: trade.exit_reason, result: result(trade),

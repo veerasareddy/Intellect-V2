@@ -62,11 +62,9 @@ impl Broker {
     pub fn says(&mut self) -> Option<VenueEvent> {
         let event = self.sim.next_event()?;
         match &event.report {
-            VenueReport::Order(order) if order.terms.is_some() => {
-                if let Some(id) = order.ids.host_ids.last() {
-                    self.orders.insert(id.to_string(), order.clone());
-                }
-            }
+            VenueReport::Order(order) => self.keeps(order),
+            // What nobody was told while the connection was away stands only here.
+            VenueReport::Orders { orders, .. } => orders.iter().for_each(|it| self.keeps(it)),
             VenueReport::Positions {
                 answer_to: Some(_),
                 positions,
@@ -75,6 +73,14 @@ impl Broker {
             _ => {}
         }
         Some(event)
+    }
+
+    fn keeps(&mut self, order: &OrderReport) {
+        if let Some(id) = order.ids.host_ids.last()
+            && order.terms.is_some()
+        {
+            self.orders.insert(id.to_string(), order.clone());
+        }
     }
 
     /// Brings to the broker what was sent while the journal was where `has_left` allows. The rest is

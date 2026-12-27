@@ -1,6 +1,8 @@
 //! What raises an alert, what ends it, and what makes a later record of the same state worse.
 
 use super::*;
+use intellect_core::event::{OrderAcked, OrderResolvedOffPlatform};
+use intellect_core::trading_types::{AckOutcome, WorkingState};
 
 fn managed(target_pct: Option<Pct>) -> Management {
     Management::UserManaged { target_pct }
@@ -491,6 +493,46 @@ fn a_fill_after_the_end_of_its_trade_is_critical() {
         (LATE_FILL, AlertScope::Order(order_id()))
     );
     assert!(back.text.contains("it can fill"), "{}", back.text);
+}
+
+/// The owner had settled it with the broker, and the venue shows it working all the same.
+#[test]
+fn t_fsm_255_a_settled_order_that_works_after_all_is_told_once() {
+    let works = || {
+        Event::OrderAcked(OrderAcked {
+            order_id: order_id(),
+            outcome: AckOutcome::Works(WorkingState::Acked),
+            terms: OrderTerms {
+                side: Side::Buy,
+                qty: NonZeroU32::MIN,
+                price: OrderPrice::Limit("3.70".parse().unwrap()),
+                time_in_force: TimeInForce::Day,
+            },
+            host_ids: Vec::new(),
+            reservation: Money::from_micros(0, CurrencyCode::Usd),
+        })
+    };
+    let settled = Event::OrderResolvedOffPlatform(OrderResolvedOffPlatform {
+        order_id: order_id(),
+        broker_reference: "T-1".to_owned(),
+        note: String::new(),
+    });
+    assert!(can_be_critical(&settled) && can_be_critical(&works()));
+    let mut policy = AlertPolicy::default();
+    assert_eq!(
+        raised(&asks(&mut policy, Side::Buy, vec![works()])).len(),
+        0
+    );
+    let told = asks(&mut policy, Side::Buy, vec![settled, works()]);
+    let told = only(&told);
+    assert_eq!(told.key, LATE_FILL);
+    assert_eq!(told.scope, AlertScope::Order(order_id()));
+    assert!(told.text.contains("works there after all"), "{}", told.text);
+    // Later words on the same order say nothing new.
+    assert_eq!(
+        raised(&asks(&mut policy, Side::Buy, vec![works()])).len(),
+        0
+    );
 }
 
 /// A sale that nobody owns asks which trade it was. One that a trade has got since asks nothing.

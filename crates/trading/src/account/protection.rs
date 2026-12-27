@@ -295,8 +295,13 @@ impl Guard {
         let session = |at| (turn.wiring.session)(share.series.underlying, at).ok();
         // A day order ends with its session, also when the engine hears of it later (T-FSM-267).
         let is_its_time = session(order.created_at()) != session(turn.ts_ns);
-        let is_rejected = matches!(order.state(), OrderState::Rejected(_));
-        if is_rejected || order.state() == OrderState::Expired {
+        let is_lost = match order.state() {
+            OrderState::Rejected(_) | OrderState::Expired => true,
+            // Some venues call the end of a day order a cancel.
+            OrderState::Cancelled => is_its_time,
+            _ => false,
+        };
+        if is_lost {
             self.state = ProtectionState::Obligated { waits_for: None };
         }
         match protection_change::how_lost(order, is_its_time, turn)? {
@@ -371,9 +376,7 @@ impl Guard {
         let (required, working) = (required.get(), cover.working_qty());
         let is_worth_it = |new: &NewOrder| {
             let qty = new.terms.qty.get();
-            // The owner can have set the price that the engine wants by now.
-            let has_it = [cover.own_price(), cover.terms().price].contains(&new.terms.price);
-            let is_other = !has_it;
+            let is_other = cover.terms().price != new.terms.price;
             // Less than before is no gain, whatever its price.
             qty > working || is_other && qty == working
         };
@@ -688,15 +691,27 @@ impl<'a> View<'a, '_, '_> {
         self.covers().last()
     }
 
-    /// The rule that asks for the target as it is now.
+    /// Who asks for the target as it is now: the owner, or the rule that moved it last.
     fn mark(&self) -> OrderMark {
+        if self.of_the_owner().is_some() {
+            return OrderMark::OwnerModify;
+        }
         let moved = self.trades.moved.get(&self.share.id.trade_id);
         moved.map_or(OrderMark::FillProtection, |moved| moved.mark)
     }
 
+    fn of_the_owner(&self) -> Option<Px> {
+        self.trades.owner_targets.of(self.share.id.trade_id)
+    }
+
     /// The percentage comes from the trade and never from the settings (REQ-A-020), until a rule of
-    /// its shield moves the target (13 §4).
+    /// its shield moves the target (13 §4). A price of the owner's own stands, whatever the contracts
+    /// have cost since (13 §5c, point 8).
     fn target(&self) -> Result<Target, Reason> {
+        if let Some(price) = self.of_the_owner() {
+            let exact = price;
+            return Ok(Target { exact, price });
+        }
         let moved = self.trades.moved.get(&self.share.id.trade_id);
         let pct = moved.map(|moved| moved.pct).or(own_target(self.share));
         let pct = pct.ok_or_else(|| no_target(self.contract()))?;
@@ -775,7 +790,7 @@ impl Target {
 }
 
 /// The price that is so much above another one, and not a part of a micro-dollar below that.
-pub(super) fn above(paid: Px, pct: Pct) -> Option<Px> {
+pub fn above(paid: Px, pct: Pct) -> Option<Px> {
     const ONE: i128 = 1_000_000;
     let exact = i128::from(paid.micros()) * (ONE + i128::from(pct.micros()));
     let price = -(-exact).div_euclid(ONE);

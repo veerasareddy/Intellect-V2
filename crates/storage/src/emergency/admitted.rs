@@ -327,6 +327,7 @@ mod tests {
                 terms: terms(side),
                 mark,
                 reservation: trading::usd(0),
+                adds_exposure: Some(false),
             })
         };
         for (mark, lowers) in [

@@ -57,5 +57,7 @@ const CAUSES: Readonly<Record<string, string>> = {
   engine_heartbeat_age: 'the engine stood still',
   ledger_unbalanced_entries: 'the books do not balance',
 }
+export const causeText = (cause: NonNullable<StopList['halt']>['cause']): string => CAUSES[cause] ?? `unknown (${cause})`
+
 export const haltText = (halt: NonNullable<StopList['halt']>): string =>
-  `Trading is halted since ${etDateTime(halt.since)}: ${CAUSES[halt.cause] ?? `unknown (${halt.cause})`}.`
+  `Trading is halted since ${etDateTime(halt.since)}: ${causeText(halt.cause)}.`

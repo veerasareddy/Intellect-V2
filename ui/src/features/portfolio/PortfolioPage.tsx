@@ -25,10 +25,9 @@ function Chips({ system, stale }: { system: Portfolio['system']; stale: boolean 
     </>
   )
 }
-const envLabel = (environment: string): string => (environment.toUpperCase().startsWith('LIVE') ? 'LIVE' : 'PAPER')
 function Header({ portfolio, stale }: { portfolio: Portfolio | null; stale: boolean }) {
   return (
-    <PageHeader title="Portfolio & Risk" environment={portfolio ? envLabel(portfolio.system.environment) : undefined} subtitle={portfolio ? `Updated ${etClock(portfolio.generated_at)}` : 'Connecting…'}>
+    <PageHeader title="Portfolio & Risk" subtitle={portfolio ? `Updated ${etClock(portfolio.generated_at)}` : 'Connecting…'}>
       {portfolio ? <Chips system={portfolio.system} stale={stale} /> : null}
     </PageHeader>
   )

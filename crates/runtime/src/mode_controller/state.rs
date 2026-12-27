@@ -258,6 +258,11 @@ impl State {
         modes
     }
 
+    /// How many changes there were since the start. One that was taken back counts too.
+    pub const fn changes(&self) -> u64 {
+        self.next_ticket
+    }
+
     /// It waits from now on. `settle` hands it over.
     pub fn add(
         &mut self,
