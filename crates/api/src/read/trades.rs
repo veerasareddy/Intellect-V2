@@ -5,6 +5,7 @@ mod held;
 #[cfg(test)]
 mod tests;
 
+use held::held_in;
 pub use held::{AccountView, LiveExit, LivePosition};
 
 use crate::envelope::ShownReason;
@@ -13,15 +14,15 @@ use crate::types::identity::Id;
 use crate::types::studio::EvaluatedDefinition;
 use crate::types::text::{Masked, OptionSide, Text, Word};
 use crate::types::trading::{
-    Abandoned, ContractQuote, OrderRoute, Receipt, ReceiptFigures, ReceiptHistory, ReceiptLot,
-    ReceiptStatus, Receipts, StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult, TradeState,
-    TradeStudy, TradeTimeline, Trades, TradesRequest,
+    Abandoned, ContractQuote, HeldContract, OrderRoute, Receipt, ReceiptFigures, ReceiptHistory,
+    ReceiptLot, ReceiptStatus, Receipts, StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult,
+    TradeState, TradeStudy, TradeTimeline, Trades, TradesRequest,
 };
 use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::{Environment, VogOutcome};
 use intellect_core::event::ReceiptIssued;
 use intellect_core::id::{DecisionId, OrderId, ReceiptId, TradeId, canonical_text};
-use intellect_core::num::{CurrencyCode, Money, Multiplier, Pct, Px};
+use intellect_core::num::{CurrencyCode, Money, Multiplier, Pct, Px, average_price};
 use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::{ScannerRef, StrategyRef};
 use intellect_core::time::TsNs;
@@ -29,7 +30,9 @@ use intellect_core::trading_types::{self, OrderMark, ReceiptReturn};
 use std::collections::BTreeMap;
 use std::fmt;
 use storage::read::ReadError;
-use storage::read::trading::{ExecutionRow, Moment, OrderRow, ReasonRow, TradeRow, TradesAsked};
+use storage::read::trading::{
+    ExecutionRow, LotRow, Moment, OrderRow, ReasonRow, TradeRow, TradesAsked,
+};
 
 /// How many trades a page of `trades.list` has.
 const PAGE: usize = 100;
@@ -104,6 +107,8 @@ pub struct Rows {
     /// Of each trade, the oldest first.
     orders: BTreeMap<TradeId, Vec<OrderRow>>,
     executions: BTreeMap<TradeId, Vec<ExecutionRow>>,
+    /// Whatever is money or a quantity comes from these, and from no execution.
+    lots: BTreeMap<TradeId, Vec<LotRow>>,
     unassigned: Vec<ExecutionRow>,
     /// From the signal to the first fill.
     delays: BTreeMap<TradeId, u64>,
@@ -170,6 +175,10 @@ impl Rows {
                 executions.entry(trade_id).or_default().push(execution);
             }
         }
+        let mut lots = BTreeMap::<_, Vec<_>>::new();
+        for lot in moment.lots_of(&ids)? {
+            lots.entry(lot.trade_id).or_default().push(lot);
+        }
         let mut delays = BTreeMap::new();
         for trade in &trades {
             if let Some(delay) = moment.signal_to_fill_ms(trade)? {
@@ -181,6 +190,7 @@ impl Rows {
             trades,
             orders,
             executions,
+            lots,
             delays,
             names: moment.names()?,
             ..Self::default()
@@ -210,6 +220,10 @@ impl Rows {
     fn executions_of(&self, trade_id: TradeId) -> &[ExecutionRow] {
         self.executions.get(&trade_id).map_or(&[], Vec::as_slice)
     }
+
+    fn lots_of(&self, trade_id: TradeId) -> &[LotRow] {
+        self.lots.get(&trade_id).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The rows with what is around them, which makes the messages.
@@ -237,12 +251,13 @@ impl Seen<'_> {
 
     fn trade(&self, row: &TradeRow) -> Result<Trade> {
         let executions = self.rows.executions_of(row.trade_id);
+        let lots = self.rows.lots_of(row.trade_id);
         let receipt = counted(row);
         let holds = row.share.as_ref().is_some_and(|it| it.open_qty.get() != 0);
         let state = state_of(row)?;
         Ok(Trade {
             trade_id: Id(row.trade_id),
-            contract: self.contract_of(row).cloned().map(Into::into),
+            held: self.held_by(row),
             route: route_of(&row.account),
             book: Word(row.book),
             origin: Word(row.origin),
@@ -256,8 +271,8 @@ impl Seen<'_> {
             reconciling: row.share.as_ref().is_some_and(|share| share.reconciling),
             opened: row.opened.map(|at| self.around.time(at)),
             closed: row.closed.map(|at| self.around.time(at)),
-            qty: Text(opened_qty(executions)),
-            entry_px: entry_px(row, executions).map(Text),
+            qty: Text(opened_qty(lots)),
+            entry_px: entry_px(row, lots).map(Text),
             exit_px: receipt.and_then(|it| it.figures.exit_vwap).map(Text),
             exit_reason: (!holds)
                 .then(|| exit_mark(executions, self.rows.orders_of(row.trade_id)))
@@ -277,16 +292,15 @@ impl Seen<'_> {
         })
     }
 
-    /// The option of the trade. `None` before its first order, and for shares that were delivered.
-    fn contract_of<'b>(&'b self, row: &'b TradeRow) -> Option<&'b ContractId> {
-        match row.share.as_ref().map(|share| &share.exposure.holding) {
-            Some(Holding::Contract(contract)) => Some(contract),
-            Some(Holding::DeliveredStock(_)) => None,
-            None => {
-                let first = self.rows.orders_of(row.trade_id).first();
-                first.map(|order| &order.contract)
-            }
+    /// Before its first fill it is the option of its first order.
+    fn held_by(&self, row: &TradeRow) -> HeldContract {
+        if let Some(share) = &row.share {
+            return held_in(share);
         }
+        let first = self.rows.orders_of(row.trade_id).first();
+        first.map_or(HeldContract::none(), |order| {
+            HeldContract::option(order.contract.clone())
+        })
     }
 
     fn strategy(&self, it: &StrategyRef) -> EvaluatedDefinition {
@@ -386,7 +400,8 @@ impl Seen<'_> {
                 at: self.around.time_with_ms(it.at),
                 side: Word(it.side),
                 qty: Text(it.qty),
-                px: Text(it.px?),
+                // The ledger books nothing at a price below zero (09 §3).
+                px: Text(it.px.filter(|px| px.micros() >= 0)?),
                 // No record has it, and the close of a bar is another moment.
                 instrument_px: None,
             })
@@ -536,34 +551,34 @@ fn route_of(account: &AccountRef) -> OrderRoute {
     }
 }
 
-/// The executions that opened the trade: those of the side of its first one.
+/// The executions that opened the trade: those of the side of its first one. Only what no lot says
+/// is read from them.
 fn opening(executions: &[ExecutionRow]) -> impl Iterator<Item = &ExecutionRow> {
     let fills = || executions.iter().filter(|it| !it.is_expiry);
     let side = fills().next().map(|first| first.side);
     fills().filter(move |it| Some(it.side) == side)
 }
 
-fn opened_qty(executions: &[ExecutionRow]) -> u32 {
-    let qty: i64 = opening(executions).map(|it| it.qty.get()).sum();
-    u32::try_from(qty).unwrap_or(u32::MAX)
+fn opened_qty(lots: &[LotRow]) -> u32 {
+    let qty = lots.iter().map(|it| it.qty_open.get().unsigned_abs());
+    u32::try_from(qty.sum::<u64>()).unwrap_or(u32::MAX)
 }
 
 /// What was paid on the average, also for what is sold again. The receipt says the same.
-fn entry_px(row: &TradeRow, executions: &[ExecutionRow]) -> Option<Px> {
+fn entry_px(row: &TradeRow, lots: &[LotRow]) -> Option<Px> {
     let of_receipt = counted(row).and_then(|it| it.figures.entry_vwap);
-    of_receipt.or_else(|| average_of(executions))
+    of_receipt.or_else(|| average_of(lots))
 }
 
-/// The mean price of what has opened the trade, a half of a millionth upwards (09 §3), as the
-/// ledger has it.
-fn average_of(executions: &[ExecutionRow]) -> Option<Px> {
-    let parts = opening(executions).filter_map(|it| Some((it, it.px?)));
-    let (qty, paid) = parts.fold((0, 0), |(all, paid), (it, px)| {
-        let qty = i128::from(it.qty.get());
-        (all + qty, paid + qty * i128::from(px.micros()))
-    });
-    let average = (2 * paid + qty).checked_div_euclid(2 * qty)?;
-    i64::try_from(average).ok().map(Px::from_micros)
+/// The mean price of what has opened the trade. `None` while a part of it has no price, and when
+/// the trade was opened both ways.
+fn average_of(lots: &[LotRow]) -> Option<Px> {
+    let opened = || lots.iter().filter(|it| it.qty_open.get() != 0);
+    let sign = opened().next()?.qty_open.get().signum();
+    let is_one_way = opened().all(|it| it.qty_open.get().signum() == sign);
+    let parts = opened().map(|it| Some((it.qty_open.get(), it.cost?)));
+    let parts: Vec<_> = parts.collect::<Option<_>>()?;
+    average_price(parts.into_iter()).filter(|_| is_one_way)
 }
 
 /// Why the order was there that has closed the trade. `None` when no order of Intellect did.

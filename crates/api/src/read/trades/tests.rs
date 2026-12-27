@@ -10,7 +10,7 @@ use intellect_core::signal_types::StrategyRef;
 use intellect_core::trading_types::{LadderState, LadderStep, RejectClass, ShieldState};
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
-use storage::read::trading::{RejectRow, ShareRow};
+use storage::read::trading::{LotRow, RejectRow, ShareRow};
 
 /// The bid of every contract, if there is one. The ask is 0.10 above it.
 struct Fake(Option<i64>);
@@ -211,11 +211,36 @@ fn figures(net: i128) -> trading_types::ReceiptFigures {
     }
 }
 
+/// The trades, each with one lot of what it holds at its mean price.
 fn rows(trades: Vec<TradeRow>) -> Rows {
+    let lots = trades.iter().filter_map(|row| {
+        let share = row.share.as_ref()?;
+        let qty = share.open_qty.get();
+        Some((row.trade_id, vec![lot(qty, qty, share.avg_cost)]))
+    });
     Rows {
         seq: 9,
+        lots: lots.collect(),
         trades,
         ..Rows::default()
+    }
+}
+
+/// So much was opened and is left, at this price.
+fn lot(open: i64, remaining: i64, cost: Option<Px>) -> LotRow {
+    LotRow {
+        trade_id: trade_id(1),
+        qty_open: Qty::new(open),
+        qty_remaining: Qty::new(remaining),
+        cost,
+    }
+}
+
+/// The core says that all money of this account is in its books.
+fn booked(accounts: &[AccountRef]) -> AccountView {
+    AccountView {
+        accounts: accounts.to_vec(),
+        ..AccountView::default()
     }
 }
 
@@ -363,8 +388,16 @@ fn delivered_shares_are_named_in_words_and_counted_one_by_one() {
     share.exposure.holding = Holding::DeliveredStock(UnderlyingId::Spy);
     share.avg_cost = Some(px(50_300));
     share.target = None;
+    let rows = rows(vec![shares]);
+    // The trade says it too: without words nobody knows it from one without an order.
+    let trade = json(seen(&rows, &Fake(None)).first_trade().unwrap());
+    let words = json!("SPY shares that were delivered");
     check(
-        &position(&rows(vec![shares]), Some(403)),
+        &trade,
+        &[("/contract", Value::Null), ("/other_contract", words)],
+    );
+    check(
+        &position(&rows, Some(403)),
         &[
             ("/contract", Value::Null),
             ("/other_contract", json!("SPY shares that were delivered")),
@@ -374,6 +407,117 @@ fn delivered_shares_are_named_in_words_and_counted_one_by_one() {
             ("/opened", json!("s0")),
         ],
     );
+}
+
+/// 1.00 and twice 1.01 are 302.00 together. Their mean price is rounded, and it would say 302.0001.
+#[test]
+fn the_money_of_a_position_comes_from_its_lots_and_not_from_the_mean_price() {
+    let mut trade = row(1, 3);
+    let share = trade.share.as_mut().unwrap();
+    (share.avg_cost, share.target) = (Some(Px::from_micros(1_006_667)), Some(px(110)));
+    let mut rows = rows(vec![trade]);
+    // What is sold again counts no more.
+    let lots = vec![
+        lot(5, 0, None),
+        lot(1, 1, Some(px(100))),
+        lot(4, 2, Some(px(101))),
+    ];
+    rows.lots.insert(trade_id(1), lots);
+    let positions = json(seen(&rows, &Fake(Some(102))).positions().unwrap());
+    check(
+        &positions,
+        &[
+            ("/positions/0/avg_cost", json!("1.006667")),
+            ("/positions/0/cost", usd_text("302.00")),
+            ("/positions/0/value", usd_text("306.00")),
+            ("/positions/0/pnl", usd_text("4.00")),
+            ("/positions/0/pnl_pct", json!("0.0132")),
+            ("/positions/0/target/if_fills", usd_text("28.00")),
+            ("/totals/real/cost", usd_text("302.00")),
+            ("/totals/real/max_loss", usd_text("302.00")),
+            ("/totals/real/net_pnl", usd_text("4.00")),
+            ("/totals/real/if_targets_fill", usd_text("28.00")),
+        ],
+    );
+}
+
+/// ADR-0052: the ledger has a mean price for the target and the stops then, and no cost.
+#[test]
+fn a_position_with_a_lot_without_a_price_has_no_money() {
+    let mut rows = rows(vec![row(1, 4)]);
+    let of = |lots: Vec<LotRow>| BTreeMap::from([(trade_id(1), lots)]);
+    let priced = || lot(3, 3, Some(px(400)));
+    // The second one: the lots are not those of what is held.
+    for lots in [vec![priced(), lot(1, 1, None)], vec![priced()], vec![]] {
+        rows.lots = of(lots);
+        let positions = json(seen(&rows, &Fake(Some(403))).positions().unwrap());
+        check(
+            &positions,
+            &[
+                ("/positions/0/avg_cost", json!("4.00")),
+                ("/positions/0/cost", Value::Null),
+                ("/positions/0/value", usd_text("1612.00")),
+                ("/positions/0/pnl", Value::Null),
+                ("/positions/0/target", Value::Null),
+                ("/totals/real/max_loss", Value::Null),
+                ("/totals/real/net_pnl", Value::Null),
+                ("/totals/real/if_targets_fill", Value::Null),
+            ],
+        );
+    }
+}
+
+/// REQ-ACC-012: of an execution that two trades share each has its own lot.
+#[test]
+fn a_trade_has_the_quantity_and_the_price_of_its_own_lots() {
+    let mut rows = rows(vec![row(1, 0), row(2, 2)]);
+    let (four, five) = (Some(px(400)), Some(px(500)));
+    for (lots, qty, entry) in [
+        (vec![lot(10, 0, four)], "10", json!("4.00")),
+        (vec![lot(3, 0, four), lot(1, 0, five)], "4", json!("4.25")),
+        (vec![lot(-2, 0, four)], "2", json!("4.00")),
+        // An execution that the venue took back has opened nothing.
+        (vec![lot(2, 0, four), lot(0, 0, None)], "2", json!("4.00")),
+        // Neither of these has one price at which the trade was opened.
+        (vec![lot(3, 0, four), lot(1, 0, None)], "4", Value::Null),
+        (vec![lot(3, 0, four), lot(-1, 0, five)], "4", Value::Null),
+        (vec![], "0", Value::Null),
+    ] {
+        rows.lots.insert(trade_id(1), lots);
+        let trade = json(seen(&rows, &Fake(None)).first_trade().unwrap());
+        check(&trade, &[("/qty", json!(qty)), ("/entry_px", entry)]);
+    }
+}
+
+/// Without that, a page would read "no exit was decided" where nobody has said it yet.
+#[test]
+fn a_view_knows_the_rows_when_it_has_every_trade_that_its_accounts_hold() {
+    let mut elsewhere = row(3, 1);
+    elsewhere.account = account("ibkr:live:U1234567");
+    let rows = rows(vec![row(1, 4), row(2, 0), elsewhere]);
+    let mut view = booked(&[paper()]);
+    assert!(!rows.are_known_to(&view));
+    view.positions.insert(trade_id(1), LivePosition::default());
+    assert!(rows.are_known_to(&view));
+    view.accounts.push(account("ibkr:live:U1234567"));
+    assert!(!rows.are_known_to(&view));
+}
+
+/// A quote that no other one follows is shown as young until somebody says that it is not.
+#[test]
+fn the_contracts_whose_quote_is_too_old_are_those_that_a_page_shows() {
+    let mut rows = rows(vec![row(1, 4)]);
+    let around = Fake(Some(403));
+    let call: ContractId = CALL.parse().unwrap();
+    // The quote of `Fake` is 5 ms old.
+    for (max_age_ms, old) in [(4, vec![call.clone()]), (5, vec![]), (6, vec![])] {
+        assert_eq!(seen(&rows, &around).too_old(max_age_ms), old);
+    }
+    assert_eq!(seen(&rows, &Fake(None)).too_old(0), []);
+    rows.trades = vec![row(1, 0)];
+    assert_eq!(seen(&rows, &around).too_old(4), []);
+    rows.recent = vec![order(11, 1, OrderRole::Entry, None)];
+    assert_eq!(seen(&rows, &around).too_old(4), [call]);
 }
 
 /// The books are two figures, and real money of the environment that is not in force is in none.
@@ -468,6 +612,7 @@ fn what_only_the_core_knows_stands_beside_the_rows() {
         seq: 9,
         positions: BTreeMap::from([(trade_id(1), live)]),
         unassigned: vec![(rows.unassigned[0].key.clone(), left)],
+        ..booked(&[paper()])
     };
     let around = Fake(Some(403));
     let mut seen = seen(&rows, &around);
@@ -578,8 +723,8 @@ fn an_order_says_what_it_can_still_cost_only_while_nobody_knows_its_end() {
 #[test]
 fn an_order_says_how_far_its_limit_is_over_the_entry() {
     let mut rows = rows(vec![row(1, 4)]);
-    let fills = vec![fill("E1", Side::Buy, 3, 400), fill("E2", Side::Buy, 1, 404)];
-    rows.executions = BTreeMap::from([(trade_id(1), fills)]);
+    let lots = vec![lot(3, 3, Some(px(400))), lot(1, 1, Some(px(404)))];
+    rows.lots = BTreeMap::from([(trade_id(1), lots)]);
     let target = Some(OrderMark::FillProtection);
     let mut without = order(12, 2, OrderRole::Exit, Some(OrderMark::OwnerFlatten));
     without.limit_px = None;
@@ -715,6 +860,8 @@ fn whole() -> Rows {
     let fills = [fill("E1", Side::Buy, 3, 400), fill("E2", Side::Buy, 1, 404)];
     let fills = [&fills[..], &[sold]].concat();
     rows.executions = BTreeMap::from([(trade_id(1), fills)]);
+    let lots = vec![lot(3, 0, Some(px(400))), lot(1, 0, Some(px(404)))];
+    rows.lots = BTreeMap::from([(trade_id(1), lots)]);
     let orders = vec![
         order(11, 1, OrderRole::Entry, None),
         order(12, 1, OrderRole::Exit, Some(OrderMark::HardStop)),
@@ -872,25 +1019,6 @@ fn a_filter_asks_for_the_side_and_the_result() {
 }
 
 #[test]
-fn the_mean_price_is_rounded_as_the_ledger_rounds_it() {
-    let at = |micros, qty| ExecutionRow {
-        px: Some(Px::from_micros(micros)),
-        ..fill("E1", Side::Buy, qty, 0)
-    };
-    for (fills, expected) in [
-        (vec![], None),
-        (vec![at(5, 0)], None),
-        (vec![at(4_000_000, 3)], Some(4_000_000)),
-        (vec![at(1, 1), at(2, 1)], Some(2)),
-        (vec![at(1, 2), at(2, 1)], Some(1)),
-        (vec![at(1, 1), at(2, 2)], Some(2)),
-    ] {
-        let expected = expected.map(Px::from_micros);
-        assert_eq!(average_of(&fills), expected, "{fills:?}");
-    }
-}
-
-#[test]
 fn a_share_has_two_decimals_of_a_percent() {
     for (part, whole, expected) in [
         (1, 3, Some(333_300)),
@@ -919,6 +1047,9 @@ fn a_study_has_the_fills_and_no_expiry() {
     let fills = rows.executions.get_mut(&trade_id(1)).unwrap();
     fills[2].at = TsNs(90);
     fills.push(expiry);
+    // The ledger books nothing at a price below zero, so it is no price here.
+    fills.push(fill("E4", Side::Sell, 1, -100));
+    fills[4].at = TsNs(90);
     let around = Fake(None);
     let study = seen(&rows, &around).study(Some(VogOutcome::Go), None);
     let study = json(study.unwrap().unwrap());
@@ -941,17 +1072,30 @@ fn a_study_has_the_fills_and_no_expiry() {
 
 #[test]
 fn a_card_has_what_the_day_brought_and_what_is_open() {
+    let other = || account("tastytrade:paper:5WT00001");
     let mut dry = row(2, 2);
-    (dry.book, dry.account) = (Book::Dry, account("sim:paper:DRY1"));
-    let mut rows = rows(vec![row(1, 4), dry]);
+    dry.book = Book::Dry;
+    let mut second = row(3, 1);
+    second.account = other();
+    let mut rows = rows(vec![row(1, 4), dry, second]);
+    let second = rows.trades.pop().unwrap();
     rows.realized = vec![
         (account("ibkr:live:U1234567"), usd(5)),
         (paper(), usd(-2_000)),
     ];
-    let cards = json(seen(&rows, &Fake(Some(403))).portfolio());
-    assert_eq!(cards["cards"].as_array().unwrap().len(), 2, "{cards:#}");
+    let view = booked(&[paper(), other()]);
+    let cards = |rows: &Rows, bid, view: Option<&AccountView>| {
+        let around = Fake(bid);
+        let seen = Seen {
+            view,
+            ..seen(rows, &around)
+        };
+        json(seen.portfolio())
+    };
+    let found = cards(&rows, Some(403), Some(&view));
+    assert_eq!(found["cards"].as_array().unwrap().len(), 2, "{found:#}");
     check(
-        &cards,
+        &found,
         &[
             ("/cards/0/venue", json!("ibkr")),
             ("/cards/0/account/positions", json!(1)),
@@ -961,23 +1105,37 @@ fn a_card_has_what_the_day_brought_and_what_is_open() {
             ("/cards/1/account", Value::Null),
         ],
     );
-    let cards = json(seen(&rows, &Fake(None)).portfolio());
-    check(&cards, &[("/cards/0/account/today_pnl", Value::Null)]);
+    let unknown = [("/cards/0/account/today_pnl", Value::Null)];
+    check(&cards(&rows, None, Some(&view)), &unknown);
 
     // A second account has its own card, and nothing of it is in the first one.
-    let mut other = row(3, 1);
-    other.account = account("tastytrade:paper:5WT00001");
-    rows.trades.push(other);
-    let cards = json(seen(&rows, &Fake(Some(403))).portfolio());
+    rows.trades.push(second);
+    let found = cards(&rows, Some(403), Some(&view));
+    let of_second = [
+        ("/cards/1/account/positions", json!(1)),
+        ("/cards/1/account/today_pnl", usd_text("3.00")),
+    ];
     check(
-        &cards,
+        &found,
         &[
             ("/cards/0/account/positions", json!(1)),
             ("/cards/0/account/today_pnl", usd_text("-8.00")),
-            ("/cards/1/account/positions", json!(1)),
-            ("/cards/1/account/today_pnl", usd_text("3.00")),
         ],
     );
+    check(&found, &of_second);
+
+    // A sale whose money is not in the books is in no sum, so nobody knows what the day brought.
+    let missing = AccountView {
+        unbooked: vec![paper()],
+        ..view
+    };
+    let found = cards(&rows, Some(403), Some(&missing));
+    check(&found, &unknown);
+    check(&found, &of_second);
+    // Neither while the core has said nothing of the account.
+    check(&cards(&rows, Some(403), None), &unknown);
+    let of_other = booked(&[other()]);
+    check(&cards(&rows, Some(403), Some(&of_other)), &unknown);
 }
 
 /// As `Reader::open_trades` counts them: from the first fill to the end.

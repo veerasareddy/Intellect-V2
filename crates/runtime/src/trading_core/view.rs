@@ -27,6 +27,10 @@ impl Core {
             let unassigned = account.unassigned();
             let unassigned = unassigned.map(|(key, qty)| (key.clone(), qty));
             view.unassigned.extend(unassigned);
+            view.accounts.push(account.named().clone());
+            if !account.is_booked() {
+                view.unbooked.push(account.named().clone());
+            }
         }
         let shown = &self.inbox.view;
         if shown.get().is_none_or(|before| *before != view) {

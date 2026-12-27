@@ -128,7 +128,19 @@ pub struct RejectRow {
     pub venue_text: Option<VenueText>,
 }
 
-/// An execution as its last correction says, or the end of a position at its expiry.
+/// What one execution opened for one trade, as the ledger has it (09 §3).
+#[derive(Clone, Debug)]
+pub struct LotRow {
+    pub trade_id: TradeId,
+    /// Plus is long, minus is short, and so is what remains.
+    pub qty_open: Qty,
+    pub qty_remaining: Qty,
+    /// `None` while its money cannot be booked.
+    pub cost: Option<Px>,
+}
+
+/// What a trade has of an execution as its last correction says, or the end of a position at its
+/// expiry.
 #[derive(Clone, Debug)]
 pub struct ExecutionRow {
     pub key: ExecKey,
@@ -193,16 +205,24 @@ const ORDERS: &str = "SELECT * FROM (SELECT o.order_id, o.trade_id, n.venue, n.e
      JOIN exposure_reservations AS e ON e.reservation_id = o.order_id \
      WHERE t.structure = 'SINGLE')";
 
-/// Only the last correction of each, at the time of the first report.
-const EXECUTIONS: &str = "SELECT venue, environment, account, native_exec_id, correction_seq, \
-     order_id, trade_id, native_contract, contract_id, side, qty, px, \
-     (SELECT coalesce(venue_ts_ns, ts_ns) FROM executions AS y \
-     WHERE y.venue = x.venue AND y.environment = x.environment AND y.account = x.account \
-     AND y.native_exec_id = x.native_exec_id ORDER BY y.correction_seq LIMIT 1) AS at, \
-     expiry_outcome IS NOT NULL \
-     FROM executions AS x WHERE NOT EXISTS (SELECT 1 FROM executions AS y \
-     WHERE y.venue = x.venue AND y.environment = x.environment AND y.account = x.account \
-     AND y.native_exec_id = x.native_exec_id AND y.correction_seq > x.correction_seq)";
+/// The reports of one execution. The venue's time of the first one stays, and so does its place
+/// among those of the same second (09 §3).
+fn executions(qty: &str, px: &str) -> String {
+    format!(
+        "SELECT venue, environment, account, native_exec_id, correction_seq, order_id, trade_id, \
+         native_contract, contract_id, side, {qty}, {px}, \
+         (SELECT coalesce(venue_ts_ns, ts_ns) {REPORTS} ORDER BY y.correction_seq LIMIT 1) AS at, \
+         expiry_outcome IS NOT NULL, \
+         (SELECT ts_ns {REPORTS} ORDER BY y.correction_seq LIMIT 1) AS heard FROM executions AS x"
+    )
+}
+
+/// All reports of the execution of `x`.
+const REPORTS: &str = "FROM executions AS y WHERE y.venue = x.venue \
+     AND y.environment = x.environment AND y.account = x.account \
+     AND y.native_exec_id = x.native_exec_id";
+
+const IN_ORDER: &str = "ORDER BY at, heard, native_exec_id";
 
 impl Moment<'_> {
     /// The `seq` of the newest record that the tables hold, 0 for an empty journal.
@@ -309,18 +329,47 @@ impl Moment<'_> {
         self.all(&sql, [list(trades)], order)
     }
 
-    /// Every execution of these trades, the oldest first.
+    /// What these trades have of each execution, the oldest first. A correction that no trade owns
+    /// is none of the ledger, and a trade that has ended keeps its part (REQ-ACC-012): its last
+    /// correction less what the trade before it has.
     pub fn executions_of(&self, trades: &[TradeId]) -> Result<Vec<ExecutionRow>, ReadError> {
+        let before = format!(
+            "qty - coalesce((SELECT y.qty {REPORTS} AND y.trade_id <> x.trade_id \
+             AND y.correction_seq < x.correction_seq ORDER BY y.correction_seq DESC LIMIT 1), 0)"
+        );
+        let px = format!(
+            "(SELECT y.px {REPORTS} AND y.trade_id IS NOT NULL ORDER BY y.correction_seq DESC LIMIT 1)"
+        );
         let sql = format!(
-            "{EXECUTIONS} AND trade_id IN (SELECT value FROM json_each(?1)) \
-             ORDER BY at, ts_ns, native_exec_id"
+            "{} WHERE trade_id IN (SELECT value FROM json_each(?1)) AND NOT EXISTS \
+             (SELECT 1 {REPORTS} AND y.trade_id = x.trade_id \
+             AND y.correction_seq > x.correction_seq) {IN_ORDER}",
+            executions(&before, &px)
         );
         self.all(&sql, [list(trades)], execution)
     }
 
-    /// The executions that no trade owns, the oldest first.
+    /// What each execution opened for these trades, the oldest first.
+    pub fn lots_of(&self, trades: &[TradeId]) -> Result<Vec<LotRow>, ReadError> {
+        let sql = "SELECT trade_id, qty_open, qty_remaining, cost_px FROM lots \
+                   WHERE trade_id IN (SELECT value FROM json_each(?1)) ORDER BY opened_ts, lot_id";
+        self.all(sql, [list(trades)], |row| {
+            Ok(LotRow {
+                trade_id: id(row, 0, TradeId::from_bytes)?,
+                qty_open: Qty::new(row.get(1)?),
+                qty_remaining: Qty::new(row.get(2)?),
+                cost: super::word(row, 3)?,
+            })
+        })
+    }
+
+    /// The executions that no trade owns, each by its last correction and the oldest first.
     pub fn unassigned(&self) -> Result<Vec<ExecutionRow>, ReadError> {
-        let sql = format!("{EXECUTIONS} AND trade_id IS NULL ORDER BY at, ts_ns, native_exec_id");
+        let sql = format!(
+            "{} WHERE trade_id IS NULL AND NOT EXISTS \
+             (SELECT 1 {REPORTS} AND y.correction_seq > x.correction_seq) {IN_ORDER}",
+            executions("qty", "px")
+        );
         self.all(&sql, [], execution)
     }
 
@@ -507,14 +556,21 @@ fn usd(micros: i64) -> Money {
 fn execution(row: &Row<'_>) -> rusqlite::Result<ExecutionRow> {
     let (native, correction): (String, NonZeroU32) = (row.get(3)?, row.get(4)?);
     let key = ExecKey::new(account(row, 0)?, &native, correction);
+    let (side, qty): (Side, i64) = (word(row, 9)?, row.get(10)?);
+    // A correction can take back more than its trade had.
+    let side = match side {
+        Side::Buy if qty < 0 => Side::Sell,
+        Side::Sell if qty < 0 => Side::Buy,
+        side => side,
+    };
     Ok(ExecutionRow {
         key: key.map_err(|error| wrong(3, error))?,
         order_id: maybe_id(row, 5, OrderId::from_bytes)?,
         trade_id: maybe_id(row, 6, TradeId::from_bytes)?,
         native_contract: row.get(7)?,
         contract: super::word(row, 8)?,
-        side: word(row, 9)?,
-        qty: Qty::new(row.get(10)?),
+        side,
+        qty: Qty::new(qty.saturating_abs()),
         px: super::word(row, 11)?,
         at: TsNs(row.get(12)?),
         is_expiry: row.get(13)?,

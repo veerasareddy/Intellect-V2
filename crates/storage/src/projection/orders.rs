@@ -81,9 +81,9 @@ pub(super) fn create(
         record.ts_ns.0,
         wealth_plan.map(|plan| plan.to_string()),
     ];
-    let sql = "INSERT INTO orders VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, NULL, ?11, \
-               ?11, NULL, NULL, NULL, ?12, \
-               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)";
+    let sql = "INSERT INTO orders (order_id, trade_id, exposure_key, allocation_id, role, side, \
+               type, qty, limit_px, state, created_ts, updated_ts, wealth_plan) \
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)";
     tx.execute(sql, values)?;
     let values = params![
         order,

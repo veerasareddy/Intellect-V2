@@ -1,7 +1,7 @@
 use super::*;
 use crate::projection::testing::trading::{
-    account, bought, created, entry, examples, exec, exposure, external, filled, order_fill,
-    order_id, planned, px, receipt, state, trade_id, usd, with_order,
+    account, bought, created, entry, examples, exec, exposure, external, filled, holds, lot,
+    order_fill, order_id, planned, px, receipt, state, trade_id, usd, with_order,
 };
 use crate::projection::testing::{self, Db};
 use intellect_core::event::{Event, ExecutionConfirmed, TradePlanned};
@@ -444,6 +444,126 @@ fn an_execution_is_read_as_its_last_correction_at_its_first_time() {
     assert!(!execution.is_expiry);
 }
 
+/// One more report of an execution: its correction, its order and its trade by their last
+/// numbers, how much at which price, and when it came in.
+fn report(db: &Db, native: &str, correction: u32, [order, trade]: [Option<u8>; 2], of: &str) {
+    let id = |number: Option<u8>| {
+        let id = number.map(|it| canonical_text(&testing::id(it.into())));
+        id.map_or("NULL".to_owned(), |id| format!("'{id}'"))
+    };
+    let sql = format!(
+        "INSERT INTO executions (venue, environment, account, native_exec_id, correction_seq, \
+         order_id, trade_id, native_contract, contract_id, side, qty, px, ts_ns, venue_ts_ns) \
+         SELECT venue, environment, account, '{native}', {correction}, {}, {}, native_contract, \
+         contract_id, {of} FROM executions WHERE native_exec_id = 'E1' AND correction_seq = 1",
+        id(order),
+        id(trade)
+    );
+    change(db, &sql);
+}
+
+fn parts(db: Db, trades: &[u64]) -> Vec<(TradeId, String, Side, i64, Option<Px>)> {
+    let trades: Vec<_> = trades.iter().map(|it| trade_of(*it)).collect();
+    let all = read(db, |it| it.executions_of(&trades)).into_iter();
+    let part = |it: ExecutionRow| {
+        let native = it.key.native_exec_id().to_owned();
+        (it.trade_id.unwrap(), native, it.side, it.qty.get(), it.px)
+    };
+    all.map(part).collect()
+}
+
+/// 08: a correction that contradicts its order belongs to nobody. The ledger still books the fill.
+#[test]
+fn a_correction_that_nobody_owns_does_not_hide_the_fill() {
+    let db = one_trade();
+    report(&db, "E1", 2, [None, None], "'SELL', 4, '4.10', 500, 499");
+    let own = (trade_id(), "E1".to_owned(), Side::Buy, 4, Some(px(400)));
+    assert_eq!(parts(db, &[0x11]), [own]);
+
+    // What nobody has owned from the first report on is still read by its last one.
+    let db = one_trade();
+    report(&db, "E7", 1, [None, None], "'BUY', 2, '4.10', 500, 499");
+    report(&db, "E7", 2, [None, None], "'BUY', 1, '4.10', 501, 499");
+    let alone = read(db, |it| it.unassigned());
+    assert_eq!(alone.len(), 1);
+    assert_eq!((&alone[0].key, alone[0].qty), (&exec("E7", 2), Qty::new(1)));
+}
+
+/// The venue counts whole seconds, so the order of two in one second is that of their first
+/// reports, as in the ledger. A correction of the first one comes later and changes nothing.
+#[test]
+fn a_correction_keeps_its_place_among_those_of_the_same_second() {
+    let db = one_trade();
+    let own = [Some(0x21), Some(0x11)];
+    report(&db, "E2", 1, own, "'SELL', 4, '4.20', 60, 77");
+    report(&db, "E1", 2, own, "'BUY', 4, '4.10', 500, 499");
+    let found = parts(db, &[0x11]);
+    let order: Vec<_> = found.iter().map(|it| (it.1.as_str(), it.4)).collect();
+    assert_eq!(order, [("E1", Some(px(410))), ("E2", Some(px(420)))]);
+}
+
+/// REQ-ACC-012: a trade that has ended keeps what it had, and the rest of a correction is of the
+/// trade that continues it, at the price that is right now.
+#[test]
+fn each_trade_of_a_correction_has_its_own_part() {
+    let (first, second) = (trade_id(), trade_of(0x12));
+    let own = |trade| [Some(0x21), Some(trade)];
+    for (last, (side, qty)) in [
+        ("'BUY', 6, '4.00', 500, 499", (Side::Buy, 2)),
+        ("'BUY', 4, '4.00', 500, 499", (Side::Buy, 0)),
+        // The part that the first trade must not lose is taken from the second one.
+        ("'BUY', 3, '4.00', 500, 499", (Side::Sell, 1)),
+    ] {
+        let db = one_trade();
+        report(&db, "E1", 2, own(0x12), "'BUY', 9, '4.05', 400, 399");
+        report(&db, "E1", 3, own(0x12), last);
+        let price = Some(px(400));
+        let kept = (first, "E1".to_owned(), Side::Buy, 4, price);
+        let rest = (second, "E1".to_owned(), side, qty, price);
+        let mut found = parts(db, &[0x11, 0x12]);
+        found.sort_by_key(|it| it.0);
+        assert_eq!(found, [kept, rest], "{last}");
+    }
+    // A correction of the price alone is of both.
+    let db = one_trade();
+    report(&db, "E1", 2, own(0x12), "'BUY', 6, '4.30', 500, 499");
+    let prices: Vec<_> = parts(db, &[0x11]).into_iter().map(|it| it.4).collect();
+    assert_eq!(prices, [Some(px(430))]);
+}
+
+/// The lots are those of the ledger, also of what is sold again.
+#[test]
+fn the_lots_of_a_trade_are_read_as_the_ledger_has_them() {
+    let mut db = one_trade();
+    let lots = vec![
+        lot(exec("E1", 1), [4, 1], Some(px(405))),
+        lot(exec("E2", 1), [3, 3], None),
+    ];
+    report(
+        &db,
+        "E2",
+        1,
+        [Some(0x21), Some(0x11)],
+        "'BUY', 3, '-1', 60, 78",
+    );
+    db.apply(Event::AllocationChanged(holds(4, Some(px(405)), lots)))
+        .unwrap();
+    let mut reader = Reader(db.db);
+    let it = reader.moment().unwrap();
+    let found = it.lots_of(&[trade_id()]).unwrap().into_iter();
+    let of = |it: LotRow| {
+        (
+            it.trade_id,
+            it.qty_open.get(),
+            it.qty_remaining.get(),
+            it.cost,
+        )
+    };
+    let expected = [(trade_id(), 4, 1, Some(px(405))), (trade_id(), 3, 3, None)];
+    assert_eq!(found.map(of).collect::<Vec<_>>(), expected);
+    assert!(it.lots_of(&[trade_of(0x12)]).unwrap().is_empty());
+}
+
 #[test]
 fn an_execution_without_a_venue_time_has_that_of_its_record_and_an_expiry_says_so() {
     let db = one_trade();
@@ -546,7 +666,8 @@ fn the_result_of_an_account_is_its_gains_less_its_fees_without_dry_run() {
         read(db, |it| it.realized_since(TsNs(since)))
     };
     assert_eq!(result(0, None), [(account(), usd(186))]);
-    // The gain is the record 13, at 130.
+    // The gain is the record 13, at 130. The first moment of a day belongs to it.
+    assert_eq!(result(130, None), [(account(), usd(186))]);
     assert_eq!(result(131, None), [(account(), usd(-14))]);
     assert!(result(200, None).is_empty());
     assert!(result(0, Some("DRY")).is_empty());

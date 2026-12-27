@@ -6,14 +6,16 @@
 //! the last one, so between them nothing is missing and nothing comes twice.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-use crate::engine::{EngineError, Job, Owned, SubscriberId, Subscription, ToCore, ToThread};
+use crate::config_authority::InForce;
+use crate::engine::{
+    EngineError, Job, Owned, Starting, SubscriberId, Subscription, ToCore, ToThread,
+};
 use crate::market_loop::{Reader as MarketReader, RunEnded, Window, shown_time};
 use crate::mode_controller::ModeController;
 use crate::owner::session::SharedSession;
 use crate::publisher::Publisher;
-use crate::trading_core;
 use api::envelope::Refusal;
 use api::ops::transport::Topic;
 use api::read::trades::{
@@ -58,8 +60,12 @@ const REQUESTS: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 
 /// How often, and how long each time, it waits for the tables to reach the view of the core. A commit
-/// takes less. When none comes, the values of the view are not shown.
+/// takes less. When none comes, the last view that the tables had reached stays.
 const COMMIT: (u32, Duration) = (5, Duration::from_millis(10));
+
+/// How often, and how long each time, `positions.list` waits for the core to say what it knows of
+/// each of them. A lap takes less.
+const LAP: (u32, Duration) = (50, Duration::from_millis(10));
 
 /// The newest value of another thread. Both hold its lock for the time of one assignment only.
 #[derive(Debug)]
@@ -133,8 +139,9 @@ pub(crate) struct Sources {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) modes: ModeController,
     pub(crate) session: SharedSession,
-    /// `None` in a normal start before the brokers.
-    pub(crate) trading: Option<trading_core::ToCore>,
+    /// That of the trading core. `None` in a normal start before the brokers.
+    pub(crate) view: Option<Newest<AccountView>>,
+    pub(crate) in_force: InForce,
     pub(crate) market: Newest<MarketSnapshot>,
     pub(crate) core: ToCore,
 }
@@ -157,7 +164,10 @@ struct Now {
     /// From the first moment of the day in New York to that of the next one.
     day: Option<[TsNs; 2]>,
     market: Option<Arc<MarketSnapshot>>,
+    /// The newest one that is not newer than the rows.
     view: Option<Arc<AccountView>>,
+    /// The contracts whose quote is too old.
+    too_old: Vec<ContractId>,
 }
 
 /// What the tables do not hold, at one moment.
@@ -218,6 +228,8 @@ struct Topics {
     positions: Topical<TradeId>,
     /// The totals and the executions without a trade of the last message.
     sums: Value,
+    /// The positions were not known when somebody needed all of them, so everybody gets them then.
+    owes_positions: bool,
     protection: Topical<TradeId>,
     trades: Topical<TradeId>,
     receipts: Topical<TradeId>,
@@ -234,10 +246,13 @@ struct Topical<K> {
 /// The state as the messages have it.
 struct Messages {
     orders: Orders,
-    positions: Positions,
+    /// `None` until the core has said what it knows of each.
+    positions: Option<Positions>,
     protection: Protections,
     trades: TradeList,
     receipts: Receipts,
+    /// From which age a quote counts as old, in milliseconds.
+    max_age_ms: u64,
 }
 
 impl<K: Ord + Clone> Topical<K> {
@@ -249,11 +264,16 @@ impl<K: Ord + Clone> Topical<K> {
     }
 
     /// Those that are new or other than in the last message, and the keys of those that are gone.
-    fn changes<T: Serialize>(&mut self, items: Vec<T>, key: impl Fn(&T) -> K) -> (Vec<T>, Vec<K>) {
+    fn changes<T: Serialize>(
+        &mut self,
+        max_age_ms: u64,
+        items: Vec<T>,
+        key: impl Fn(&T) -> K,
+    ) -> (Vec<T>, Vec<K>) {
         let mut before = mem::take(&mut self.said);
         let mut changed = Vec::new();
         for item in items {
-            let (key, now) = (key(&item), compared(&item));
+            let (key, now) = (key(&item), compared(&item, max_age_ms));
             if before.remove(&key).as_ref() != Some(&now) {
                 changed.push(item);
             }
@@ -262,19 +282,27 @@ impl<K: Ord + Clone> Topical<K> {
         (changed, before.into_keys().collect())
     }
 
-    fn each<T: Serialize>(&mut self, now: TsNs, items: Vec<T>, key: impl Fn(&T) -> K) {
-        for item in self.changes(items, key).0 {
+    fn each<T: Serialize>(
+        &mut self,
+        (now, max_age_ms): (TsNs, u64),
+        items: Vec<T>,
+        key: impl Fn(&T) -> K,
+    ) {
+        for item in self.changes(max_age_ms, items, key).0 {
             self.publisher.delta(now, item);
         }
     }
 }
 
-/// A message without the age of its quote, which is another one each time.
-fn compared(message: &impl Serialize) -> Value {
+/// A message with one word for the age of its quote, which is another one each time: a page that has
+/// an age counts on from it, and learns by a message that the quote has become too old.
+fn compared(message: &impl Serialize, max_age_ms: u64) -> Value {
     // What cannot be written is found when it is sent.
     let mut value = serde_json::to_value(message).unwrap_or_default();
     if let Some(quote) = value.get_mut("quote").and_then(Value::as_object_mut) {
-        quote.remove("age_ms");
+        let age_ms = quote.get("age_ms").and_then(Value::as_u64);
+        let is_old = age_ms.map(|age_ms| age_ms > max_age_ms);
+        quote.insert("age_ms".to_owned(), is_old.into());
     }
     value
 }
@@ -285,6 +313,7 @@ impl Topics {
             orders: Topical::new(&Topic::Orders),
             positions: Topical::new(&Topic::Positions),
             sums: Value::Null,
+            owes_positions: false,
             protection: Topical::new(&Topic::Protection),
             trades: Topical::new(&Topic::Trades),
             receipts: Topical::new(&Topic::Receipts),
@@ -324,10 +353,12 @@ impl Topics {
     /// Everybody hears what has changed. On a new day everybody begins anew, because what belongs to
     /// the day before has gone and no delta says so.
     fn publish(&mut self, messages: Messages, now: TsNs, is_new_day: bool) {
+        let max_age_ms = messages.max_age_ms;
         if is_new_day {
             self.orders.publisher.snapshot_to_all(now, &messages.orders);
-            let positions = &messages.positions;
-            self.positions.publisher.snapshot_to_all(now, positions);
+            if let Some(positions) = &messages.positions {
+                self.positions.publisher.snapshot_to_all(now, positions);
+            }
             let protection = &messages.protection;
             self.protection.publisher.snapshot_to_all(now, protection);
             self.trades.publisher.snapshot_to_all(now, &messages.trades);
@@ -336,12 +367,31 @@ impl Topics {
             self.keep(messages);
             return;
         }
+        let how = (now, max_age_ms);
         let of_order = |it: &Order| it.order_id.0;
-        self.orders.each(now, messages.orders.orders, of_order);
-        let positions = messages.positions;
+        self.orders.each(how, messages.orders.orders, of_order);
+        if let Some(positions) = messages.positions {
+            self.publish_positions(positions, how);
+        }
+        let of_protection = |it: &HeldProtection| it.trade_id.0;
+        let protections = messages.protection.protections;
+        self.protection.each(how, protections, of_protection);
+        let of_trade = |it: &Trade| it.trade_id.0;
+        self.trades.each(how, messages.trades.trades, of_trade);
+        let of_receipt = |it: &Receipt| it.trade_id.0;
+        self.receipts
+            .each(how, messages.receipts.receipts, of_receipt);
+    }
+
+    fn publish_positions(&mut self, positions: Positions, (now, max_age_ms): (TsNs, u64)) {
+        if self.owes_positions {
+            self.positions.publisher.snapshot_to_all(now, &positions);
+            self.keep_positions(Some(positions), max_age_ms);
+            return;
+        }
         let of_position = |it: &Position| it.trade_id.0;
-        let (upsert, gone) = self.positions.changes(positions.positions, of_position);
-        let sums = compared(&(&positions.totals, &positions.unassigned));
+        let (upsert, gone) = (self.positions).changes(max_age_ms, positions.positions, of_position);
+        let sums = compared(&(&positions.totals, &positions.unassigned), max_age_ms);
         if !upsert.is_empty() || !gone.is_empty() || self.sums != sums {
             self.sums = sums;
             let changed = PositionsChanged {
@@ -352,32 +402,35 @@ impl Topics {
             };
             self.positions.publisher.delta(now, changed);
         }
-        let of_protection = |it: &HeldProtection| it.trade_id.0;
-        let protections = messages.protection.protections;
-        self.protection.each(now, protections, of_protection);
-        let of_trade = |it: &Trade| it.trade_id.0;
-        self.trades.each(now, messages.trades.trades, of_trade);
-        let of_receipt = |it: &Receipt| it.trade_id.0;
-        self.receipts
-            .each(now, messages.receipts.receipts, of_receipt);
     }
 
     /// From here on a delta says what differs from these.
     fn keep(&mut self, messages: Messages) {
+        let max_age_ms = messages.max_age_ms;
         let of_order = |it: &Order| it.order_id.0;
-        self.orders.changes(messages.orders.orders, of_order);
-        let positions = messages.positions;
-        self.sums = compared(&(&positions.totals, &positions.unassigned));
-        let of_position = |it: &Position| it.trade_id.0;
-        self.positions.changes(positions.positions, of_position);
+        self.orders
+            .changes(max_age_ms, messages.orders.orders, of_order);
+        self.keep_positions(messages.positions, max_age_ms);
         let of_protection = |it: &HeldProtection| it.trade_id.0;
         let protections = messages.protection.protections;
-        self.protection.changes(protections, of_protection);
+        self.protection
+            .changes(max_age_ms, protections, of_protection);
         let of_trade = |it: &Trade| it.trade_id.0;
-        self.trades.changes(messages.trades.trades, of_trade);
+        self.trades
+            .changes(max_age_ms, messages.trades.trades, of_trade);
         let of_receipt = |it: &Receipt| it.trade_id.0;
         self.receipts
-            .changes(messages.receipts.receipts, of_receipt);
+            .changes(max_age_ms, messages.receipts.receipts, of_receipt);
+    }
+
+    fn keep_positions(&mut self, positions: Option<Positions>, max_age_ms: u64) {
+        self.owes_positions = positions.is_none();
+        if let Some(positions) = positions {
+            self.sums = compared(&(&positions.totals, &positions.unassigned), max_age_ms);
+            let of_position = |it: &Position| it.trade_id.0;
+            self.positions
+                .changes(max_age_ms, positions.positions, of_position);
+        }
     }
 
     /// `false` says that there is no such subscriber, or none any more.
@@ -388,9 +441,19 @@ impl Topics {
             protection,
             trades,
             receipts,
+            ..
         } = messages;
-        self.orders.publisher.snapshot(number, now, orders)
-            || (self.positions.publisher).snapshot(number, now, positions)
+        let is_of_positions = match positions {
+            Some(positions) => (self.positions.publisher).snapshot(number, now, positions),
+            // Its page is loading.
+            None if self.positions.publisher.has(number) => {
+                self.owes_positions = true;
+                true
+            }
+            None => false,
+        };
+        is_of_positions
+            || self.orders.publisher.snapshot(number, now, orders)
             || (self.protection.publisher).snapshot(number, now, protection)
             || self.trades.publisher.snapshot(number, now, trades)
             || self.receipts.publisher.snapshot(number, now, receipts)
@@ -472,7 +535,7 @@ impl Trades {
     /// come and the day is the same.
     fn look(&mut self) -> Result<(), EngineError> {
         let now = self.from.clock.ts_ns();
-        let view = self.from.trading.as_ref().and_then(|core| core.view());
+        let view = self.from.view.as_ref().and_then(Newest::get);
         self.waits_for(view.as_deref());
         let durable = self.from.journal.durable_seq();
         let is_today = |day: &[TsNs; 2]| day[0].0 <= now.0 && now.0 < day[1].0;
@@ -492,10 +555,16 @@ impl Trades {
         }
         let market = self.from.market.get();
         let seq = self.now.rows.seq;
+        // One that is ahead says nothing yet. Without any, a page would read that no exit is decided.
         let view = view.filter(|view| view.seq <= seq);
+        let view = view.or_else(|| self.now.view.clone());
         let is_same =
             is_read && same(self.now.market.as_ref(), market.as_ref()) && self.now.view == view;
         (self.now.market, self.now.view) = (market, view);
+        let around = self.around(now);
+        let too_old = self.seen(&around).too_old(self.max_age_ms());
+        let is_same = is_same && self.now.too_old == too_old;
+        self.now.too_old = too_old;
         if !is_read {
             self.tell_the_studio();
         }
@@ -520,8 +589,6 @@ impl Trades {
             tracing::error!("the trades cannot be shown: {error}");
         }
         self.failed = Some(seq);
-        // The next look reads again.
-        self.now.day = None;
         self.topics.end();
         EngineError::TradesNotRead(error)
     }
@@ -581,19 +648,38 @@ impl Trades {
         }
     }
 
+    fn seen<'a>(&'a self, around: &'a Surroundings<'a>) -> Seen<'a> {
+        Seen {
+            rows: &self.now.rows,
+            around,
+            view: self.now.view.as_deref(),
+        }
+    }
+
+    /// Whether the core has said of each position which exit is decided. Without a core nobody
+    /// decides one.
+    fn knows_the_positions(&self) -> bool {
+        let view = self.now.view.as_ref();
+        self.from.view.is_none() || view.is_some_and(|view| self.now.rows.are_known_to(view))
+    }
+
+    fn max_age_ms(&self) -> u64 {
+        let config = self.from.in_force.now();
+        let max_age = config.settings().md_exec_quote_max_age_ms;
+        u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX)
+    }
+
     fn messages(&self, now: TsNs) -> Result<Messages, TradesError> {
         let around = self.around(now);
-        let seen = Seen {
-            rows: &self.now.rows,
-            around: &around,
-            view: self.now.view.as_deref(),
-        };
+        let seen = self.seen(&around);
+        let is_known = self.knows_the_positions();
         Ok(Messages {
             orders: seen.orders()?,
-            positions: seen.positions()?,
+            positions: is_known.then(|| seen.positions()).transpose()?,
             protection: seen.protections()?,
             trades: seen.trades()?,
             receipts: seen.receipts()?,
+            max_age_ms: self.max_age_ms(),
         })
     }
 
@@ -648,26 +734,29 @@ impl Trades {
 
     /// `positions.list`: the same as the topic.
     pub(crate) fn positions(&mut self) -> Result<Positions, EngineError> {
-        self.of_now(|seen| seen.positions())
+        let (times, pause) = LAP;
+        for _ in 0..times {
+            self.look()?;
+            if self.knows_the_positions() {
+                return self.of_now(|seen| seen.positions());
+            }
+            thread::sleep(pause);
+        }
+        Err(Starting::not_ready())
     }
 
     /// `portfolio.summary`.
     pub(crate) fn portfolio(&mut self) -> Result<Portfolio, EngineError> {
+        self.look()?;
         self.of_now(|seen| Ok(seen.portfolio()))
     }
 
     fn of_now<A>(
-        &mut self,
+        &self,
         answer: impl FnOnce(&Seen<'_>) -> Result<A, TradesError>,
     ) -> Result<A, EngineError> {
-        self.look()?;
         let around = self.around(self.from.clock.ts_ns());
-        let seen = Seen {
-            rows: &self.now.rows,
-            around: &around,
-            view: self.now.view.as_deref(),
-        };
-        answer(&seen).map_err(not_shown)
+        answer(&self.seen(&around)).map_err(not_shown)
     }
 
     /// `trades.list`.

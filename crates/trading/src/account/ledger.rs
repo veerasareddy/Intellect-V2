@@ -19,7 +19,7 @@ use intellect_core::enums::{Book, Side};
 use intellect_core::event::{AllocationChanged, Event, LedgerEntryPosted};
 use intellect_core::fees::{FeeSchedule, Fill};
 use intellect_core::id::{OrderId, TradeId};
-use intellect_core::num::{Money, Px, Qty};
+use intellect_core::num::{Money, Px, Qty, average_price};
 use intellect_core::scope::{AccountRef, ExecKey};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
@@ -1264,16 +1264,4 @@ fn volume((commission, exchange): (Amount, Amount)) -> u128 {
 /// Whether the journal can hold an amount, without its sign.
 fn fits(amount: u128) -> bool {
     amount <= i64::MAX.unsigned_abs().into()
-}
-
-/// The mean price of so many contracts each, to the nearest micro-dollar: the one place that rounds
-/// a price. `None` when there are none.
-pub(super) fn average_price(parts: impl Iterator<Item = (i64, Px)>) -> Option<Px> {
-    let (qty, paid) = parts.fold((0, 0), |(all, paid), (qty, px)| {
-        (all + i128::from(qty), paid + times(qty, px))
-    });
-    // Of a short position both are below zero.
-    let (qty, paid) = (qty.abs(), paid * qty.signum());
-    let average = (2 * paid + qty).checked_div_euclid(2 * qty)?;
-    i64::try_from(average).ok().map(Px::from_micros)
 }

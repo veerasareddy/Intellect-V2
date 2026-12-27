@@ -13,7 +13,7 @@ use crate::types::trading::{
     PositionShield, PositionSide, PositionTarget, PositionTotals, Positions, Protection,
     ProtectionState, ProtectionWait, Protections, Reject, RunningExit, SlowRetry, UnassignedSale,
 };
-use intellect_core::contract::Holding;
+use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::{Book, ManagementPolicy, OrderRole, Side};
 use intellect_core::id::{OrderId, TradeId};
 use intellect_core::num::{Carried, CurrencyCode, Money, Multiplier, Px, fraction};
@@ -33,6 +33,10 @@ pub struct AccountView {
     pub positions: BTreeMap<TradeId, LivePosition>,
     /// The executions that no trade owns, each with what is still open of it.
     pub unassigned: Vec<(ExecKey, NonZeroU32)>,
+    /// Those that the core looks after.
+    pub accounts: Vec<AccountRef>,
+    /// Those of them with an execution whose money is not in the books (09 §3).
+    pub unbooked: Vec<AccountRef>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,7 +68,30 @@ struct Figures {
     pnl: Option<Money>,
 }
 
+impl Rows {
+    /// Whether the view has every trade that an account of the core holds here. Before that, a trade
+    /// without an exit would look like one whose exit nobody has decided.
+    pub fn are_known_to(&self, view: &AccountView) -> bool {
+        let mut of_core = held(self).filter(|(row, _)| view.accounts.contains(&row.account));
+        of_core.all(|(row, _)| view.positions.contains_key(&row.trade_id))
+    }
+}
+
 impl Seen<'_> {
+    /// The contracts of the shown orders and positions whose quote is older than this.
+    pub fn too_old(&self, max_age_ms: u64) -> Vec<ContractId> {
+        let orders = self.rows.recent.iter().map(|order| &order.contract);
+        let positions = held(self.rows).filter_map(|(_, share)| match &share.exposure.holding {
+            Holding::Contract(contract) => Some(contract),
+            Holding::DeliveredStock(_) => None,
+        });
+        let is_old = |contract: &&ContractId| {
+            let age_ms = self.around.quote(contract).age_ms;
+            age_ms.is_some_and(|age_ms| age_ms > max_age_ms)
+        };
+        orders.chain(positions).filter(is_old).cloned().collect()
+    }
+
     /// The snapshot of the topic `orders`.
     pub fn orders(&self) -> Result<Orders> {
         let orders = self.rows.recent.iter().map(|order| self.order(order));
@@ -76,10 +103,10 @@ impl Seen<'_> {
     fn order(&self, row: &OrderRow) -> Result<Order> {
         let trade = self.rows.trades.iter();
         let trade = trade.clone().find(|it| it.trade_id == row.trade_id);
-        let executions = self.rows.executions_of(row.trade_id);
+        let lots = self.rows.lots_of(row.trade_id);
         let entry = match trade {
-            Some(trade) => entry_px(trade, executions),
-            None => super::average_of(executions),
+            Some(trade) => entry_px(trade, lots),
+            None => super::average_of(lots),
         };
         let nobody_knows = matches!(
             row.state.as_str(),
@@ -135,18 +162,13 @@ impl Seen<'_> {
     }
 
     fn position(&self, row: &TradeRow, share: &ShareRow) -> Result<Position> {
-        let Figures { cost, value, pnl } = self.figures_of(share);
+        let Figures { cost, value, pnl } = self.figures_of(row, share);
         let live = self.view.and_then(|it| it.positions.get(&row.trade_id));
         let qty = qty_of(share);
         let mut orders = self.rows.orders_of(row.trade_id).iter();
         Ok(Position {
             trade_id: Id(row.trade_id),
-            held: match &share.exposure.holding {
-                Holding::Contract(contract) => HeldContract::option(contract.clone()),
-                Holding::DeliveredStock(of) => {
-                    HeldContract::other(format!("{of} shares that were delivered"))
-                }
-            },
+            held: held_in(share),
             side: if share.open_qty.get() < 0 {
                 PositionSide::Short
             } else {
@@ -183,7 +205,7 @@ impl Seen<'_> {
                         due_in_s: due.map(|due| self.seconds_until(due)),
                     }),
                 }),
-            target: self.target(share),
+            target: self.target(row, share),
             exit: live
                 .and_then(|it| it.exit.as_ref())
                 .and_then(|exit| self.exit(exit)),
@@ -193,17 +215,34 @@ impl Seen<'_> {
     }
 
     /// What it cost, and what a sale of it at the bid would bring. Nobody closes a short at the bid.
-    fn figures_of(&self, share: &ShareRow) -> Figures {
+    fn figures_of(&self, row: &TradeRow, share: &ShareRow) -> Figures {
         let (qty, multiplier) = (i64::from(qty_of(share).get()), self.multiplier(share));
         let at = |px: Option<Px>| amount(px?, qty, multiplier?);
         let bid = self.quote_of(share).bid.map(|bid| bid.0);
-        let cost = at(share.avg_cost);
+        let paid = self.paid_for(row, share);
+        let cost = paid.and_then(|paid| match paid.micros() {
+            ..0 => paid.checked_neg().ok(),
+            _ => Some(paid),
+        });
         let value = at(bid.filter(|_| share.open_qty.get() > 0));
         Figures {
             cost,
             value,
             pnl: less(value, cost),
         }
+    }
+
+    /// What the lots that are open have cost, below zero for what a short brought in. `None` while one
+    /// of them has no price, and when they are not all of what is held.
+    fn paid_for(&self, row: &TradeRow, share: &ShareRow) -> Option<Money> {
+        let multiplier = self.multiplier(share)?;
+        let lots = self.rows.lots_of(row.trade_id).iter();
+        let open = lots.map(|it| (it.qty_remaining.get(), it.cost));
+        let open: Vec<_> = open.filter(|(qty, _)| *qty != 0).collect();
+        let qty: i64 = open.iter().map(|(qty, _)| qty).sum();
+        let paid = open.iter();
+        let paid = sum(paid.map(|(qty, cost)| amount((*cost)?, *qty, multiplier)));
+        paid.filter(|_| qty == share.open_qty.get())
     }
 
     fn quote_of(&self, share: &ShareRow) -> ContractQuote {
@@ -224,9 +263,9 @@ impl Seen<'_> {
         }
     }
 
-    fn target(&self, share: &ShareRow) -> Option<PositionTarget> {
+    fn target(&self, row: &TradeRow, share: &ShareRow) -> Option<PositionTarget> {
         let (target, cost) = (share.target?, share.avg_cost?);
-        let gain = self.gain(share)?;
+        let gain = self.gain(row, share)?;
         let bid = self.quote_of(share).bid.map(|bid| bid.0);
         let from_cost = |px: Px| i128::from(px.micros()) - i128::from(cost.micros());
         Some(PositionTarget {
@@ -240,10 +279,10 @@ impl Seen<'_> {
     }
 
     /// What its target would bring over the cost.
-    fn gain(&self, share: &ShareRow) -> Option<Money> {
+    fn gain(&self, row: &TradeRow, share: &ShareRow) -> Option<Money> {
         let qty = share.open_qty.get();
-        let more = share.target?.checked_sub(share.avg_cost?).ok()?;
-        amount(more, qty, self.multiplier(share)?)
+        let at_target = amount(share.target?, qty, self.multiplier(share)?);
+        less(at_target, self.paid_for(row, share))
     }
 
     fn seconds_until(&self, due: TsNs) -> u64 {
@@ -270,24 +309,27 @@ impl Seen<'_> {
 
     fn totals(&self, is_in: impl Fn(Book, &AccountRef) -> bool) -> PositionTotals {
         let of_book = held(self.rows).filter(|(row, _)| is_in(row.book, &row.account));
-        let of_book: Vec<_> = of_book.map(|(_, share)| share).collect();
-        let figures: Vec<_> = of_book.iter().map(|it| self.figures_of(it)).collect();
+        let of_book: Vec<_> = of_book.collect();
+        let figures = of_book
+            .iter()
+            .map(|(row, share)| self.figures_of(row, share));
+        let figures: Vec<_> = figures.collect();
         let orders = self.rows.recent.iter();
         let working = orders.filter(|it| it.is_live && is_in(it.book, &it.account));
         // A position without a target adds nothing.
-        let targets = of_book.iter().filter(|share| share.target.is_some());
-        let gains = sum(targets.map(|share| self.gain(share)));
+        let targets = of_book.iter().filter(|(_, share)| share.target.is_some());
+        let gains = sum(targets.map(|(row, share)| self.gain(row, share)));
         // What a short brought in is no cost, and what it can lose has no end. A long can lose what it
         // cost.
-        let is_bought = of_book.iter().all(|share| share.open_qty.get() > 0);
+        let is_bought = of_book.iter().all(|(_, share)| share.open_qty.get() > 0);
         let cost = sum(figures.iter().map(|it| it.cost)).filter(|_| is_bought);
         PositionTotals {
             positions: count(of_book.len()),
             working_orders: count(working.count()),
             contracts: of_book
                 .iter()
-                .fold(0, |all: u32, it| all.saturating_add(qty_of(it).get())),
-            covered: of_book.iter().fold(0, |all: u32, share| {
+                .fold(0, |all: u32, (_, it)| all.saturating_add(qty_of(it).get())),
+            covered: of_book.iter().fold(0, |all: u32, (_, share)| {
                 all.saturating_add(share.working.min(qty_of(share).get()))
             }),
             cost: cost.map(Into::into),
@@ -438,21 +480,34 @@ impl Seen<'_> {
     fn account_card(&self, account: &AccountRef) -> AccountCard {
         let of_account = held(self.rows)
             .filter(|(row, _)| row.book != Book::Dry && row.account == *account)
-            .map(|(_, share)| self.figures_of(share).pnl);
+            .map(|(row, share)| self.figures_of(row, share).pnl);
         let open: Vec<_> = of_account.collect();
         let mut realized = self.rows.realized.iter();
         let realized = realized.find(|(of, _)| of == account).map(|(_, it)| *it);
         let nothing = Money::from_micros(0, CurrencyCode::Usd);
+        let is_booked = self.view.is_some_and(|view| {
+            view.accounts.contains(account) && !view.unbooked.contains(account)
+        });
         let today: Option<Amount> = sum(open
             .iter()
             .copied()
             .chain([Some(realized.unwrap_or(nothing))]))
+        .filter(|_| is_booked)
         .map(Into::into);
         AccountCard {
             account: Masked(account.clone()),
             balance: None,
             positions: count(open.len()),
             today_pnl: today,
+        }
+    }
+}
+
+pub(super) fn held_in(share: &ShareRow) -> HeldContract {
+    match &share.exposure.holding {
+        Holding::Contract(contract) => HeldContract::option(contract.clone()),
+        Holding::DeliveredStock(of) => {
+            HeldContract::other(format!("{of} shares that were delivered"))
         }
     }
 }

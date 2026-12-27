@@ -589,6 +589,12 @@ mod tests {
         assert_eq!(count(&db), None);
     }
 
+    fn report_again(db: &mut Db, event: &Event) {
+        let tx = db.db.transaction().unwrap();
+        keep(&tx, event).unwrap();
+        tx.commit().unwrap();
+    }
+
     #[test]
     fn an_end_at_expiry_keeps_its_outcome_and_the_price_that_the_ledger_books() {
         let columns = "expiry_outcome settlement_px settlement_source";
@@ -608,8 +614,14 @@ mod tests {
         db.apply(expiry(Some(px(591_234)), Some(closed))).unwrap();
         assert_eq!(known(&db), "CASH_SETTLED 5912.34 BROKER_REPORT");
         // A second report without a price takes nothing away.
-        keep(&db.db.transaction().unwrap(), &expiry(None, None)).unwrap();
+        report_again(&mut db, &expiry(None, None));
         assert_eq!(known(&db), "CASH_SETTLED 5912.34 BROKER_REPORT");
+        // The price that the ledger books takes the place of a reported one, and keeps it.
+        db.apply(settlement(Some(close))).unwrap();
+        assert_eq!(known(&db), "CASH_SETTLED 5900.10 OFFICIAL_CLOSE");
+        let again = expiry(Some(px(591_234)), Some(closed));
+        report_again(&mut db, &again);
+        assert_eq!(known(&db), "CASH_SETTLED 5900.10 OFFICIAL_CLOSE");
     }
 
     /// The database that schema 4 left: this one without the columns of schema 5.

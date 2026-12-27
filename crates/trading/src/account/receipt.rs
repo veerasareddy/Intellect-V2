@@ -1,7 +1,7 @@
 //! What a trade that holds nothing any more came to: the figures of its receipt (09 §3, §4, §7).
 
-use super::ledger::{Allocation, Amount, Closing, WorkedOut, average_price, times};
-use intellect_core::num::{Pct, Px};
+use super::ledger::{Allocation, Amount, Closing, WorkedOut, times};
+use intellect_core::num::{Pct, Px, average_price};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{Lot, ReceiptFigures, ReceiptLot, ReceiptReturn};
 

@@ -524,6 +524,12 @@ impl Account {
         held.map(|share| share.id.trade_id)
     }
 
+    /// Whether the money of every execution of its trades is in the books (09 §3).
+    pub fn is_booked(&self) -> bool {
+        let mut shares = self.trades.ledger.all();
+        shares.all(|share| share.work_out().is_booked)
+    }
+
     /// The executions that no trade owns, each with its quantity.
     pub fn unassigned(&self) -> impl Iterator<Item = (&ExecKey, NonZeroU32)> {
         let open = self.trades.ledger.open_unmatched(&self.account);

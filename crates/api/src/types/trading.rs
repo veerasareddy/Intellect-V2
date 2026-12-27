@@ -389,7 +389,8 @@ pub struct PositionsChanged {
     pub unassigned: Vec<UnassignedSale>,
 }
 
-/// An option, or the words for what is held instead. Exactly one of the two is `null`.
+/// An option, or the words for what is held instead. Exactly one of the two is `null`, and both only
+/// of a trade that has no order yet.
 #[derive(Debug, Serialize, TS)]
 pub struct HeldContract {
     contract: Option<OptionContract>,
@@ -409,6 +410,13 @@ impl HeldContract {
         Self {
             contract: None,
             other_contract: Some(words),
+        }
+    }
+
+    pub const fn none() -> Self {
+        Self {
+            contract: None,
+            other_contract: None,
         }
     }
 }
@@ -461,6 +469,8 @@ pub struct PositionTotals {
     pub value: Option<Amount>,
     pub net_pnl: Option<Amount>,
     pub if_targets_fill: Option<Amount>,
+    // `null` when it is unknown, or when it has no bound because one of the positions is a short. The
+    // `side` of the positions tells which.
     pub max_loss: Option<Amount>,
     // The gain if the targets fill for each dollar that can be lost.
     pub reward_to_risk: Option<Text<Reading>>,
@@ -718,7 +728,8 @@ pub struct Trades {
 #[derive(Debug, Serialize, TS)]
 pub struct Trade {
     pub trade_id: Id<TradeId>,
-    pub contract: Option<OptionContract>,
+    #[serde(flatten)]
+    pub held: HeldContract,
     pub route: OrderRoute,
     pub book: Word<Book>,
     pub origin: Word<TradeOrigin>,
@@ -2321,7 +2332,7 @@ mod tests {
     fn trade() -> Trade {
         Trade {
             trade_id: id(TRADE),
-            contract: Some(OPTION.parse::<ContractId>().unwrap().into()),
+            held: HeldContract::option(OPTION.parse().unwrap()),
             route: OrderRoute::Sim,
             book: Word(Book::Dry),
             origin: Word(TradeOrigin::Strategy),
@@ -2365,6 +2376,7 @@ mod tests {
                     "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112",
                     "strike": "5900.00", "side": "CALL",
                 },
+                "other_contract": null,
                 "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "STRATEGY",
                 "strategy": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
                 "scanner": {"id": "ema-cross", "version": 1, "name": "EMA cross"},
@@ -2382,7 +2394,7 @@ mod tests {
     #[test]
     fn t_api_154_what_a_trade_does_not_have_yet_is_null() {
         let planned = Trade {
-            contract: None,
+            held: HeldContract::none(),
             origin: Word(TradeOrigin::External),
             strategy: None,
             scanner: None,
@@ -2406,7 +2418,7 @@ mod tests {
         assert_eq!(
             to_value(planned).unwrap(),
             json!({
-                "trade_id": TRADE, "contract": null,
+                "trade_id": TRADE, "contract": null, "other_contract": null,
                 "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "EXTERNAL",
                 "strategy": null, "scanner": null, "decision_id": null, "continues": null,
                 "config_version": 7, "vix_at_entry": null, "state": "PLANNED",

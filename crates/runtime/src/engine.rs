@@ -261,7 +261,8 @@ impl Engine {
             clock: Arc::clone(&time),
             modes: modes.clone(),
             session: session.clone(),
-            trading: of_trading.clone(),
+            view: of_trading.as_ref().map(trading_core::ToCore::view),
+            in_force: in_force.clone(),
             market: seen.clone(),
             core: to_core.clone(),
         };
@@ -2279,6 +2280,14 @@ pub(crate) mod tests {
         work: impl FnOnce(&mut Market) -> A + Send + 'static,
     ) -> A {
         engine.market.ask(work).unwrap()
+    }
+
+    /// Does this work on the thread of the trades.
+    pub fn in_the_trades<A: Send + 'static>(
+        engine: &Engine,
+        work: impl FnOnce(&mut Trades) -> A + Send + 'static,
+    ) -> A {
+        engine.trades.ask(work).unwrap()
     }
 
     /// Does this work on the definitions, as the core does a command.

@@ -140,9 +140,9 @@ struct Places {
 }
 
 impl ToCore {
-    /// The accounts as they were after the last lap that did something. `None` after the end.
-    pub(crate) fn view(&self) -> Option<Arc<AccountView>> {
-        self.0.view.get()
+    /// The accounts as they were after the last lap that did something. Empty before the first one.
+    pub(crate) fn view(&self) -> Newest<AccountView> {
+        self.0.view.clone()
     }
 
     /// For `JournalWriter::start_telling`. It returns at once.
@@ -383,7 +383,6 @@ impl Inbox {
             ..Places::default()
         };
         drop(places);
-        self.view.put(None);
         self.went.notify_all();
     }
 

@@ -2,11 +2,14 @@
 //! final receipt. The figures are those of the story in `trades.rs`.
 
 use super::*;
-use crate::engine::tests::record;
-use api::read::trades::{Rows, studied};
+use crate::engine::tests::{in_the_trades, record};
+use crate::trades::Newest;
+use crate::trades::tests::{forget_the_view, sources};
+use api::read::trades::{AccountView, Rows, studied};
 use api::types::identity::Id;
 use intellect_core::event::{StudyBars, TradeWindowCaptured};
 use intellect_core::id::TradeId;
+use std::collections::BTreeSet;
 use storage::read::Reader as Tables;
 
 const MINUTE_MS: i64 = 60_000;
@@ -160,6 +163,7 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     page.leaves(&engine);
     let nobody = ENTERS / MINUTE_MS + 1..=FILLED / MINUTE_MS;
     plays(&engine, &clock, nobody, &mut page);
+    no_position_is_shown_before_the_core_knows_it(&engine);
     page = Page::open(&engine);
 
     // While it holds its contract.
@@ -190,6 +194,10 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     assert_eq!(totals["real"]["positions"], 0);
     let open = ask(&engine, "trades.list", json!({}));
     assert_eq!(only(&open, "trades")["receipt"], Value::Null);
+    a_quote_grows_old_before_the_page(&engine, &mut page);
+    page.leaves(&engine);
+    a_new_day_begins_with_what_is_still_open(&engine);
+    page = Page::open(&engine);
 
     // After its receipt.
     plays(
@@ -282,6 +290,122 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     is_studied(&engine, &temp, trade);
     // It names the panic of the market that the study needed.
     assert!(engine.shutdown().is_err());
+}
+
+/// "None" of a stop or an exit means that none is decided (19 §4), and never that nobody has said it.
+fn no_position_is_shown_before_the_core_knows_it(engine: &Engine) {
+    let is_held = |it: &Value| it["positions"].as_array().is_some_and(|all| all.len() == 1);
+    let stop = |it: &Value| only(it, "positions")["shield"]["hard_stop_px"].clone();
+    assert_eq!(stop(&at_last(engine, "positions.list", is_held)), "1.88");
+
+    // The core is ahead of the tables: what it said last still counts.
+    let ahead = AccountView {
+        seq: u64::MAX,
+        ..AccountView::default()
+    };
+    let said = Newest::default();
+    said.put(Some(Arc::new(ahead)));
+    let of_core = in_the_trades(engine, {
+        let said = said.clone();
+        move |trades| sources(trades).view.replace(said)
+    });
+    assert_eq!(stop(&ask(engine, "positions.list", json!({}))), "1.88");
+
+    // The core has not said anything yet: the page is loading.
+    said.put(None);
+    in_the_trades(engine, forget_the_view);
+    let refused = ask(engine, "positions.list", json!({}));
+    assert_eq!(code(&refused), "PLATFORM_NOT_READY");
+    let heard = engine.subscribe(Topic::Positions).unwrap();
+    assert!(engine.resync(Some(heard.id)).is_ok());
+    assert!(heard.messages.try_recv().is_err());
+    let trades = ask(engine, "trades.list", json!({}));
+    assert_eq!(only(&trades, "trades")["state"], "OPEN");
+
+    in_the_trades(engine, |trades| sources(trades).view = of_core);
+    assert_eq!(stop(&at_last(engine, "positions.list", is_held)), "1.88");
+    let first: Value = serde_json::from_str(&heard.messages.try_recv().unwrap()).unwrap();
+    assert_eq!(first["kind"], "snapshot");
+    assert_eq!(stop(&first["data"]), "1.88");
+    ask(engine, "positions.list", json!({}));
+    assert!(heard.messages.try_recv().is_err());
+    engine.unsubscribe(heard.id).unwrap();
+}
+
+/// Nothing new comes, and the page still learns that the quote counts for nothing any more.
+fn a_quote_grows_old_before_the_page(engine: &Engine, page: &mut Page) {
+    page.hears();
+    let time = in_the_trades(engine, |trades| Arc::clone(&sources(trades).clock));
+    let mut after = |seconds: i64| {
+        let later = VirtualClock::new(TsNs(time.ts_ns().0 + seconds * SECOND), time.mono_ns());
+        in_the_trades(engine, |trades| sources(trades).clock = Arc::new(later));
+        ask(engine, "positions.list", json!({}));
+        let count = page.hears();
+        // An order has nothing else that goes by the time.
+        let (.., orders) = &page.heard[0];
+        let orders = orders["orders"].as_array().unwrap();
+        let (.., positions) = &page.heard[1];
+        let shown = orders.iter().chain([only(positions, "positions")]);
+        let ages: BTreeSet<_> = shown.map(|it| it["quote"]["age_ms"].as_u64()).collect();
+        (count, Vec::from_iter(ages.into_iter().flatten()))
+    };
+    // It is three seconds old now, and the limit is two. The clock goes over the limit once more.
+    let (count, ages) = after(-2);
+    assert!(count > 0 && ages == [1_000], "{count}, {ages:?}");
+    assert_eq!(after(-1).0, 0);
+    let (count, ages) = after(0);
+    assert!(count > 0 && ages == [3_000], "{count}, {ages:?}");
+    assert_eq!(after(1).0, 0);
+    in_the_trades(engine, |trades| sources(trades).clock = time);
+}
+
+/// Everybody begins anew with the open trade, and a delta says what differs from that.
+fn a_new_day_begins_with_what_is_still_open(engine: &Engine) {
+    let page = Page::open(engine);
+    let hear = |kind: &str| {
+        let mut all = Vec::new();
+        for (heard, ..) in &page.heard {
+            while let Ok(message) = heard.messages.try_recv() {
+                let message: Value = serde_json::from_str(&message).unwrap();
+                assert_eq!(message["kind"], kind, "{message}");
+                all.push(message);
+            }
+        }
+        all
+    };
+    let time = in_the_trades(engine, |trades| Arc::clone(&sources(trades).clock));
+    let tomorrow = TsNs(time.ts_ns().0 + 24 * 3_600 * SECOND);
+    let later = Arc::new(VirtualClock::new(tomorrow, time.mono_ns()));
+    in_the_trades(engine, |trades| sources(trades).clock = later);
+    ask(engine, "positions.list", json!({}));
+    let first = hear("snapshot");
+    let [orders, positions, protections, trades, receipts] = &first[..] else {
+        panic!("{first:?}");
+    };
+    // The order that protects it still works, and the one that bought it is of the day before.
+    assert_eq!(only(&orders["data"], "orders")["role"], "PROTECT");
+    let position = only(&positions["data"], "positions");
+    assert_eq!(position["shield"]["next"]["due_in_s"], 0);
+    only(&protections["data"], "protections");
+    only(&trades["data"], "trades");
+    assert_eq!(receipts["data"]["receipts"], json!([]));
+
+    // The core says the same again, of an earlier record.
+    let of_core = in_the_trades(engine, |trades| {
+        let of_core = sources(trades).view.clone().unwrap();
+        let mut again = AccountView::clone(&of_core.get().unwrap());
+        again.seq -= 1;
+        let said = Newest::default();
+        said.put(Some(Arc::new(again)));
+        sources(trades).view.replace(said)
+    });
+    ask(engine, "positions.list", json!({}));
+    assert_eq!(hear("delta"), [Value::Null; 0]);
+    in_the_trades(engine, |trades| {
+        sources(trades).view = of_core;
+        sources(trades).clock = time;
+    });
+    page.leaves(engine);
 }
 
 /// T-STUDY-001 to T-STUDY-003.

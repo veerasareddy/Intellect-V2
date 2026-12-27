@@ -4,7 +4,7 @@
 use super::*;
 use crate::engine::Engine;
 use crate::engine::tests::{
-    NOW, Temp, call, clock, end_session, open_session, record_an_owner, send, start,
+    NOW, Temp, call, clock, end_session, in_the_trades, open_session, record_an_owner, send, start,
 };
 use intellect_core::time::MonoNs;
 use serde_json::json;
@@ -18,6 +18,16 @@ const TOPICS: [Topic; 5] = [
     Topic::Receipts,
 ];
 
+/// Where the thread gets what it shows, for a test that puts something else there.
+pub(crate) fn sources(trades: &mut Trades) -> &mut Sources {
+    &mut trades.from
+}
+
+/// As before the first view of the core.
+pub(crate) fn forget_the_view(trades: &mut Trades) {
+    trades.now.view = None;
+}
+
 fn message(heard: &Subscription) -> Value {
     serde_json::from_str(
         &heard
@@ -30,6 +40,43 @@ fn message(heard: &Subscription) -> Value {
 
 fn query(engine: &Engine, op: &str, request: Value) -> Value {
     send(engine, &call(op, request))
+}
+
+/// That after `NOW`, in New York.
+fn midnight() -> TsNs {
+    let registry = Registry::shipped().unwrap();
+    let zone = registry.zone(InstrumentId::Spy);
+    let today = registry::date(zone, TsNs(NOW)).unwrap();
+    let [_, midnight] = registry::day_of(zone, today).unwrap();
+    midnight
+}
+
+/// Whoever trades on the market hears of it and does nothing.
+struct Idle;
+
+impl MarketReader for Idle {
+    fn plan(&self) -> Arc<Plan> {
+        unreachable!("nobody asks for it")
+    }
+
+    fn take(&mut self, _: Arc<MarketSnapshot>, _: Vec<BarClosed>) -> Result<(), RunEnded> {
+        Ok(())
+    }
+}
+
+/// A price that nobody keeps up to date is none.
+#[test]
+fn nobody_knows_the_market_when_its_reader_has_ended() {
+    let market = Newest::default();
+    let mut shown = Shown::to(Box::new(Idle), &market);
+    let snapshot = Arc::new(MarketSnapshot {
+        at: TsNs(NOW),
+        instruments: Vec::new(),
+    });
+    assert!(shown.take(Arc::clone(&snapshot), Vec::new()).is_ok());
+    assert!(Arc::ptr_eq(&market.get().unwrap(), &snapshot));
+    drop(shown);
+    assert!(market.get().is_none());
 }
 
 fn is_silent(heard: &Subscription) {
@@ -67,11 +114,7 @@ fn a_topic_begins_with_its_snapshot_and_says_nothing_while_nothing_changes() {
 #[test]
 fn on_a_new_day_in_new_york_every_topic_begins_anew() {
     let temp = Temp::new("trades-new-day");
-    let registry = Registry::shipped().unwrap();
-    let zone = registry.zone(InstrumentId::Spy);
-    let today = registry::date(zone, TsNs(NOW)).unwrap();
-    let [_, midnight] = registry::day_of(zone, today).unwrap();
-    let clock = clock();
+    let (clock, midnight) = (clock(), midnight());
     clock.set(TsNs(midnight.0 - 1), MonoNs(6));
     let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
     let heard = TOPICS.map(|topic| engine.subscribe(topic).unwrap());
@@ -87,6 +130,42 @@ fn on_a_new_day_in_new_york_every_topic_begins_anew() {
             (&json!("snapshot"), &json!(0))
         );
     }
+    engine.shutdown().unwrap();
+}
+
+/// Nobody could see that something is missing, so the topics end. They begin anew with the next
+/// answer that can be read.
+#[test]
+fn a_read_that_fails_ends_every_topic() {
+    let temp = Temp::new("trades-not-read");
+    let (clock, midnight) = (clock(), midnight());
+    clock.set(TsNs(midnight.0 - 1), MonoNs(6));
+    let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
+    let heard = TOPICS.map(|topic| engine.subscribe(topic).unwrap());
+    heard.iter().for_each(|it| drop(message(it)));
+
+    // A file without a table, and a day that has to be read.
+    let other = Temp::new("trades-without-tables");
+    std::fs::write(other.0.intellect_db(), []).unwrap();
+    let empty = Reader::open(&other.0).unwrap();
+    let whole = in_the_trades(&engine, |trades| {
+        mem::replace(&mut sources(trades).reader, empty)
+    });
+    clock.set(midnight, MonoNs(7));
+    let failed = engine.dispatch(&call("positions.list", json!({})));
+    assert!(
+        matches!(failed, Err(EngineError::TradesNotRead(_))),
+        "{failed:?}"
+    );
+    for it in &heard {
+        let end = it.messages.recv_timeout(Duration::from_secs(10));
+        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
+    }
+    assert!(engine.subscribe(Topic::Trades).is_err());
+
+    in_the_trades(&engine, |trades| sources(trades).reader = whole);
+    let heard = engine.subscribe(Topic::Trades).unwrap();
+    assert_eq!(message(&heard)["data"]["trades"], json!([]));
     engine.shutdown().unwrap();
 }
 
