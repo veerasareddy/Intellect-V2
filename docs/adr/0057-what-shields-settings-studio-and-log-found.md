@@ -1,6 +1,6 @@
 # ADR-0057 — What the shields, the settings, the Studio and the log found
 
-**Status:** PROPOSED. Nothing in it holds before the owner renews the freeze. Its words stand in the specification with the mark "(ADR-0057)", so that they can be read in their place.
+**Status:** Accepted. **The owner renewed the freeze with this record and ADR-0058 on 2026-12-27** (decision D-78). Its words stand in the specification with the mark "(ADR-0057)". The two questions below are still open, and the frozen text stands until the owner answers.
 
 **What changes for you:**
 

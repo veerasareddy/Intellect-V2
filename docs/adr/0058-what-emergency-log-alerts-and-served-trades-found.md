@@ -1,6 +1,6 @@
 # ADR-0058 — What the emergency log, the alerts and the served trades found
 
-**Status:** PROPOSED. Nothing in it holds before the owner renews the freeze. Its words stand in the specification with the mark "(ADR-0058)", so that they can be read in their place. ADR-0057 is proposed too, and this text stands on it.
+**Status:** Accepted. **The owner renewed the freeze with this record and ADR-0057 on 2026-12-27** (decision D-78). Its words stand in the specification with the mark "(ADR-0058)". This text stands on ADR-0057. The owner answered the one question below on the same day, after the freeze: **B, ask first** (decision D-79).
 
 **What changes for you:**
 
@@ -15,7 +15,7 @@
 
 No limit of yours and no default has another value, and there is no new page.
 
-**One question to you.** The frozen text stands until you answer. It does not hold up the freeze. It has to be answered before the first order at a real broker.
+**One question to you. You answered it on 2026-12-27: B, ask first** (decision D-79). It is not built yet: until it is, the app does what "A. As today" says, and no order can reach a real broker before it is built.
 
 **You cancel the app's sell order at your broker and sell the contracts there yourself. Shall the app ask your broker what you still hold before it sells again?**
 
@@ -122,7 +122,7 @@ The points keep the numbers of the list from which this record was written.
 
 | Question | Who decides | By when |
 |---|---|---|
-| The question at the top | The owner | Before the first order at a real broker |
+| The question at the top | Answered by the owner on 2026-12-27: B (D-79) | Built before the first order at a real broker |
 | **How mains power and clock drift are measured.** The power needs a way to ask each system, and the clock a connection to a time server. REQ-REL-009 asks for the clock | The lead proposes, the owner approves a crate or a connection | Before M7 |
 | **Does a trade that was settled at the last index value count as evidence for a strategy** (32)? | The lead | With the M3 list |
 | **An official close in a recorded day,** and with it SPY, QQQ and the series that settle at the opening prices | The lead | With the recorder, M2 |
@@ -148,7 +148,7 @@ A yes to the question would add one more: after a sell that ended although nobod
 
 ## The words of a yes
 
-They go into the specification only when the owner says yes to B. The time is `venue.{venue}.ack_timeout_ms`, which exists. No figure is new.
+The owner said yes to B (decision D-79). They go into the specification with the change that builds them, because the tests hold its tables against the code, and before the first order at a real broker. Until then the text of today stands. The time is `venue.{venue}.ack_timeout_ms`, which exists. No figure is new.
 
 | Place | Old | New |
 |---|---|---|
