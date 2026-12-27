@@ -368,6 +368,9 @@ CREATE TABLE trades (
   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
   vix_at_entry TEXT,                       -- the VIX index at the entry decision, an exact decimal, copied from TradePlanned; NULL when the VIX had no live value then, or when the engine decided no entry (EXTERNAL)
   wealth_plan TEXT,                        -- the plan id fixed at entry (15 §4), copied from TradePlanned and never changed; NULL when the ticket chose none, or on a trade the engine did not open
+  abandon_reason TEXT,                     -- the reason code why the entry was never sent; NULL in every other state, and when it was sent and ended without a fill: then its order says how
+  abandon_evidence_json TEXT,              -- the evidence of that reason code (05 §5); NULL when abandon_reason is NULL
+  adjustments_json TEXT,                   -- as in config_receipts, for a trade without a decision: it has no row there. NULL when nothing was adjusted, and on every trade with a decision
   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
 
 CREATE TABLE orders (
@@ -381,6 +384,15 @@ CREATE TABLE orders (
   reject_evidence_json TEXT,               -- the evidence of that reason code (05 §5), from which its text is built; NULL when reject_reason is NULL
   reject_venue_text TEXT,                  -- the venue's own words, as they arrived in OrderRejected; NULL when the venue sent none. A broker fact: no check
   wealth_plan TEXT,                        -- the trade's wealth plan, copied from OrderCreated: the plan this order's reservation counts for (30 §5); NULL when the trade has none
+  mark TEXT,                               -- the reason of 13 §2 for which the order exists, as the last change of it says; NULL on an entry
+  not_sent_reason TEXT,                    -- the reason code why the order was never released; NULL when it was
+  not_sent_evidence_json TEXT,             -- the evidence of that reason code (05 §5); NULL when not_sent_reason is NULL
+  unknown_cause TEXT,                      -- why nobody knew what became of the order, the last time that this was so (08 §Order); NULL when it never was
+  reject_class TEXT,                       -- TEMPORARY, PERMANENT or UNCLASSIFIED (13 §3a); NULL when reject_reason is NULL
+  cancel_code TEXT,                        -- the venue's code for the end of the order, as it arrived in OrderCancelled. A broker fact: no check
+  cancel_text TEXT,                        -- the venue's own words for it. A broker fact: no check
+  owner_reference TEXT,                    -- the broker's reference that the owner gave when the order was settled there (OrderResolvedOffPlatform)
+  owner_note TEXT,                         -- the owner's note on it
   CHECK ((exposure_key IS NULL) = (allocation_id IS NULL)));
 
 -- The venue contract reference each order was sent with (VenueContractRef, 05 §1), copied from its
@@ -389,6 +401,7 @@ CREATE TABLE orders (
 CREATE TABLE order_contract_refs (
   order_id TEXT NOT NULL REFERENCES orders, contract_id TEXT NOT NULL,
   native_id TEXT NOT NULL, mapping_version INTEGER NOT NULL,
+  series_version INTEGER,                  -- the version of the option series the order was built with (OrderContract, 05 §1)
   PRIMARY KEY (order_id, contract_id));
 
 -- NativeOrderIdentity (05 §1a), the part the engine allocates before submit. Journaled inside the
@@ -430,6 +443,9 @@ CREATE TABLE executions (
   side TEXT NOT NULL, qty INTEGER NOT NULL,
   px TEXT,                                  -- NULL only for an outcome at expiry whose settlement price is not known yet (09 §5a)
   ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  expiry_outcome TEXT,                      -- WORTHLESS, CASH_SETTLED, EXERCISED or ASSIGNED (09 §5a); NULL on an execution that is no outcome at expiry
+  settlement_px TEXT,                       -- the settlement price of the underlying: that of the ledger entry, before it that of the report; NULL while neither has one
+  settlement_source TEXT,                   -- BROKER_REPORT or OFFICIAL_CLOSE (09 §5a); NULL while the source is not known
   PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
 
 CREATE TABLE lots (
@@ -464,6 +480,15 @@ CREATE TABLE allocations (
   required_qty INTEGER NOT NULL,         -- = open_qty for a protected long allocation, else 0
   working_qty INTEGER NOT NULL,          -- Σ remaining qty of this allocation's live protective orders
   executable_sell_qty INTEGER NOT NULL,  -- Σ remaining over DISTINCT native sells that can still fill (ADR-0012 §1)
+  target_px TEXT,                        -- the price that the target sell has to have now; NULL when none is wanted or none can be worked out
+  target_mark TEXT,                      -- what decided that price (13 §2); NULL when target_px is NULL
+  stop_exit TEXT,                        -- the rule whose exit stands (13 §5c): HARD_STOP, MAX_HOLD, STALE_SELL_RESCUE or LIQUIDATION_WINDOW; NULL when none does
+  flatten_stands INTEGER NOT NULL DEFAULT 0,   -- 1 while the owner's flatten stands
+  limit_exit_px TEXT,                    -- the price of the owner's limit exit while it stands; NULL when none does
+  wait_reason TEXT,                      -- the reason code of what stands in the way of a protective order (08 T-FSM-045); NULL when nothing does
+  wait_evidence_json TEXT,               -- the evidence of that reason code (05 §5); NULL when wait_reason is NULL
+  failed_order_id TEXT,                  -- in SLOW_RETRY and CANNOT_PLACE the order that the venue rejected; its row says why. NULL in every other state
+  next_try_ts INTEGER,                   -- in SLOW_RETRY the time of the next try; NULL in every other state
   UNIQUE (exposure_key, trade_id, leg_id));
 
 -- Quantity and risk held by live orders, so capacity and risk cannot be double-spent.
@@ -1062,6 +1087,8 @@ session did (11 §4b).
   the start screen names the version the file needs, or says "a newer build" when it cannot read it
   (ADR-0040, ADR-0045). A `market.db` of a newer build is set aside and refilled (§4). A recording file of
   a newer build is not read, and the screen names it.
+- A column that a later migration adds stands last in the file, and in §3 where it is read best. When only a
+  payload can fill it, the migration reads the journal with the code of the projection, in the same transaction.
 - The columns of `journal` do not change. An event's payload changes through its
   `schema_version`, and every old version stays readable.
 - After a migration of a projection table, a rebuild from the journal on the new schema must

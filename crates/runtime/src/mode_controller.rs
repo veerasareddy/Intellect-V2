@@ -167,6 +167,11 @@ impl ModeController {
         permits::judge(action, &self.settled())
     }
 
+    /// The one in force.
+    pub(crate) fn environment(&self) -> Environment {
+        self.lock().effective().environment
+    }
+
     pub(crate) fn mode(&self) -> Mode {
         self.settled().mode()
     }

@@ -182,6 +182,12 @@ impl Studio {
         (answer, changes)
     }
 
+    /// What the topic tells when a trade of this strategy has begun or ended.
+    pub(crate) fn counted(&self, reader: &Reader, strategy: &str) -> Option<StudioChange> {
+        let one = self.definitions.registry().get(strategy)?;
+        self.change(reader, &one.id, Outcome::Changed)
+    }
+
     fn change(&self, reader: &Reader, id: &DefinitionId, outcome: Outcome) -> Option<StudioChange> {
         let one = self.definitions.registry().get(&id.to_string())?;
         let standing = || DefinitionStanding {

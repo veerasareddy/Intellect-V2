@@ -33,4 +33,5 @@ mod sessions;
 mod signals;
 mod stop;
 mod studio;
+mod trades;
 pub mod trading_core;

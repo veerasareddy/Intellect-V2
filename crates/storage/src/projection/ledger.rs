@@ -125,7 +125,8 @@ pub(super) fn confirm(
     // The venue can report an execution before the engine knows its order. The ledger books what
     // the record with the order says, at the time of the first one (08 T-FSM-243).
     let sql = "INSERT INTO executions \
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
+               NULL, NULL, NULL) \
                ON CONFLICT (venue, environment, account, native_exec_id, correction_seq) \
                DO UPDATE SET corrects_seq = excluded.corrects_seq, order_id = excluded.order_id, \
                trade_id = excluded.trade_id, native_contract = excluded.native_contract, \
@@ -186,7 +187,7 @@ pub(super) fn post(
         | EntryKind::Fee(key)
         | EntryKind::FeeEstimate(key)
         | EntryKind::FeeCorrection(key)
-        // The settlement price has no column.
+        // The settlement price stands at its execution.
         | EntryKind::Settlement { key, underlying: _ } => Some(key.full_text()),
         EntryKind::Deposit | EntryKind::Withdrawal => None,
     };

@@ -516,8 +516,8 @@ mod tests {
         assert_eq!(list, "not an object");
         let unknown = problem::<ConfigSectionRequest>(json!({"section": "x", "at": 1}));
         assert!(unknown.starts_with("unknown field `at`"), "{unknown}");
-        let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "orders"}));
-        assert_eq!(topic, "there is no topic `orders`");
+        let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "spreads"}));
+        assert_eq!(topic, "there is no topic `spreads`");
         let call = problem::<TopicCall>(json!({"op": "publish", "topic": "config"}));
         assert!(call.starts_with("unknown variant `publish`"), "{call}");
     }

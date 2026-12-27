@@ -28,6 +28,7 @@ pub(crate) mod tests;
 mod trace;
 mod turns;
 mod values;
+mod view;
 
 pub use entry::Offer;
 pub(crate) use inbox::OpenAtStop;
@@ -207,6 +208,8 @@ struct Core {
     waiting: VecDeque<Held>,
     /// The last word of the journal.
     durable_seq: u64,
+    /// The last record that the journal has taken.
+    taken_seq: u64,
     /// The journal takes nothing more, so nothing that is decided from here on leaves.
     has_failed: bool,
     next_tick: MonoNs,
@@ -316,6 +319,7 @@ impl Core {
             clock: parts.clock,
             ids: parts.ids,
             durable_seq: parts.journal.durable_seq(),
+            taken_seq: parts.journal.durable_seq(),
             journal: parts.journal,
             world: World {
                 modes: parts.modes,
@@ -400,6 +404,7 @@ impl Core {
             self.every(self.now(), || What::Tick)?;
         }
         self.hand_over();
+        self.tell_the_pages();
         // Last, so that it hears of everything that this lap has decided.
         if let Some(answer) = self.inbox.stop_asks() {
             let _ = answer.send(self.at_stop());
@@ -821,6 +826,7 @@ impl Core {
             let Ok(seqs) = self.journal.hand_over(item.clone()) else {
                 return;
             };
+            self.taken_seq = seqs.end.saturating_sub(1).max(self.taken_seq);
             for (seq, record) in seqs.zip(item) {
                 let mut waiting = self.waiting.iter_mut();
                 if let Some(held) = waiting.find(|held| held.record == record.event_id) {

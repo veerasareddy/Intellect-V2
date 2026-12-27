@@ -4,6 +4,8 @@
 use super::entry::Offer;
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
+use crate::trades::Newest;
+use api::read::trades::AccountView;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
 use intellect_core::scope::VenueId;
@@ -96,6 +98,8 @@ pub(super) struct Inbox {
     came: Condvar,
     /// There is room again.
     went: Condvar,
+    /// What the pages show of the accounts, with a lock of its own. Nobody waits for a new one.
+    pub(super) view: Newest<AccountView>,
 }
 
 /// What makes the core go on.
@@ -136,6 +140,11 @@ struct Places {
 }
 
 impl ToCore {
+    /// The accounts as they were after the last lap that did something. `None` after the end.
+    pub(crate) fn view(&self) -> Option<Arc<AccountView>> {
+        self.0.view.get()
+    }
+
     /// For `JournalWriter::start_telling`. It returns at once.
     pub fn answered(&self, answer: Answer) {
         self.0.put(|places| {
@@ -374,6 +383,7 @@ impl Inbox {
             ..Places::default()
         };
         drop(places);
+        self.view.put(None);
         self.went.notify_all();
     }
 

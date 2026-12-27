@@ -336,6 +336,66 @@ fn t_api_149_topic_bars_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_037_positions_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<Headless>()
+}
+
+#[test]
+fn t_api_042_trades_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<Headless>()
+}
+
+#[test]
+fn t_api_043_trades_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<Headless>()
+}
+
+#[test]
+fn t_api_044_trades_timeline_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<Headless>()
+}
+
+#[test]
+fn t_api_115_trades_study_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<Headless>()
+}
+
+#[test]
+fn t_api_045_receipts_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<Headless>()
+}
+
+#[test]
+fn t_api_046_portfolio_summary_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<Headless>()
+}
+
+#[test]
+fn t_api_150_topic_orders_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<Headless>()
+}
+
+#[test]
+fn t_api_151_topic_positions_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<Headless>()
+}
+
+#[test]
+fn t_api_153_topic_protection_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<Headless>()
+}
+
+#[test]
+fn t_api_154_topic_trades_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<Headless>()
+}
+
+#[test]
+fn t_api_155_topic_receipts_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<Headless>()
+}
+
+#[test]
 fn t_api_098_studio_catalogue_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<Headless>()
 }

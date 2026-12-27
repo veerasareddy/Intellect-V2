@@ -362,6 +362,66 @@ fn t_api_149_topic_bars_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_037_positions_list_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<InProcess>()
+}
+
+#[test]
+fn t_api_042_trades_list_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<InProcess>()
+}
+
+#[test]
+fn t_api_043_trades_get_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<InProcess>()
+}
+
+#[test]
+fn t_api_044_trades_timeline_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<InProcess>()
+}
+
+#[test]
+fn t_api_115_trades_study_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<InProcess>()
+}
+
+#[test]
+fn t_api_045_receipts_get_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<InProcess>()
+}
+
+#[test]
+fn t_api_046_portfolio_summary_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_150_topic_orders_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<InProcess>()
+}
+
+#[test]
+fn t_api_151_topic_positions_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<InProcess>()
+}
+
+#[test]
+fn t_api_153_topic_protection_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<InProcess>()
+}
+
+#[test]
+fn t_api_154_topic_trades_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<InProcess>()
+}
+
+#[test]
+fn t_api_155_topic_receipts_in_process() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<InProcess>()
+}
+
+#[test]
 fn t_api_098_studio_catalogue_in_process() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<InProcess>()
 }

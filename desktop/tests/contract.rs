@@ -582,6 +582,66 @@ fn t_apireq_010_topic_bars_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_positions_list_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_list_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_get_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_timeline_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_study_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_receipts_get_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_portfolio_summary_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_orders_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_positions_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_protection_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_trades_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_receipts_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_studio_catalogue_shell() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<Shell>()
 }
@@ -848,10 +908,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
-        "unsubscribe" => (
-            json!({"op": "unsubscribe", "topics": ["orders"]}),
-            "request",
-        ),
+        "unsubscribe" => (json!({"op": "unsubscribe", "topics": ["risk"]}), "request"),
         "heartbeat" => (json!({"op": "heartbeat", "more": 1}), "request"),
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };

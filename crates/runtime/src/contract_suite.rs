@@ -12,6 +12,8 @@
 pub mod stop;
 #[path = "contract_suite/studio.rs"]
 pub mod studio;
+#[path = "contract_suite/trades.rs"]
+pub mod trades;
 
 use api::ops::{Kind as OperationKind, OPERATIONS};
 use intellect_core::reason::{Field, Kind, ReasonCode};
@@ -1784,6 +1786,18 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-147",
         "T-API-148",
         "T-API-149",
+        "T-API-037",
+        "T-API-042",
+        "T-API-043",
+        "T-API-044",
+        "T-API-115",
+        "T-API-045",
+        "T-API-046",
+        "T-API-150",
+        "T-API-151",
+        "T-API-153",
+        "T-API-154",
+        "T-API-155",
         "T-API-098",
         "T-API-099",
         "T-API-179",
@@ -2042,9 +2056,9 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         is_registered(&found)?;
     }
     for call in [
-        json!({"op": "subscribe", "topics": ["orders"]}),
-        json!({"op": "unsubscribe", "topics": ["orders"]}),
-        json!({"op": "resync", "topic": "orders"}),
+        json!({"op": "subscribe", "topics": ["risk"]}),
+        json!({"op": "unsubscribe", "topics": ["risk"]}),
+        json!({"op": "resync", "topic": "risk"}),
         json!({"op": "subscribe", "topics": ["config"], "more": 1}),
         // These have a key.
         json!({"op": "subscribe", "topics": ["config", "quotes"]}),

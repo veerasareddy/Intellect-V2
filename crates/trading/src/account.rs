@@ -30,7 +30,7 @@ pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use owner_exit::{LimitAt, Policy};
 pub use sell_bound::BoundSource;
-pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
+pub use shield::{MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
@@ -49,7 +49,7 @@ use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, 
 use intellect_core::market_types::{Quote, Timed};
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
+use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId, VenueId};
 use intellect_core::signal_types::{OrderPrice, StrategyRef};
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
@@ -516,6 +516,21 @@ impl Account {
         let share = self.trades.ledger.get(trade_id);
         let held = share.zip(self.trades.held(trade_id));
         held.is_some_and(|(share, held)| self.window.leaves_to_the_owner(share, held.version))
+    }
+
+    /// The trades that hold something, long or short.
+    pub fn holding(&self) -> impl Iterator<Item = TradeId> {
+        let held = self.trades.ledger.all().filter(|share| share.held() != 0);
+        held.map(|share| share.id.trade_id)
+    }
+
+    /// The executions that no trade owns, each with its quantity.
+    pub fn unassigned(&self) -> impl Iterator<Item = (&ExecKey, NonZeroU32)> {
+        let open = self.trades.ledger.open_unmatched(&self.account);
+        open.filter_map(|it| {
+            let qty = u32::try_from(it.qty.get()).ok().and_then(NonZeroU32::new);
+            Some((&it.key, qty?))
+        })
     }
 
     /// The shield of a trade. `None` when its policy has none, and before its first fill.

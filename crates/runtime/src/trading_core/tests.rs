@@ -5,6 +5,7 @@ pub(crate) mod bench;
 mod exits;
 mod planned_stop;
 mod release;
+mod view;
 
 use super::*;
 use adapters::sim::{Act, Call, Fault as Broken};

@@ -4,6 +4,7 @@
 //! a setting so that something happens.
 
 mod short;
+mod shown;
 
 use super::*;
 use crate::engine::tests::loaded_as;

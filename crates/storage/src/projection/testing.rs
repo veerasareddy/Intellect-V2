@@ -57,7 +57,7 @@ pub struct Db {
 impl Db {
     pub fn new() -> Self {
         let mut db = Connection::open_in_memory().unwrap();
-        let migrations = Migrations::from_slice(MAIN);
+        let migrations = Migrations::from_slice(&MAIN);
         migrations.to_latest(&mut db).unwrap();
         db.pragma_update(None, "foreign_keys", 1).unwrap();
         db.pragma_update(None, "recursive_triggers", 1).unwrap();
@@ -111,9 +111,22 @@ impl Db {
         message
     }
 
-    /// Every row in the order of its key, a text in quotes.
+    /// Every row in the order of its key, a text in quotes. Without the columns of migration 0005,
+    /// which are the last ones: the tests of `facts` read those.
     pub fn rows(&self, table: &str) -> Vec<String> {
-        rows(&self.db, table)
+        let facts = include_str!("../../migrations/main/0005_facts_of_orders_and_trades.sql");
+        let of_facts = facts
+            .matches(&format!("ALTER TABLE {table} ADD COLUMN"))
+            .count();
+        let sql = "SELECT group_concat(name, ', ') FROM (SELECT name FROM pragma_table_info(?1) \
+                   LIMIT (SELECT count(*) - ?2 FROM pragma_table_info(?1)))";
+        let of_facts = i64::try_from(of_facts).unwrap();
+        let columns = self.db.query_row(sql, (table, of_facts), |row| row.get(0));
+        let columns: String = columns.unwrap();
+        texts(
+            &self.db,
+            &format!("SELECT {columns} FROM {table} ORDER BY 1, 2"),
+        )
     }
 
     /// The rows, where an id of `id` is `#` and its last two digits.
@@ -125,8 +138,11 @@ impl Db {
 }
 
 pub fn rows(db: &Connection, table: &str) -> Vec<String> {
-    let sql = format!("SELECT * FROM {table} ORDER BY 1, 2");
-    let mut query = db.prepare(&sql).unwrap();
+    texts(db, &format!("SELECT * FROM {table} ORDER BY 1, 2"))
+}
+
+fn texts(db: &Connection, sql: &str) -> Vec<String> {
+    let mut query = db.prepare(sql).unwrap();
     let columns = query.column_count();
     let rows = query.query_map([], |row| {
         let text = |column| {

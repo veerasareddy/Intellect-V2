@@ -14,6 +14,7 @@ mod options;
 mod snapshot;
 mod store;
 mod topics;
+mod window;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -62,6 +63,7 @@ use std::time::Duration;
 use storage::journal::{JournalError, JournalWriter};
 use store::Store;
 use topics::{ChainShown, QuoteShown, Topics};
+pub(crate) use window::Window;
 
 /// The settings that this thread reads, as they are in force.
 #[derive(Clone, Copy)]

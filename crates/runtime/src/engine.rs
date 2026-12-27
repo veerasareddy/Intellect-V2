@@ -28,6 +28,7 @@ use crate::player::{
 use crate::publisher::Publisher;
 use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
+use crate::trades::{self, Newest, Shown, Sources, Trades};
 use crate::trading_core;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_request};
@@ -41,6 +42,7 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::read::events::journal_event;
+use api::read::trades::TradesError;
 use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
     DefinitionRequest, DefinitionsRequest, StudioCreated, StudioRestore, StudioTemplates,
@@ -102,6 +104,7 @@ type End =
 pub struct Engine {
     core: ToCore,
     market: ToThread<Market>,
+    trades: ToThread<Trades>,
     /// It is asked here and never through the core, which can wait for the journal.
     modes: ModeController,
     session: SharedSession,
@@ -249,12 +252,25 @@ impl Engine {
         let journal = Arc::clone(&records.journal);
         let to_core = ToThread::new(jobs);
         let left = Left::default();
+        let of_trading = run.as_ref().map(|(.., trades)| trades.to_core());
+        let seen = Newest::default();
+        let of_trades = Sources {
+            reader: open_reader(run.as_ref().map_or(dir, |(prepared, ..)| &prepared.dir))?,
+            journal: Arc::clone(&journal),
+            registry: Arc::clone(&registry),
+            clock: Arc::clone(&time),
+            modes: modes.clone(),
+            session: session.clone(),
+            trading: of_trading.clone(),
+            market: seen.clone(),
+            core: to_core.clone(),
+        };
         let stop = Arc::new(PlannedStop::new(Around {
             modes: modes.clone(),
             registry: Arc::clone(&registry),
             time: Arc::clone(&time),
             clock: Arc::clone(&clock),
-            core: run.as_ref().map(|(.., trades)| trades.to_core()),
+            core: of_trading.clone(),
             is_played: loaded.is_some(),
             leaves_for: leaves_for(to_core.clone(), dir.path().to_owned(), Arc::clone(&left)),
             stays: stays(dir.path().to_owned(), Arc::clone(&left)),
@@ -286,7 +302,12 @@ impl Engine {
             Some((prepared, bars, trades)) => {
                 let (reader, running) = trades.start().map_err(StartError::Thread)?;
                 trading = Some(running);
-                Some((prepared, bars, journal, reader))
+                Some((
+                    prepared,
+                    bars,
+                    journal,
+                    Box::new(Shown::to(reader, &seen)) as Box<_>,
+                ))
             }
             None => None,
         };
@@ -299,6 +320,8 @@ impl Engine {
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
         let core = (to_core.clone(), thread);
+        let (trades, trades_thread) = trades::start(of_trades).map_err(StartError::Thread)?;
+        let end_trades = trades.clone();
         let ended = (market.clone(), market_threads);
         let stop_ends = Arc::clone(&stop);
         let stop_thread = stop.start().map_err(StartError::Thread)?;
@@ -309,6 +332,7 @@ impl Engine {
             owner: Arc::new(owner),
             core: to_core,
             market,
+            trades,
             modes,
             session,
             registry,
@@ -317,6 +341,9 @@ impl Engine {
                 // in the log, and it has nothing that the others need.
                 stop_ends.end();
                 let _ = stop_thread.join();
+                // Its reader closes before the journal, and it waits for neither of the two.
+                let _ = end_trades.0.send(None);
+                let _ = trades_thread.join();
                 let ended = end(ended, trading, core);
                 // The folder of the run, and then the lock on the owner's data.
                 drop(held);
@@ -562,6 +589,24 @@ impl Engine {
             Some("market.strikes") => return self.of_market(request, Market::strikes),
             Some("market.context" | "tracking.market_context") => {
                 return self.of_market(request, Market::context);
+            }
+            Some("positions.list") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.trades.ask(Trades::positions)??);
+            }
+            Some("portfolio.summary") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.trades.ask(Trades::portfolio)??);
+            }
+            Some("trades.list") => return self.of_trades(request, Trades::list),
+            Some("trades.get") => return self.of_trades(request, Trades::trade),
+            Some("trades.timeline") => return self.of_trades(request, Trades::timeline),
+            Some("receipts.get") => return self.of_trades(request, Trades::receipt),
+            Some("trades.study") => {
+                let ask = |contract, fills| {
+                    self.ask_market(move |market| market.window(&contract, fills))
+                };
+                return written(&trades::study(&self.trades, read_request(request)?, ask)?);
             }
             Some("player.sessions") => {
                 let NoFields {} = read_request(request)?;
@@ -855,6 +900,19 @@ impl Engine {
         written(&self.ask_market(work)??)
     }
 
+    fn of_trades<Q, A>(
+        &self,
+        request: Value,
+        answer: fn(&mut Trades, Q) -> Result<A, EngineError>,
+    ) -> Result<String, EngineError>
+    where
+        Q: DeserializeOwned + Send + 'static,
+        A: Serialize + Send + 'static,
+    {
+        let request = read_request(request)?;
+        written(&self.trades.ask(move |trades| answer(trades, request))??)
+    }
+
     /// After a panic the market thread goes on without its data. So the request in which it
     /// panicked is asked once more, and its answer is that everything is down.
     fn ask_market<A: Send + 'static>(
@@ -894,6 +952,11 @@ impl Engine {
                 self.core.ask(move |core| core.subscribe(&topic))??
             }
             Topic::System | Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
+            Topic::Orders
+            | Topic::Positions
+            | Topic::Protection
+            | Topic::Trades
+            | Topic::Receipts => self.trades.ask(move |trades| trades.subscribe(&topic))??,
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -904,6 +967,7 @@ impl Engine {
         match at {
             Place::Core => self.core.ask(move |core| core.unsubscribe(number)),
             Place::Market => self.ask_market(move |market| market.unsubscribe(number)),
+            Place::Trades => self.trades.ask(move |trades| trades.unsubscribe(number)),
             Place::Modes => {
                 self.modes.unsubscribe(number);
                 Ok(())
@@ -923,6 +987,10 @@ impl Engine {
                 at: Place::Modes,
                 number,
             }) => self.modes.resync(number)?,
+            Some(SubscriberId {
+                at: Place::Trades,
+                number,
+            }) => self.trades.ask(move |trades| trades.resync(number))??,
             other => self.core.ask(move |core| core.resync(other))??,
         };
         if sent {
@@ -1057,6 +1125,11 @@ impl<T: Owned> ToThread<T> {
         result.recv().map_err(|_| EngineError::Stopped)
     }
 
+    /// Hands work over for which nobody waits. `false`: there is no room for it.
+    pub(crate) fn tell(&self, work: impl FnOnce(&mut T) + Send + 'static) -> bool {
+        self.0.try_send(Some(Box::new(work))).is_ok()
+    }
+
     /// The same for a caller that waits no longer than this. `None`: there is no answer, and the
     /// work may still be done.
     fn ask_for<A: Send + 'static>(
@@ -1180,11 +1253,17 @@ enum Place {
     Core,
     Market,
     Modes,
+    Trades,
 }
 
 impl SubscriberId {
     pub(crate) fn of_market(number: u64) -> Self {
         let at = Place::Market;
+        Self { at, number }
+    }
+
+    pub(crate) fn of_trades(number: u64) -> Self {
+        let at = Place::Trades;
         Self { at, number }
     }
 
@@ -1684,6 +1763,17 @@ impl Core {
         answer
     }
 
+    /// A trade of this strategy has begun or ended.
+    pub(crate) fn say_open_trades(&mut self, strategy: &str) {
+        self.end_over_session();
+        if self.studio_topic.has_nobody() {
+            return;
+        }
+        if let Some(change) = self.studio.counted(&self.reader, strategy) {
+            self.studio_topic.delta(self.clock.ts_ns(), change);
+        }
+    }
+
     /// Nobody listens any longer when the session has ended by itself.
     fn end_over_session(&mut self) {
         if self.session.with(|open| open.is_none()) {
@@ -1811,6 +1901,8 @@ pub enum EngineError {
     NotRead(ConfigReadError),
     /// What is stored about the scanners and the strategies cannot be read.
     DataNotRead(ReadError),
+    /// What is stored about the trades cannot be read or shown.
+    TradesNotRead(TradesError),
     /// The answer could not be written as JSON.
     NotWritten(serde_json::Error),
     /// The system did not give what a hash or a recovery code needs.
@@ -1845,6 +1937,7 @@ impl fmt::Display for EngineError {
             Self::NotSubscribed => f.write_str("the subscription has ended"),
             Self::NotRead(error) => write!(f, "the configuration cannot be read: {error}"),
             Self::DataNotRead(error) => error.fmt(f),
+            Self::TradesNotRead(error) => error.fmt(f),
             Self::NotWritten(error) => write!(f, "the answer cannot be written: {error}"),
             Self::Secret(error) => error.fmt(f),
         }
@@ -2083,6 +2176,16 @@ pub(crate) mod tests {
         let record = Record {
             stream: Stream::Account(account.parse().unwrap()),
             event: Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ..foreign()
+        };
+        commit(engine, record);
+    }
+
+    /// One more record in the journal that this engine writes.
+    pub fn record(engine: &Engine, stream: Stream, event: Event) {
+        let record = Record {
+            stream,
+            event,
             ..foreign()
         };
         commit(engine, record);

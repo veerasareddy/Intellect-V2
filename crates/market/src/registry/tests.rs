@@ -1324,3 +1324,26 @@ fn the_session_files_fit_the_shipped_calendar_and_series() {
         assert!(prices > 0);
     }
 }
+
+/// The two days of the year on which the clocks are changed have 23 and 25 hours.
+#[test]
+fn a_day_goes_from_midnight_to_midnight_on_the_clocks_of_its_zone() {
+    let zone = "America/New_York".parse().unwrap();
+    let registry = shipped();
+    for (day, first, hours) in [
+        ("20270310", "2027-03-10T00:00:00-05:00", 24),
+        ("20270314", "2027-03-14T00:00:00-05:00", 23),
+        ("20271107", "2027-11-07T00:00:00-04:00", 25),
+        ("20271231", "2027-12-31T00:00:00-05:00", 24),
+    ] {
+        let day = date(day);
+        let [begins, ends] = day_of(&zone, day).unwrap();
+        assert_eq!(registry.local_time(InstrumentId::Spy, begins), first);
+        assert_eq!(ends.0 - begins.0, hours * 3_600_000_000_000, "{first}");
+        assert_eq!(super::date(&zone, begins), Some(day));
+        assert_eq!(super::date(&zone, TsNs(ends.0 - 1)), Some(day));
+        assert_ne!(super::date(&zone, ends), Some(day));
+    }
+    let nowhere = "America/Nowhere".parse().unwrap();
+    assert_eq!(day_of(&nowhere, date("20270310")), None);
+}

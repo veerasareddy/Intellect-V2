@@ -1232,3 +1232,31 @@ fn t_fsm_308_an_order_that_is_refused_for_another_reason_stays_held() {
         assert_eq!(closed.stood(), "DONE");
     }
 }
+
+/// 13 §5b: a round is one pass from the first rung. The owner's own order is of none, and what the
+/// engine sells after it is the next one.
+#[test]
+fn each_pass_from_the_first_rung_is_a_round_of_its_own() {
+    let round = |trade: &Leaving| {
+        let exit = trade.desk.account.exit(trade.trade()).unwrap();
+        (exit.round().get(), exit.mark())
+    };
+    let mut trade = guarded(day);
+    trade.bids(48);
+    trade.leaves();
+    // Before its first order and with it.
+    assert_eq!(round(&trade), (1, OrderMark::HardStop));
+    trade.is_cancelled(2, 0);
+    assert_eq!(round(&trade), (1, OrderMark::HardStop));
+    limits(&mut trade, 60);
+    assert_eq!(round(&trade), (1, OrderMark::OwnerLimitExit));
+    trade.exits_by(StopExit::MaxHold);
+    assert_eq!(round(&trade), (2, OrderMark::MaxHold));
+
+    // The order of the owner came first, so no round was before.
+    let mut trade = guarded(day);
+    limits(&mut trade, 60);
+    assert_eq!(round(&trade), (1, OrderMark::OwnerLimitExit));
+    trade.exits_by(StopExit::MaxHold);
+    assert_eq!(round(&trade), (1, OrderMark::MaxHold));
+}

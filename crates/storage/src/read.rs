@@ -18,6 +18,8 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
+pub mod trading;
+
 /// A connection that cannot change the file. A missing file is an error and is not created.
 pub(crate) fn read_connection(path: &Path) -> Result<Connection, OpenError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
@@ -221,19 +223,7 @@ impl Reader {
 
     /// The records that this query for some of `STORED_ROWS` finds, each with its `seq`.
     fn records(&self, sql: &str, values: impl Params) -> Result<Vec<(u64, Record)>, ReadError> {
-        let not_read = |error| ReadError(Cause::Journal(error));
-        let mut query = self.0.prepare(sql).map_err(not_read)?;
-        let rows = query.query_map(values, |row| {
-            Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
-        });
-        let mut records = Vec::new();
-        for row in rows.map_err(not_read)? {
-            let (seq, record) = row.map_err(not_read)?;
-            let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
-            let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
-            records.push((seq, record));
-        }
-        Ok(records)
+        records(&self.0, sql, values)
     }
 
     /// Both reads are in one transaction, so what is committed between them is in neither.
@@ -290,6 +280,26 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
 const ACCOUNT_STREAMS: &str =
     "SELECT DISTINCT stream FROM journal WHERE stream >= 'acct:' AND stream < 'acct;'";
 
+fn records(
+    db: &Connection,
+    sql: &str,
+    values: impl Params,
+) -> Result<Vec<(u64, Record)>, ReadError> {
+    let not_read = |error| ReadError(Cause::Journal(error));
+    let mut query = db.prepare(sql).map_err(not_read)?;
+    let rows = query.query_map(values, |row| {
+        Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
+    });
+    let mut records = Vec::new();
+    for row in rows.map_err(not_read)? {
+        let (seq, record) = row.map_err(not_read)?;
+        let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
+        let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
+        records.push((seq, record));
+    }
+    Ok(records)
+}
+
 /// The last of `STORED_ROWS` up to a `seq`.
 fn newest() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2")
@@ -325,6 +335,11 @@ fn all_of() -> String {
 /// All of `STORED_ROWS` with a stream, found as those with a type are.
 fn whole_stream() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 ORDER BY stream_seq")
+}
+
+/// All of `STORED_ROWS` that belong to one trade or decision, found through the index of those ids.
+fn of_correlation() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE correlation_id = ?1 ORDER BY seq")
 }
 
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.

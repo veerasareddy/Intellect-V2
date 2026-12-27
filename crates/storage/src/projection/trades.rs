@@ -83,7 +83,8 @@ pub(super) fn plan(
         seq_of(tx, record)?,
     ];
     let sql = "INSERT INTO trades VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-               ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, NULL, NULL, NULL, ?23)";
+               ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, NULL, NULL, NULL, ?23, \
+               NULL, NULL, NULL)";
     tx.execute(sql, values)?;
     decision_id.map_or(Ok(()), |id| keep_receipt(tx, trade_id, id))
 }
@@ -182,7 +183,8 @@ pub(super) fn open_allocation(tx: &Transaction, allocation: &AllocationId) -> ru
         ProtectionState::None.to_string(),
     ];
     let sql = "INSERT INTO allocations \
-               SELECT ?1, ?2, trade_id, NULL, structure, policy, 0, NULL, ?4, 0, 0, 0 \
+               SELECT ?1, ?2, trade_id, NULL, structure, policy, 0, NULL, ?4, 0, 0, 0, \
+               NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL \
                FROM trades WHERE trade_id = ?3 ON CONFLICT (allocation_id) DO NOTHING";
     tx.execute(sql, values).map(drop)
 }
@@ -261,10 +263,10 @@ pub(super) fn protect(tx: &Transaction, changed: &ProtectionChanged) -> rusqlite
         required_qty,
         working_qty,
         executable_sell_qty,
-        // The tables have no place for the price that is wanted, for the exits that stand and for
-        // the sells that are too many.
+        // Two of the `facts`.
         desired: _,
         exits: _,
+        // The tables have no place for the sells that are too many.
         overlap: _,
         adjustments,
     } = changed;
@@ -333,7 +335,7 @@ pub(super) fn change_shield(
 
 /// Adds what was worked out other than configured to what the decision already names
 /// (REQ-CFG-010). A trade that nobody decided, such as an adopted position, has no such receipt:
-/// its adjustments stand in their record alone.
+/// its adjustments stand in its own row.
 fn adjust(
     tx: &Transaction,
     trade_id: &TradeId,

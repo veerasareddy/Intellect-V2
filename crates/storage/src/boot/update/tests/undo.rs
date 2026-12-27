@@ -13,12 +13,12 @@ fn failing(build: Option<&str>) -> Start<'_> {
     }
 }
 
-const UNNAMED: Start = Start {
-    build: None,
-    fits: true,
-    migrations: MAIN,
-    before: &|_| Ok(()),
-};
+fn unnamed() -> Start<'static> {
+    Start {
+        build: None,
+        ..Start::of(BUILD)
+    }
+}
 
 /// Migrated and checked, but the process ended before the version was journaled.
 fn migrated(test: &str) -> (Temp, Contents) {
@@ -136,7 +136,7 @@ fn t_fsm_360_a_copy_never_takes_the_place_of_newer_records() {
         (
             &|temp| {
                 for _ in 0..2 {
-                    UNNAMED.run(temp).unwrap();
+                    unnamed().run(temp).unwrap();
                     journal_more(temp, 50);
                 }
             },
@@ -146,7 +146,7 @@ fn t_fsm_360_a_copy_never_takes_the_place_of_newer_records() {
         ),
         (
             &|temp| {
-                UNNAMED.run(temp).unwrap();
+                unnamed().run(temp).unwrap();
                 journal_more(temp, 50);
             },
             Some(LATER),
@@ -205,7 +205,7 @@ fn t_fsm_360_a_copy_never_takes_the_place_of_newer_records() {
             assert_eq!(temp.copies(), copies);
         }
         // The data is whole, so it goes on once the check passes.
-        let start = Start { build, ..UNNAMED };
+        let start = Start { build, ..unnamed() };
         assert_eq!(start.run(&temp).unwrap(), build.is_some());
     }
 }
@@ -579,7 +579,7 @@ fn t_fsm_337_the_copy_with_the_records_of_the_file_goes_back_and_not_the_newest_
     let schema = MAIN.len();
     temp.edit(&format!("PRAGMA user_version = {}", schema + 1));
     let old = Temp::new("newest-records-old");
-    old.write(MAIN, 1..=60, false);
+    old.write(&MAIN, 1..=60, false);
     let name = format!("before-update_schema-{schema}_seq-60_by-{EARLIER}.db");
     fs::copy(old.0.intellect_db(), temp.0.backups().join(name)).unwrap();
     let migrations = one_more();
@@ -602,7 +602,7 @@ fn t_fsm_337_the_copy_stays_as_it_is_while_the_earlier_build_goes_on() {
 fn t_fsm_337_the_copy_of_a_build_without_a_name_goes_back_too() {
     let temp = Temp::first_build("unnamed-back");
     let before = temp.live();
-    UNNAMED.open(&temp).0.unwrap();
+    unnamed().open(&temp).0.unwrap();
     assert_not_updated(&temp, failing(None).open(&temp).0, &before);
 }
 

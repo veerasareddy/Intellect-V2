@@ -78,7 +78,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -464,11 +464,13 @@ export type Positions = { positions: Array<Position>, totals: PerBook<PositionTo
 
 export type PositionsChanged = { upsert: Array<Position>, remove: Array<string>, totals: PerBook<PositionTotals>, unassigned: Array<UnassignedSale>, };
 
-export type Position = { trade_id: string, contract: OptionContract, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, };
+export type HeldContract = { contract: OptionContract | null, other_contract: string | null, };
+
+export type Position = { trade_id: string, side: PositionSide, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, contract: OptionContract | null, other_contract: string | null, };
 
 export type PositionTotals = { positions: number, working_orders: number, contracts: number, covered: number, cost: Amount | null, value: Amount | null, net_pnl: Amount | null, if_targets_fill: Amount | null, max_loss: Amount | null, reward_to_risk: string | null, };
 
-export type UnassignedSale = { exec_key: string, account: string, contract: OptionContract, at: string, qty: string, px: string, trades: Array<string>, };
+export type UnassignedSale = { exec_key: string, account: string, side: "BUY" | "SELL", at: string, qty: string, px: string | null, trades: Array<string>, contract: OptionContract | null, other_contract: string | null, };
 
 export type Protections = { protections: Array<HeldProtection>, };
 
@@ -494,7 +496,7 @@ export type RunningExit = { step: ExitStep, reason: "FILL_PROTECTION" | "SHIELD_
 
 export type ExitStep = "CLEARING" | "RUNG0" | "RUNG1" | "RUNG2" | "RUNG3" | "MKT" | "ROUND_PAUSE" | "HELD" | "OWNER_ORDER" | "ENDED";
 
-export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, reason_code: string, message: string, };
+export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, position_unconfirmed: boolean, reason_code: string, message: string, };
 
 export type LimitExit = { trade_id: string, price: ExitPrice, };
 
