@@ -3,7 +3,7 @@
 
 use super::ladder::Leaving;
 use super::ledger::heard_of;
-use super::others::owners_sell;
+use super::others::{owners_sell, sale};
 use super::protection::Guarded;
 use super::trade::{Cycle, NOTHING, unknown_contract};
 use super::unknown::settled_with_the_broker;
@@ -180,7 +180,7 @@ fn an_exit_runs_until_its_end_and_in_every_step_of_it() {
 #[test]
 fn a_flatten_of_the_owner_runs_and_a_limit_order_of_the_owner_covers() {
     let mut trade = Cycle::holding(4);
-    trade.exits(4);
+    trade.sells(OrderPurpose::Exit(OrderMark::OwnerFlatten), 4);
     assert_eq!(at_stop(&trade.desk), ["holds 4 EXIT_RUNS!"]);
     let mut trade = Cycle::holding(4);
     trade.sells(OrderPurpose::Exit(OrderMark::OwnerLimitExit), 4);
@@ -225,6 +225,25 @@ fn two_trades_in_a_contract_are_one_position() {
     }));
     let list = at_stop(&trade.desk);
     assert_eq!(list, ["holds 14 NONE?", "SELL 10 ACKED STAYS"]);
+}
+
+/// It comes off the position. Once nothing is held, a sell that still works is all that is left to
+/// tell, also one of an exit: it could sell what nobody has.
+#[test]
+fn a_sale_of_the_owner_at_the_broker_comes_off_the_position() {
+    let after = |mut trade: Leaving, qty| {
+        trade.desk.step(sale(77, "own", qty));
+        at_stop(&trade.desk)
+    };
+    let covered = || Leaving::covered(10, 10);
+    // It is too large now, so it is being ended.
+    let sell = "SELL 10 ACKED STAYS!";
+    assert_eq!(after(covered(), 4), ["holds 6 NONE?", sell]);
+    assert_eq!(after(covered(), 10), [sell]);
+    for exits in [Leaving::at_the_first_rung, Leaving::at_the_market] {
+        assert_eq!(after(exits(), 4), ["holds 6 EXIT_RUNS!"]);
+        assert_eq!(after(exits(), 10), ["SELL 10 ACKED STAYS!"]);
+    }
 }
 
 #[test]

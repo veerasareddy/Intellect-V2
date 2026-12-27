@@ -1,7 +1,7 @@
 //! What is open on an account when the app is about to end, and what a planned stop waits for (08
 //! §Platform mode, 19 §4). It only reads.
 
-use super::ledger::Allocation;
+use super::ledger::{Allocation, signed};
 use super::orders::Order;
 use super::sell_bound::Bound;
 use super::{Account, Why};
@@ -111,16 +111,18 @@ impl Account {
                 holding: holding.clone(),
             };
             let nothing = (
-                execution.qty.get(),
+                signed(execution),
                 StopProtection::Unprotected,
                 Waits::UntilKnown,
             );
             self.holds(&mut positions, &exposure, nothing);
         }
-        let orders = self
-            .orders
-            .all()
-            .filter_map(|order| self.order_at_stop(order));
+        positions.retain(|_, it| it.shown.qty.get() != 0);
+        let is_listed = |share: &Allocation| positions.contains_key(&share.id.exposure.full_text());
+        let orders = self.orders.all();
+        let orders: Vec<_> = orders
+            .filter_map(|order| self.order_at_stop(order, is_listed))
+            .collect();
         let is_final = |share: &Allocation| {
             let (_, estimated) = share.fees();
             self.trades.ledger.is_charged(share) && estimated == 0
@@ -129,11 +131,8 @@ impl Account {
             .filter(|it| it.is_closed() && !is_final(it))
             .count();
         AtStop {
-            positions: positions
-                .into_values()
-                .filter(|it| it.shown.qty.get() != 0)
-                .collect(),
-            orders: orders.collect(),
+            positions: positions.into_values().collect(),
+            orders,
             is_all_named,
             fees_not_final: u32::try_from(fees_not_final).unwrap_or(u32::MAX),
         }
@@ -212,9 +211,13 @@ impl Account {
         share.held() > 0 && working >= share.held()
     }
 
-    /// `None` for an order that can fill no more, and for one of an exit that runs: its position
-    /// says that.
-    fn order_at_stop(&self, order: &Order) -> Option<AtEnd<OpenOrderAtStop>> {
+    /// `None` for an order that can fill no more, and for one of an exit that runs while its position
+    /// is listed, which says that. After a sale of the owner at the broker there can be none.
+    fn order_at_stop(
+        &self,
+        order: &Order,
+        is_listed: impl Fn(&Allocation) -> bool,
+    ) -> Option<AtEnd<OpenOrderAtStop>> {
         let why = order.keeps_open()?;
         let created = order.created();
         let mut shares = self.trades.ledger.all();
@@ -222,14 +225,19 @@ impl Account {
         let is_of_a_position = |share: &&Allocation| !share.is_over() && share.held() != 0;
         let is_entry = created.purpose == OrderPurpose::Entry;
         let share = share.filter(is_of_a_position).filter(|_| !is_entry);
-        if share.is_some_and(|share| self.exit_runs(share)) {
+        let exits = share.filter(|share| self.exit_runs(share));
+        if exits.is_some_and(is_listed) {
             return None;
         }
         let is_lost = !matches!(why, Why::Working(_));
-        let waits = match (is_lost, is_entry || !rests(order)) {
-            (true, _) => Waits::UntilKnown,
-            (false, true) => Waits::Always,
-            (false, false) => Waits::No,
+        let waits = if exits.is_some() {
+            Waits::Always
+        } else if is_lost {
+            Waits::UntilKnown
+        } else if is_entry || !rests(order) {
+            Waits::Always
+        } else {
+            Waits::No
         };
         let at_stop = match (self.is_simulated(), is_lost, is_entry) {
             (true, ..) => OrderAtStop::Ends,

@@ -1178,7 +1178,7 @@ fn is_at_least(one: &ExecKey, other: &ExecKey) -> bool {
 }
 
 /// Plus is bought, minus is sold.
-const fn signed(report: &ExecutionReport) -> i64 {
+pub(super) const fn signed(report: &ExecutionReport) -> i64 {
     match report.side {
         Side::Buy => report.qty.get(),
         Side::Sell => -report.qty.get(),

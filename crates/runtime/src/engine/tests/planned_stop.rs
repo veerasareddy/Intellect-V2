@@ -196,10 +196,11 @@ fn t_fsm_320_quit_anyway_ends_the_process_while_the_journal_and_the_core_hang() 
         let ended = ends_soon(&engine);
         assert!(matches!(ended, Err(ShutdownError::Hangs)), "{ended:?}");
         assert!(!engine.restart_asked());
+        // Here the process would be gone. The writer can still wait for the file when it is let go.
+        assert!(!is_marked(&temp));
         drop(stays);
         let _ = hanging.join();
     });
     drop(held);
     drop(engine);
-    assert!(!is_marked(&temp));
 }

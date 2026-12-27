@@ -337,6 +337,25 @@ fn t_fsm_319_what_finishes_while_the_owner_is_asked_leaves_the_list_and_ends_not
     assert_eq!(mark(&bench), Some((0, 0)));
 }
 
+/// The core was silent, and its answer to that question came later.
+#[test]
+fn a_list_shows_what_is_open_now_and_not_an_answer_from_before() {
+    let mut bench = Bench::new();
+    let planned = Planned::of(&bench);
+    let OwnerCommand { id, key } = planned.next();
+    let ending = Ending::Quit;
+    let asks = planned
+        .stop
+        .request(Request { id, key, ending }, None, || true);
+    let refusal = refused(asks.map(|_| ())).unwrap_err();
+    assert_eq!(refusal["evidence"]["state_known"], false);
+    bench.lap();
+    position(&mut bench);
+    let list = planned.list(&mut bench);
+    assert_eq!(list["state_known"], true);
+    assert_eq!((len(&list, "positions"), len(&list, "orders")), (1, 1));
+}
+
 #[test]
 fn t_api_008_a_token_holds_once_and_for_its_own_list() {
     let mut bench = Bench::new();

@@ -237,6 +237,8 @@ impl PlannedStop {
         has_owner: impl FnOnce() -> bool,
     ) -> Result<CommandId, Refusal> {
         let has_owner = has_owner();
+        // What an earlier look still waits for can be old by now.
+        state.core.question = None;
         let seen = self.look(state, FIRST_LOOK);
         let mut confirmed = seen.clone();
         // Without an owner nothing can be open.
