@@ -188,7 +188,7 @@ does not fit, it journals one version with the cause `UPDATE`, after this build'
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (tastytrade) | 500–15000 | HOT | REQ-A-013 |
 | `routing.data_venue` | enum venue | tastytrade | linked venues for which every data cell the engine depends on is CERTIFIED, or LIMITED with a stated policy (31; the requirement names the cells); one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
 | `routing.execution_venue` | enum venue | ibkr | linked venues; one for every instrument and lane (ADR-0021) | NEXT_TRADE | REQ-A-019 |
-| `journal.hang_limit_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-A-013 |
+| `journal.hang_limit_ms` | ms | 1000 | > 0 | HOT | REQ-A-013 |
 | `protection.replace_gap_max_ms` | ms | 2000 | 250–10,000 | HOT | REQ-PRT-016 |
 | `protection.slow_retry_s` | seconds | open (§Open figures) | > 0 | HOT | REQ-PRT-001 |
 | `order.unknown_escalate_s` | seconds | 30 | 5–300 | HOT | REQ-A-026 |
@@ -487,7 +487,6 @@ code, test or draft carries a guess in its place.
 | Open figure | Who sets it, and from what |
 |---|---|
 | `md.greeks_max_age_ms` | The owner, from the update rate of the Greeks that M1b measures (T-CONF-023) |
-| `journal.hang_limit_ms` | The owner, from the commit histograms of M0 (10 §2a). Below the slowest healthy commit it halts without a fault; every moment above it is time in which no stop can leave |
 | `protection.slow_retry_s` | The owner, from the order limits of the venues (T-CONF-020). It also paces a protective sell that the engine's own re-check refused (13 §3a) |
 | `ladder.market_order_wait_ms` | The owner, from the time a market sell needs to fill at each venue (T-CONF-002) |
 | `ladder.round_pause_ms` | The owner, from the same run and the order limits of the venues (T-CONF-002, T-CONF-020). It also paces the next try of an exit that was refused or has no durable record (13 §5), but for the one try at once of 08 T-FSM-370 (ADR-0056). V1 sent the exit again every 30 s; that is information, not a proposal |
