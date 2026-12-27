@@ -34,6 +34,9 @@ const ONE: i128 = 1_000_000;
 /// The target after the longest hold with `breakeven_plus`: 1 % above the entry (13 §4).
 const BREAKEVEN_PLUS: Pct = Pct::from_micros(10_000);
 
+/// How often the rules are asked at most when a position comes back. They need a few.
+const HAND_BACK_ROUNDS: usize = 64;
+
 /// The values of one shield in one version of the configuration (18 §Shields).
 #[derive(Clone, Copy, Debug)]
 pub struct ShieldSettings {
@@ -349,8 +352,9 @@ impl Shield {
         }
         let (level, _) = level(view.kind, &view.settings);
         let sells = |due| Some(HandBack { due: Some(due) });
-        // A rule that only moves the target lets the next one be judged, and none comes twice.
-        let target = loop {
+        // A rule that only moves the target lets the next one be judged, and none comes twice. The
+        // limit is far above what the rules can need: a round that never ended would hold the core.
+        for _ in 0..HAND_BACK_ROUNDS {
             let of_the_trade = planned.map(|pct| MovedTarget {
                 pct,
                 mark: OrderMark::FillProtection,
@@ -363,16 +367,18 @@ impl Shield {
                 Verdict::Exits(stop) => return sells(mark_of(stop)),
                 Verdict::Goes(state) => self.rules = state,
                 Verdict::TimesOut => self.has_timed_out = true,
-                Verdict::Stands if view.resting == rests => break target,
+                Verdict::Stands if view.resting == rests => {
+                    return match target.zip(view.price) {
+                        Some(((target, mark), now)) if target <= now.price => sells(mark),
+                        _ => view.is_all_known().then_some(HandBack { due: None }),
+                    };
+                }
                 // It rests as soon as the engine has the position, but only the one that no rule
                 // moves any more. The rescue is judged by it then.
                 Verdict::Stands => view.resting = rests,
             }
-        };
-        match target.zip(view.price) {
-            Some(((target, mark), now)) if target <= now.price => sells(mark),
-            _ => view.is_all_known().then_some(HandBack { due: None }),
         }
+        None
     }
 
     /// The state in its last record.
