@@ -530,10 +530,11 @@ impl Account {
         })
     }
 
-    /// Each order that can still fill and that nobody wants dead, whoever placed it.
+    /// Each order that can still fill, whoever placed it. One whose cancel is on its way is among
+    /// them: another order can wait for its end, and only the owner's cancel stops that one too.
     pub fn can_be_cancelled(&self) -> impl Iterator<Item = OrderId> {
         let orders = self.orders.all();
-        let open = orders.filter(|it| it.keeps_open().is_some() && !it.is_being_ended());
+        let open = orders.filter(|it| it.keeps_open().is_some());
         open.map(|order| order.created().order_id)
     }
 

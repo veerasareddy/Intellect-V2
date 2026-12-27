@@ -119,7 +119,11 @@ fn t_api_032_an_entry_of_the_page_is_cancelled() {
         let mut traces = traces.skip_while(|it| it["order"]["state"] != of);
         traces.next().unwrap_or_else(|| panic!("it was never {of}"))
     };
-    assert_eq!(state("ACKED")["marketable"], false);
+    let trace = state("ACKED");
+    assert_eq!(trace["marketable"], false);
+    // It was a quick order, so no page has shown it a quote. The engine has checked one.
+    assert_eq!(trace["shown"], Value::Null, "{trace}");
+    assert_eq!(trace["checked"]["ask"], seen["quote"]["ask"], "{trace}");
     let modify = json!({"order_id": placed["order_id"], "limit_px": limit(5)});
     let refused = send(&engine, &command(2, "orders.modify", modify));
     assert_eq!(refused["evidence"]["field"], "order_id", "{refused}");

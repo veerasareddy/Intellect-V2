@@ -128,7 +128,7 @@ fn stopping() -> Leaving {
 }
 
 /// The owner's own order has taken the place of that rung. It works at 0.60 and is order number 4.
-fn over_a_stop() -> Leaving {
+pub(super) fn over_a_stop() -> Leaving {
     let mut trade = stopping();
     let clears = ["cancel 3 STOP_LADDER", CLEARS_FOR_THE_OWNER];
     assert_eq!(limits(&mut trade, 60), clears);

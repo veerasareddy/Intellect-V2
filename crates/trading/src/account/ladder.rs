@@ -345,12 +345,33 @@ impl Ladder {
         let can_end = own.is_some_and(|(_, _, can_end)| can_end);
         let told = Some(NotClosed::TakenOver { can_end });
         if let Some((order_id, price, _)) = own {
-            exit.waits_with(price);
-            exit.stage = Stage::At;
-            exit.order = Some(order_id);
+            exit.stands_at_the_owners(order_id, price);
             exit.note = told;
         } else {
             exit.stage = Stage::Done(told);
+        }
+        exit.tells(trade_id, trades);
+    }
+
+    /// The owner cancels their own order while the next one waits for its end. The next one goes
+    /// with it, and what follows is what follows every end of it (13 §5c, point 3).
+    pub(super) fn withdraws_the_next(
+        &mut self,
+        trade_id: TradeId,
+        (order_id, price): (OrderId, Px),
+        trades: &mut Trades,
+    ) {
+        let Some(exit) = self.running(trade_id) else {
+            return;
+        };
+        if !exit.waits_for_the_owners() {
+            return;
+        }
+        if exit.flatten {
+            // It was ordered after the order that ends, so that one does not replace it.
+            exit.goes_back_to_the_rounds();
+        } else {
+            exit.stands_at_the_owners(order_id, price);
         }
         exit.tells(trade_id, trades);
     }
@@ -589,6 +610,22 @@ impl Exit {
         });
     }
 
+    /// The owner's own order is this one, and none waits for its end.
+    fn stands_at_the_owners(&mut self, order_id: OrderId, price: Px) {
+        self.waits_with(price);
+        self.stage = Stage::At;
+        self.order = Some(order_id);
+    }
+
+    /// The owner's own order is over, and a stop or a flatten stands.
+    fn goes_back_to_the_rounds(&mut self) {
+        self.begins(Step::Rung(0));
+        self.note = None;
+        if let Some(stop) = self.stop.filter(|_| !self.flatten) {
+            self.mark = mark_of(stop);
+        }
+    }
+
     /// Clears for this step, with nothing left of the round before it.
     fn begins(&mut self, step: Step) {
         self.was_a_round |= self.order.is_some() && self.step != Step::Owner;
@@ -665,11 +702,7 @@ impl Exit {
             self.hears_of_more(view.share);
             return false;
         }
-        self.begins(Step::Rung(0));
-        self.note = None;
-        if let Some(stop) = self.stop.filter(|_| !self.flatten) {
-            self.mark = mark_of(stop);
-        }
+        self.goes_back_to_the_rounds();
         true
     }
 }

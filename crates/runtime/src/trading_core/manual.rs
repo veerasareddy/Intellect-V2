@@ -15,7 +15,7 @@ use api::types::trading::{
     CheckName, CheckResult, OrderRoute, Preflight, PreflightCheck, TicketSummary,
 };
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
-use intellect_core::enums::Book;
+use intellect_core::enums::{Book, Environment};
 use intellect_core::event::{Event, Record};
 use intellect_core::id::{DecisionId, EventId, OrderId, TradeId, canonical_text};
 use intellect_core::market_types::{Quote, Unqualified};
@@ -58,6 +58,16 @@ pub(crate) enum Consent {
     Token(String),
     /// The owner wants to be asked nothing. It skips no check.
     Quick,
+}
+
+impl Consent {
+    /// As the Decision has it. `orders.trace` reads there whether a page has shown the quote.
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Token(_) => "TOKEN",
+            Self::Quick => "QUICK",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,24 +397,31 @@ impl Core {
         consent: Consent,
         is_read: bool,
     ) -> Result<Result<Placed, Reason>, Fault> {
-        if let Consent::Token(token) = consent {
-            let shown = self.tokens.0.remove(&token);
-            let prices = prices_of(&self.world.last_quote(&order.contract));
-            let changed = match shown {
+        let changed = match &consent {
+            Consent::Token(token) => match self.tokens.0.remove(token) {
                 None => Some(not_as_shown(
                     "token",
                     "no check is waiting for it, or it was sent before",
                 )),
-                Some(shown) => shown.against(order, prices, &self.world, self.now()),
-            };
-            if let Some(reason) = changed {
-                return Ok(Err(reason));
-            }
+                Some(shown) => {
+                    let prices = prices_of(&self.world.last_quote(&order.contract));
+                    shown.against(order, prices, &self.world, self.now())
+                }
+            },
+            // Every live order is confirmed (REQ-UI-019), whatever the page has asked for.
+            Consent::Quick => (order.account.environment() == Environment::Live).then(|| {
+                let cause = "an order on a live account needs its check first";
+                not_as_shown("token", cause)
+            }),
+        };
+        if let Some(reason) = changed {
+            return Ok(Err(reason));
         }
         if let Some(reason) = self.cannot_record() {
             return Ok(Err(reason));
         }
-        let mut tried = match self.judge_ticket(order, Some(command), is_read)? {
+        let asked = Some((command, consent.name()));
+        let mut tried = match self.judge_ticket(order, asked, is_read)? {
             Ok(tried) => tried,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -446,12 +463,12 @@ impl Core {
         (!self.can_record()).then(|| busy("orders.place"))
     }
 
-    /// `Err`: there is not enough to judge it by. With a command the account gets it, and without
-    /// one it only says whether it would take it.
+    /// `Err`: there is not enough to judge it by. With a command and the name of its consent the
+    /// account gets it, and without them it only says whether it would take it.
     fn judge_ticket(
         &mut self,
         order: &Order,
-        command: Option<OwnerCommand>,
+        asked_by: Option<(OwnerCommand, &str)>,
         is_read: bool,
     ) -> Result<Result<Tried, Reason>, Fault> {
         let now = self.now();
@@ -554,12 +571,12 @@ impl Core {
             let named = contract.to_string();
             let reference = VenueContractRef::new(venue_id, &named, series.series_version);
             let (ids, venue) = (&mut *self.ids, &mut *self.venue);
-            away = match (reference, command) {
+            away = match (reference, asked_by) {
                 (Err(_), _) => Some(not_ready(venue_id, "it cannot take this entry")),
                 (Ok(reference), None) => wired(world, ids, venue, can_record, |wiring| {
                     approval.would_refuse(reference, wiring)
                 }),
-                (Ok(reference), Some(command)) => {
+                (Ok(reference), Some((command, _))) => {
                     step = wired(world, ids, venue, can_record, |wiring| {
                         approval.hand_over(reference, Some(command), wiring)
                     })?;
@@ -581,10 +598,13 @@ impl Core {
         }
         rows.push(session_or_venue(away.clone()));
         let venue = EvidenceValue::Text(world.venue.to_string());
+        let consent = asked_by.map_or(EvidenceValue::Absent, |(_, consent)| {
+            EvidenceValue::Text(consent.to_owned())
+        });
         gates.extend([
             gated(Gate::VenueReady, [("venue", venue)], away),
             // It is handed over in the moment of its approval. The release asks that again.
-            gated(Gate::IntentValid, [], None),
+            gated(Gate::IntentValid, [("consent", consent)], None),
         ]);
         let risk_capital = rows.iter().find_map(|row| match row.values.get(CAPITAL) {
             Some(EvidenceValue::Money(capital)) => Some(*capital),
@@ -695,7 +715,14 @@ impl Core {
             Outcome::Suppressed(reason) => Some(reason),
             _ => None,
         });
+        // The release asks it again. An order goes on only on the route that it was approved for.
+        let is_elsewhere = world.modes.manual_book().0 != book;
+        let elsewhere = is_elsewhere.then(|| {
+            let state = "the route of your orders is another one since this order was placed";
+            not_ready(capital.venue(), state)
+        });
         let refusal = refusal
+            .or(elsewhere)
             .or_else(|| world.modes.permits(Action::AddToEntry).err())
             .or_else(|| world.quote(contract, now).err())
             .or(cannot_record)

@@ -25,8 +25,9 @@ use intellect_core::event::{Event, ReceiptIssued};
 use intellect_core::id::{DecisionId, OrderId, ReceiptId, TradeId, canonical_text};
 use intellect_core::market_types::Quote;
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Pct, Px, average_price};
+use intellect_core::reason::EvidenceValue;
 use intellect_core::scope::{AccountRef, VenueId};
-use intellect_core::signal_types::{Judged, ScannerRef, StrategyRef};
+use intellect_core::signal_types::{Gate, GateRecord, Judged, ScannerRef, StrategyRef};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{self, OrderMark, ReceiptReturn};
 use std::collections::BTreeMap;
@@ -494,6 +495,16 @@ pub fn timeline(
     }))
 }
 
+/// Whether the owner has sent the order from its checks. Of a quick order nobody knows what the page
+/// has shown.
+fn has_seen_the_checks(gates: &[GateRecord]) -> bool {
+    gates.iter().any(|it| {
+        let consent = it.values.get("consent");
+        let is_token = |it: &EvidenceValue| matches!(it, EvidenceValue::Text(it) if it == "TOKEN");
+        it.gate == Gate::IntentValid && consent.is_some_and(is_token)
+    })
+}
+
 /// The answer to `orders.trace` (17b L-26). `None`: there is no such order.
 ///
 /// The Decision has the last quote that is recorded before the send. The one of the release is not
@@ -515,9 +526,11 @@ pub fn order_trace(
         .transpose()?;
     let (mut shown, mut checked) = (None, None);
     if let Some((decided, decision)) = decision.flatten() {
+        let was_shown = has_seen_the_checks(&decision.gates);
         match decision.judged {
             Judged::Manual(ticket) => {
-                shown = Some(at(ticket.market.quote, decided));
+                // A token holds only while the quote is the one that was shown (REQ-API-006).
+                shown = was_shown.then(|| at(ticket.market.quote, decided));
                 checked = Some(at(ticket.market.quote, decided));
             }
             Judged::Signal { proposal, .. } => {

@@ -1,10 +1,12 @@
 //! The owner's own orders (30 §6), from the ticket to the venue. What the RiskAuthority and the
 //! account make of one is tested in `trading/src/risk` and `trading/src/account/tests`.
 
+use super::exits::restored;
 use super::*;
 use crate::engine::EngineError;
 use crate::owner_commands::OwnerCommands;
 use crate::trading_core::manual::{Consent, Order as Ticket, Placed};
+use crate::trading_core::owner::{Settlement, Word};
 use api::envelope::{CommandEnvelope, ShownReason};
 use api::types::trading::{CheckResult, PlaceOrder, Preflight};
 use intellect_core::event::OwnerProfileChanged;
@@ -12,7 +14,7 @@ use intellect_core::id::InstallId;
 use intellect_core::num::Pct;
 use intellect_core::reason::Reason;
 use intellect_core::signal_types::Judged;
-use intellect_core::trading_types::{CancelCause, HaltCause};
+use intellect_core::trading_types::{CancelCause, HaltCause, PositionReport, ReplaceMode};
 use serde_json::{from_value, json};
 use std::num::NonZeroU32;
 use trading::account::Refusal;
@@ -238,13 +240,22 @@ fn t_api_030_a_check_can_be_sent_exactly_when_its_order_is_taken() {
             in_force.set("risk.max_qty_per_contract", SettingValue::Int(1));
         }),
         (Some("VENUE_NOT_READY"), |bench, _| bench.loses_the_venue()),
-        (Some("NO_EQUITY"), |_, order| {
-            order.account = AccountRef::new(
-                VenueId::Sim,
-                intellect_core::enums::Environment::Live,
-                "RUN1",
-            )
-            .unwrap();
+        // Only the account itself knows that somebody else has bought in this contract (09 §6).
+        (Some("EXPOSURE_RECONCILING"), |bench, _| {
+            // Which of the first questions was about the positions is no matter of this test.
+            for no in 1..10 {
+                let held = PositionReport {
+                    contract: bought(&simulated("RUN1")).contract,
+                    qty: Qty::new(1),
+                    avg_cost: None,
+                };
+                let held = bench.event(VenueReport::Positions {
+                    answer_to: Some(QuestionNo(no)),
+                    account: simulated("RUN1"),
+                    positions: vec![held],
+                });
+                bench.core.heard(held).unwrap();
+            }
         }),
         (Some("QUOTE_NOT_QUALIFIED"), |bench, _| {
             bench.advance(Duration::from_secs(120));
@@ -296,6 +307,46 @@ fn t_api_030_a_check_can_be_sent_exactly_when_its_order_is_taken() {
         bench.goes_on(3);
         assert_eq!(bench.sent().is_empty(), expected.is_some(), "{n}");
     }
+}
+
+/// REQ-UI-019: every live order is confirmed. The page offers no quick order there, and the engine
+/// takes none, before it looks at anything else.
+#[test]
+fn t_api_030_no_quick_order_goes_to_a_live_account() {
+    let live: AccountRef = "ibkr:live:U1234567".parse().unwrap();
+    let mut setup = Setup::new();
+    let since = setup.clock.ts_ns();
+    // Its orders go to the simulator, and its own money judges them.
+    let dry = Account::new(simulated("RUN1"));
+    setup.parts.seats = vec![
+        Seat::new(Account::new(live.clone()), since),
+        Seat::dry(dry, live.clone(), since),
+    ];
+    setup.parts.agrees = [live.clone()].into();
+    let mut bench = setup.begin();
+    changes_the_route(&mut bench);
+    let money = bench.money_of(&live, 50_000);
+    bench.core.heard(money).unwrap();
+    let order = Ticket {
+        account: live,
+        ..ticket()
+    };
+    let before = bench.written();
+    let refused = place(&mut bench, 1, &order, Consent::Quick).unwrap_err();
+    assert!(refused.fits_schema(), "{refused:?}");
+    assert_eq!(
+        (refused.code, field(&refused)),
+        (ReasonCode::PreflightTokenInvalid, "token")
+    );
+    assert_eq!(bench.written(), before);
+    // With its check it is judged. The app is in the paper environment, so it goes nowhere either.
+    let token = token(&mut bench, &order);
+    let refused = place(&mut bench, 2, &order, token).unwrap_err();
+    assert_eq!(refused.code, ReasonCode::VenueNotReady);
+    let state = EvidenceValue::Text("the app is in the paper environment now".to_owned());
+    assert_eq!(refused.evidence.get("state"), Some(&state));
+    bench.goes_on(3);
+    assert!(bench.sent().is_empty());
 }
 
 /// The end of a first run without a broker: the owner's orders go to the simulator from then on. No
@@ -453,6 +504,153 @@ fn t_api_033_every_working_order_is_cancelled_and_none_comes_back() {
     assert_eq!(taken_over.count(), 1);
 }
 
+/// The engine starts again with everything that the journal has. The simulator does not remember.
+fn starts_again(before: &Bench) -> Bench {
+    let records = before.records();
+    let mut setup = Setup::new();
+    setup.parts.journal.hand_over(records.clone()).unwrap();
+    setup.parts.ids = Box::new(SeededIds::new(10));
+    setup.parts.seats.clear();
+    setup.parts.returning.push(Returning {
+        restored: restored(records, None),
+        capital: None,
+    });
+    setup.begin()
+}
+
+fn cancels_all(bench: &mut Bench, n: u32) {
+    let command = bench::owner_command(n);
+    let done = bench.answer(|core| core.cancel_all(command));
+    done.unwrap().unwrap();
+}
+
+/// The new price of a target is a cancel and then another order. That one never comes when the owner
+/// cancels everything in between, also not when the engine starts again.
+#[test]
+fn t_api_033_no_target_follows_one_that_gave_way_when_all_was_cancelled() {
+    let mut bench = Bench::new();
+    let bought = place(&mut bench, 1, &ticket(), Consent::Quick).unwrap();
+    bench.goes_on(5);
+    let open = |account: &Account| account.can_be_cancelled().collect::<Vec<_>>();
+    let [target] = open(bench.core.seats[0].account())[..] else {
+        panic!("one target works");
+    };
+    let (command, terms) = (bench::owner_command(2), (Some(px("5.20")), None));
+    let moved = bench.answer(|core| core.modify(command, target, terms));
+    assert_eq!(moved.unwrap(), Ok(()));
+    assert_ne!(bench.state(target), Some(OrderState::Cancelled));
+    cancels_all(&mut bench, 3);
+    bench.goes_on(30);
+    assert_eq!(bench.state(target), Some(OrderState::Cancelled));
+    let account = bench.core.seats[0].account();
+    assert_eq!(open(account), []);
+    assert!(account.holding().any(|it| it == bought.trade_id));
+    assert_eq!(bench.sent(), ["place", "place", "cancel"]);
+    let mut after = starts_again(&bench);
+    after.goes_on(30);
+    assert_eq!(open(after.core.seats[0].account()), []);
+    assert!(after.sent().is_empty());
+}
+
+#[test]
+fn t_api_033_the_orders_of_every_account_are_cancelled() {
+    let (mut bench, run, _) = in_dry_run();
+    let money = bench.money_of(&run, 50_000);
+    bench.core.heard(money).unwrap();
+    let mut offer = bench.offer(OTHER);
+    offer.account = run.clone();
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    let order = Ticket {
+        account: run,
+        qty: count(1),
+        ..ticket()
+    };
+    place(&mut bench, 1, &order, Consent::Quick).unwrap();
+    let open = |bench: &Bench| {
+        let seats = bench.core.seats.iter();
+        let open = seats.map(|seat| seat.account().can_be_cancelled().count());
+        open.collect::<Vec<_>>()
+    };
+    assert_eq!(open(&bench), [1, 1]);
+    cancels_all(&mut bench, 2);
+    assert_eq!(open(&bench), [0, 0]);
+    bench.goes_on(3);
+    assert!(bench.sent().is_empty());
+}
+
+/// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
+/// after it is cancelled all the same.
+#[test]
+fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
+    let mut bench = Bench::new();
+    let at = |contract: &str, limit: &str| Ticket {
+        contract: contract.parse().unwrap(),
+        price: OrderPrice::Limit(px(limit)),
+        ..ticket()
+    };
+    let unanswered = |bench: &Bench| {
+        let broker = &mut bench.venue.lock().broker;
+        broker.fault(Call::Place, Broken::Unanswered);
+    };
+    unanswered(&bench);
+    let order = at(CALL, "3.70");
+    let first = place(&mut bench, 1, &order, Consent::Quick).unwrap();
+    bench.goes_on(3);
+    let order = at(OTHER, "3.70");
+    let next = place(&mut bench, 2, &order, Consent::Quick).unwrap();
+    bench.goes_on(3);
+    bench.loses_the_venue();
+    let is_unknown = |bench: &Bench| {
+        let state = bench.state(first.order_id);
+        matches!(state, Some(OrderState::Unknown(_)))
+    };
+    for _ in 0..2_000 {
+        if is_unknown(&bench) {
+            break;
+        }
+        bench.goes_on(1);
+    }
+    let word = Word::Settle {
+        order_id: first.order_id,
+        shown: bench.order(first.order_id).unwrap().reservation(),
+        how: Settlement::OffPlatform {
+            broker_reference: "T-1".into(),
+            note: String::new(),
+        },
+    };
+    let command = bench::owner_command(3);
+    let settled = bench.answer(|core| core.owner_says(command, word));
+    settled.unwrap().unwrap();
+    // Nobody has asked for its end, so the watch for a late fill stays beside it (T-FSM-255).
+    for status in [ReportedStatus::Working, ReportedStatus::Cancelled] {
+        let told = bench.event(VenueReport::Order(OrderReport {
+            account: simulated("RUN1"),
+            order_id: Some(first.order_id),
+            ids: ReportedIds::default(),
+            answer_to: None,
+            terms: None,
+            filled: Some(Qty::new(0)),
+            status,
+            venue_ts: None,
+            venue_code: None,
+            venue_text: None,
+        }));
+        bench.core.heard(told).unwrap();
+    }
+
+    let open = bench.core.seats[0].account().can_be_cancelled();
+    let open: Vec<_> = open.collect();
+    assert_eq!(open, [first.order_id, next.order_id]);
+    bench.cancel(4, first.order_id).unwrap_err();
+    cancels_all(&mut bench, 5);
+    bench.finds_the_venue();
+    bench.goes_on(20);
+    let state = bench.state(next.order_id);
+    assert_eq!(state, Some(OrderState::Cancelled));
+}
+
 /// A venue that has told more than the core has read can have filled or ended anything meanwhile.
 #[test]
 fn t_api_030_no_order_is_taken_while_the_venue_has_told_more_than_was_read() {
@@ -464,6 +662,25 @@ fn t_api_030_no_order_is_taken_while_the_venue_has_told_more_than_was_read() {
     };
     assert_eq!(placed(false).err(), Some(ReasonCode::VenueNotReady));
     assert!(placed(true).is_ok());
+}
+
+/// Durable before effect: an order that nobody can write down is not even judged.
+#[test]
+fn t_api_030_no_order_is_taken_while_the_journal_has_no_room() {
+    let mut bench = Bench::new();
+    let (order, command) = (ticket(), bench::owner_command(1));
+    bench.core.unwritten.push_back(Vec::new());
+    let checked = bench.core.check(&order, true).unwrap().unwrap();
+    assert!(!checked.can_submit);
+    let placed = bench.core.place(command, &order, Consent::Quick, true);
+    let refused = placed.unwrap().unwrap_err();
+    assert!(refused.fits_schema(), "{refused:?}");
+    assert_eq!(refused.code, ReasonCode::JournalBusy);
+    assert_eq!(bench.core.unwritten.len(), 1);
+    assert_eq!(bench.core.seats[0].account().holding().count(), 0);
+    bench.core.unwritten.clear();
+    let placed = bench.core.place(command, &order, Consent::Quick, true);
+    assert!(placed.unwrap().is_ok());
 }
 
 /// The simulator changes no order in its place. The owner is told so, and nothing is sent.
@@ -501,6 +718,59 @@ fn t_api_031_a_change_is_refused_by_a_venue_that_cannot_make_it() {
     );
     bench.goes_on(3);
     assert_eq!(bench.sent(), sent);
+}
+
+/// An entry of the owner that works at 3.70, at a venue that changes an order in its place.
+fn can_be_raised() -> (Bench, OrderId) {
+    let mut bench = Bench::new();
+    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    // An order of the moment in which the venue came back has to be shown by it first.
+    bench.goes_on(1);
+    let placed = works(&mut bench, 1);
+    (bench, placed.order_id)
+}
+
+fn modify(bench: &mut Bench, n: u32, order_id: OrderId, price: &str) -> Result<(), Refusal> {
+    let (command, terms) = (bench::owner_command(n), (Some(px(price)), None));
+    let done = bench.answer(|core| core.modify(command, order_id, terms));
+    done.unwrap()
+}
+
+fn is_not_ready(refused: Result<(), Refusal>) {
+    let Err(Refusal::Because(reason)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(reason.fits_schema(), "{reason:?}");
+    assert_eq!(reason.code, ReasonCode::VenueNotReady);
+}
+
+/// What was approved for one route gets no more on another. To make it smaller is free.
+#[test]
+fn scenario_32_t_api_031_no_order_is_raised_after_the_route_has_changed() {
+    let (mut bench, order_id) = can_be_raised();
+    let terms = bench.order(order_id).unwrap().terms();
+    changes_the_route(&mut bench);
+    let (before, sent) = (bench.written(), bench.sent());
+    is_not_ready(modify(&mut bench, 2, order_id, "3.80"));
+    bench.goes_on(3);
+    assert_eq!((bench.written(), bench.sent()), (before, sent));
+    assert_eq!(bench.order(order_id).unwrap().terms(), terms);
+    assert_eq!(modify(&mut bench, 3, order_id, "3.60"), Ok(()));
+    bench.goes_on(3);
+    assert_eq!(bench.sent().last(), Some(&"replace"));
+}
+
+#[test]
+fn t_api_031_no_order_is_raised_while_the_venue_has_told_more_than_was_read() {
+    let (mut bench, order_id) = can_be_raised();
+    let command = bench::owner_command(2);
+    let mut raised = |is_read| {
+        let terms = (Some(px("3.80")), None);
+        let raised = bench.core.modify(command, order_id, terms, is_read);
+        raised.unwrap()
+    };
+    is_not_ready(raised(false));
+    assert_eq!(raised(true), Ok(()));
 }
 
 /// 13 §5c point 8: the owner's own price of a target, from the page to the venue.
@@ -615,4 +885,33 @@ fn t_a_017_an_order_that_is_sent_again_is_placed_once() {
         .answer(|_| later.place(command(6, 6, quick())))
         .unwrap();
     assert_eq!(buys(&bench), 2);
+}
+
+/// ADR-0011: the engine stops between the record of the order and its send. The record is there, so
+/// the order counts as one that may have left. It is never sent, and its key buys nothing more.
+#[test]
+fn t_a_017_an_order_that_was_recorded_and_not_sent_is_never_sent_after_a_restart() {
+    let quick = || body(json!({"quick": true}));
+    let mut before = Bench::new();
+    let commands = OwnerCommands::new(Some(before.to_core.clone()), before.modes.clone());
+    let placed = before.answer(|_| commands.place(command(1, 1, quick())));
+    let placed = placed.unwrap();
+    assert!(before.sent().is_empty());
+    assert_eq!(before.state(placed.order_id.0), Some(OrderState::Created));
+
+    let mut bench = starts_again(&before);
+    let later = OwnerCommands::new(Some(bench.to_core.clone()), bench.modes.clone());
+    for n in 2..4 {
+        let again = bench.answer(|_| later.place(command(n, 1, quick())));
+        let again = again.unwrap();
+        assert_eq!(again.order_id.0, placed.order_id.0);
+        assert_eq!(again.trade_id.0, placed.trade_id.0);
+        bench.goes_on(100);
+    }
+    assert!(bench.sent().is_empty());
+    let created = bench.records().into_iter();
+    let created = created.filter(|it| matches!(it.event, Event::OrderCreated(_)));
+    assert_eq!(created.count(), 1);
+    let state = bench.state(placed.order_id.0);
+    assert!(matches!(state, Some(OrderState::Unknown(_))), "{state:?}");
 }

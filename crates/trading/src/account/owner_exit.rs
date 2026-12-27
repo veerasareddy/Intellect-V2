@@ -7,7 +7,6 @@
 use super::buyback::is_buyback;
 use super::ladder::{Exit, is_closed, is_the_owners};
 use super::ledger::Allocation;
-use super::orders::Order;
 use super::protection::{is_protected, no_target, own_target, target_in, unknown};
 use super::shield::kind_in;
 use super::{Account, Closed, Refusal, Turn};
@@ -260,15 +259,23 @@ impl Account {
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         let order = self.orders.get(order_id).filter(|it| !it.has_ended());
-        let of_the_engine = order.map(Order::created).filter(|created| {
-            let is_other = matches!(created.purpose, OrderPurpose::Entry | OrderPurpose::Unknown);
-            !is_other && !is_the_owners(created.purpose)
+        let of_an_exit = order.filter(|order| {
+            let purpose = order.created().purpose;
+            !matches!(purpose, OrderPurpose::Entry | OrderPurpose::Unknown)
         });
-        let Some(created) = of_the_engine else {
+        let Some(order) = of_an_exit else {
             return self.orders.cancel(order_id, CancelCause::Owner, turn);
         };
+        let created = order.created();
         let trade_id = self.trades.chain(created.trade_id).last().copied();
         let trade_id = trade_id.unwrap_or(created.trade_id);
+        if is_the_owners(created.purpose) {
+            if let OrderPrice::Limit(price) = order.asked_terms().price {
+                let own = (order_id, price);
+                (self.ladder).withdraws_the_next(trade_id, own, &mut self.trades);
+            }
+            return self.orders.cancel(order_id, CancelCause::Owner, turn);
+        }
         let management = Management::UserManaged { target_pct: None };
         self.is_managed_by(trade_id, management, turn)
     }
