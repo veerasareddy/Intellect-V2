@@ -189,7 +189,7 @@ own, writes it, so a hung journal writer does not block it.
 
    | Record | Why it is admitted |
    |---|---|
-   | The cancel of an entry order, also as the wish alone (08 "A wanted cancel", ADR-0057) | Less exposure (REQ-SAF-004). Without the wish an UNKNOWN entry could go on after a restart and fill |
+   | The cancel of an entry order, or by the owner of a found buy whose purpose is unknown (13 §1, ADR-0058), also as the wish alone (08 "A wanted cancel", ADR-0057) | Less exposure (REQ-SAF-004). Without the wish an UNKNOWN entry could go on after a restart and fill |
    | A protective or exit sell within the attributable long quantity | The same |
    | A buy that closes an attributable short spread leg, or the short that a late sell left (13 §5c, ADR-0053) | The same |
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |

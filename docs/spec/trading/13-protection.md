@@ -113,8 +113,8 @@ against **every** open allocation of its ExposureKey.
 
 **An order with the engine's own mark and no record (ADR-0057, ADR-0011 §6)** is imported when it is found: `TradePlanned` (EXTERNAL,
 UNRESOLVED), `OrderCreated` and `OrderAcked`. CRITICAL `order.orphan_intellect` names it, and the contract is set apart. Its purpose is
-stored as unknown (10 §3). A sell is then cancelled only as the table says, by an exit or by the excess rule. A buy blocks the contract, and
-only the owner cancels it.
+stored as unknown (10 §3). A sell is then cancelled only as the table says, by an exit or by the excess rule, or
+when the owner cancels it (ADR-0058). A buy blocks the contract, and only the owner cancels it.
 
 An owner who sells at the broker while a sell of the engine works can still end short: the cancel needs
 time, and the order can fill first. No rule of the engine can exclude that. The confirmation texts and
