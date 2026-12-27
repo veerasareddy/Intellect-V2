@@ -136,16 +136,26 @@ fn goes_on(engine: &Engine, clock: &VirtualClock, how: How, until: i64) {
     }
 }
 
+/// Holds the database again and again. A commit that waits looks only every 100 ms and gives up after
+/// 5 s, so every second it finds a gap that is longer than that.
 fn slows_down(run: &DataDir, is_over: &AtomicBool) {
     let mut any = 88_172_645_463_325_252_u64;
-    while !is_over.load(Ordering::SeqCst) {
+    for round in 1_u64.. {
+        if is_over.load(Ordering::SeqCst) {
+            return;
+        }
         any ^= any << 13;
         any ^= any >> 7;
         any ^= any << 17;
         let held = hold(run);
         thread::sleep(Duration::from_millis(any % 41));
         drop(held);
-        thread::sleep(Duration::from_millis(any % 3));
+        let gap = if round.is_multiple_of(40) {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_millis(any % 3)
+        };
+        thread::sleep(gap);
     }
 }
 
