@@ -44,6 +44,9 @@ pub(super) struct Facts {
     pub(super) not_sent: Option<Reason>,
     /// The terms in force at the venue.
     pub(super) terms: OrderTerms,
+    /// The smallest quantity and the lowest limit that can be in force there by the records: a word
+    /// with more contracts can be an old one (08, "What counts as more").
+    pub(super) least: OrderTerms,
     /// The most that can have filled in the end by the word of the venue. It is more than the terms
     /// in force when the venue has shown more. An open change can still add to it.
     pub(super) total: u32,
@@ -72,7 +75,13 @@ pub(super) struct Facts {
     /// late word about these would be taken for the answer to a change back to them.
     pub(super) past_terms: Vec<OrderTerms>,
     /// How many ids were known when the last change was asked for.
-    ids_before_change: usize,
+    pub(super) ids_before_change: usize,
+    /// Whether a change was ever asked for. No record says whether it has left.
+    pub(super) has_changed: bool,
+    /// How many of the oldest ids confirmed changes have replaced.
+    pub(super) ids_replaced: usize,
+    /// The last change was confirmed without a new id. A venue that gives one has it all the same.
+    pub(super) lacks_new_id: bool,
     /// In the same way, a refusal that comes twice would be taken for that of the next change. It
     /// says how many ids were known before the change that it refused: a later one can be the id
     /// of that change.
@@ -177,6 +186,22 @@ impl Deref for Known {
     }
 }
 
+/// The smaller quantity and the lower limit of the two. The cost of a market order has no bound, so
+/// a limit is lower.
+pub(super) fn least_of(terms: OrderTerms, qty: NonZeroU32, price: OrderPrice) -> OrderTerms {
+    let price = match (terms.price, price) {
+        (OrderPrice::Limit(one), OrderPrice::Limit(other)) => OrderPrice::Limit(one.min(other)),
+        (OrderPrice::Market, other) => other,
+        (one, OrderPrice::Market) => one,
+    };
+    let qty = terms.qty.min(qty);
+    OrderTerms {
+        qty,
+        price,
+        ..terms
+    }
+}
+
 /// The order that a record is about. `None` when it is about something else.
 pub(super) const fn subject(event: &Event) -> Option<OrderId> {
     Some(match event {
@@ -220,6 +245,7 @@ impl Known {
             raised: None,
             dearest: approved,
             terms: created.terms,
+            least: created.terms,
             total: created.terms.qty.get(),
             total_before: 0,
             is_the_owners: false,
@@ -233,6 +259,9 @@ impl Known {
             is_increase: false,
             past_terms: Vec::new(),
             ids_before_change: 0,
+            has_changed: false,
+            ids_replaced: 0,
+            lacks_new_id: false,
             ids_before_refusal: None,
             rested_on: None,
             came_back: false,
@@ -306,17 +335,22 @@ impl Known {
                 if let Some(raised) = it.raised {
                     it.dearest = it.dearest.or_dearer(raised.approved);
                 }
+                // One between the least and the terms in force counts with these anyway.
                 it.is_increase = requested.terms.qty > it.terms.qty;
                 it.is_the_owners = requested.mark == Some(OrderMark::OwnerModify);
                 it.change = Some(requested.terms);
                 it.ids_before_change = it.host_ids.len();
+                it.has_changed = true;
             }
             Event::OrderReplaced(replaced) => {
+                it.lacks_new_id = true;
                 it.learn(&replaced.host_ids);
+                it.lacks_new_id = it.host_ids.len() <= it.ids_before_change;
                 it.put_in_force(replaced.terms);
                 if !it.is_the_owners {
                     it.own_price = replaced.terms.price;
                 }
+                it.least = replaced.terms;
                 it.total = replaced.terms.qty.get();
                 it.change = None;
                 if let Some(raised) = it.raised.take() {
@@ -417,6 +451,7 @@ impl Facts {
             state,
             not_sent: _,
             terms,
+            least,
             total,
             total_before,
             change,
@@ -430,6 +465,9 @@ impl Facts {
             dearest: _,
             past_terms,
             ids_before_change: _,
+            has_changed: _,
+            ids_replaced: _,
+            lacks_new_id: _,
             ids_before_refusal,
             rested_on,
             came_back,
@@ -456,7 +494,8 @@ impl Facts {
         let holds = |it: &Approved| (it.amount.micros(), it.qty);
         let raised = raised.map(|it| (holds(&it.approved), it.before));
         let holds = (holds(approved), raised);
-        let terms = (in_short(terms), total, total_before, change, past, holds);
+        let terms = (in_short(terms), in_short(least));
+        let terms = (terms, total, total_before, change, past, holds);
         let wish = wish.map(|wish| wish.cause);
         let end = (rested_on, came_back, is_watched, was_shown, wish);
         // How often the venue has not found the order decides nothing.
@@ -504,6 +543,7 @@ impl Facts {
         if terms != self.terms {
             self.past_terms.push(mem::replace(&mut self.terms, terms));
         }
+        self.least = least_of(self.least, terms.qty, terms.price);
     }
 
     fn learn(&mut self, host_ids: &[NativeId]) {
@@ -512,6 +552,9 @@ impl Facts {
             if !self.host_ids.contains(id) {
                 self.host_ids.push(id.clone());
             }
+        }
+        if self.lacks_new_id && self.host_ids.len() > self.ids_before_change {
+            self.ids_replaced = self.ids_before_change;
         }
     }
 
@@ -622,11 +665,16 @@ impl Facts {
         most.saturating_sub(self.filled_qty())
     }
 
-    /// Whether these terms are for more contracts than those in force, or can cost more for each
+    /// Whether these terms are for more contracts than can be in force, or can cost more for each
     /// (30 §5). Only an entry can cost anything.
     pub(super) fn is_raised_by(&self, asked: OrderTerms) -> bool {
-        self.is_entry()
-            && adds_exposure((self.terms.qty, self.terms.price), (asked.qty, asked.price))
+        let least = self.least_with(self.change);
+        self.is_entry() && adds_exposure((least.qty, least.price), (asked.qty, asked.price))
+    }
+
+    /// The least that can be in force when this change can be too.
+    pub(super) fn least_with(&self, change: Option<OrderTerms>) -> OrderTerms {
+        change.map_or(self.least, |it| least_of(self.least, it.qty, it.price))
     }
 
     fn raised_by(&self, requested: &OrderReplaceRequested) -> Option<Raised> {
@@ -668,6 +716,11 @@ impl Facts {
 
     pub(super) fn is_entry(&self) -> bool {
         self.created.purpose == OrderPurpose::Entry
+    }
+
+    /// It came with the engine's own mark and without a record (13 §1).
+    pub(super) fn is_imported(&self) -> bool {
+        self.created.purpose == OrderPurpose::Unknown
     }
 
     pub(super) const fn is_created(&self) -> bool {

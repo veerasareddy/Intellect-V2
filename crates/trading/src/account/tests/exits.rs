@@ -13,7 +13,8 @@ use super::ledger::SECOND;
 use super::protection::{EXIT, manual_of};
 use super::random::Rng;
 use super::shield::{Settings, day, shipped};
-use super::trade::{answer, fill, history};
+use super::sync::connection;
+use super::trade::{fill, history, holds};
 use super::unknown::settled_with_the_broker;
 use super::window::patient;
 use super::*;
@@ -119,8 +120,6 @@ struct Run {
     trade: TradeId,
     /// The other one, which exits too.
     other: Option<TradeId>,
-    /// The position that the broker has named to the engine last.
-    named: Option<i64>,
     bid: i64,
     /// The last limit of the exit that has left for the broker.
     lowest: Option<Px>,
@@ -158,7 +157,6 @@ impl Run {
             made: BTreeMap::new(),
             trade: TradeId::draw(&mut SeededIds::new(9), TsNs(START)).unwrap(),
             other: None,
-            named: None,
             bid: 50,
             lowest: None,
             renews: false,
@@ -176,6 +174,8 @@ impl Run {
             run.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
         }
         run.desk.ladder = run.rng.one_of(&SETTINGS);
+        run.desk.syncs = true;
+        run.does(connection(ConnectionChange::SignedIn));
         run.does(entry(manual_of(20, rules.target.then_some(250_000))));
         run.trade = *run.made.values().next().unwrap();
         if rules.other {
@@ -275,16 +275,22 @@ impl Run {
         if self.desk.connected {
             self.commands.extend(step.commands);
         }
-        for query in &step.queries {
-            let answer = match query {
+        // The desk keeps the number of each question, so an old word answers no newer one.
+        let from = self.desk.open.len() - step.queries.len();
+        let asked = self.desk.open[from..].to_vec();
+        for mut query in asked {
+            let answer = match &query {
                 VenueQuery::Order { order, .. } => self.word_on(order.order_id),
                 VenueQuery::Orders { .. } => self.list(),
                 VenueQuery::Executions { .. } => history(self.executions.clone()),
-                // It has the number of its own question, so an old word answers no newer one.
-                VenueQuery::Positions { .. } => answer(self.last_question(), Some(self.long())),
+                VenueQuery::Positions { .. } => holds(self.long()),
                 query => panic!("{query:?}"),
             };
-            self.hears_later(answer);
+            let What::Report(mut answer) = answer else {
+                panic!("{answer:?}");
+            };
+            *number_to(&mut answer).unwrap().0 = *number_in(&mut query).0;
+            self.hears_later(What::Report(answer));
         }
     }
 
@@ -449,7 +455,7 @@ impl Run {
     }
 
     /// Whether the room that the reason names is what one of these leaves beside the sells that it
-    /// names: the position that the broker has named last, the executions, or what the trade holds.
+    /// names: a position of the broker that was too low, the executions, or what the trade holds.
     fn is_by_a_known_number(&self, cause: &Reason) -> bool {
         let number = |value: &EvidenceValue| match value {
             EvidenceValue::Integer(number) => *number,
@@ -470,11 +476,12 @@ impl Run {
         let ledger = &self.desk.account.trades.ledger;
         let share = ledger.get(self.trade).unwrap();
         let exposure = &share.id.exposure;
-        let sales = ledger.open_unmatched(&exposure.account);
-        let sales = sales.filter(|it| it.side == Side::Sell);
-        let sales: i64 = sales.map(|it| it.qty.get()).sum();
+        let sales = ledger.sales_of_nobody(exposure);
+        let sales: i64 = sales.map(|(_, qty)| qty).sum();
         let long = ledger.held(exposure).unwrap() - sales;
-        let by_the_contract = self.named.into_iter().chain([long]);
+        let limit = self.desk.account.trades.positions.limit(exposure);
+        let limit = limit.map(|it| it.left());
+        let by_the_contract = limit.into_iter().chain([long]);
         let by_the_trade = share.held() + of_the_other;
         let mut limits = by_the_contract.chain([by_the_trade]);
         let room = number(&cause.evidence["room_qty"]);
@@ -838,9 +845,6 @@ impl Run {
 
     fn hears(&mut self, word: VenueReport) {
         self.trace.push(format!("hears {word:?}"));
-        if let VenueReport::Positions { positions, .. } = &word {
-            self.named = positions.last().map(|it| it.qty.get());
-        }
         self.does(heard(word));
     }
 
@@ -871,7 +875,7 @@ impl Run {
         let trade_id = self.trade;
         let price = Px::from_micros(i64::from(self.rng.qty(40)) * 10_000 + 400_000);
         let what = match self.rng.below(12) {
-            0..=2 => What::Flatten(trade_id),
+            0..=2 => super::owner_exit::flatten_of(trade_id),
             3..=5 => What::LimitExit {
                 trade_id,
                 at: LimitAt::Price(price),
@@ -922,7 +926,7 @@ impl Run {
         // A stop that is due in the same step begins a round over the order (T-FSM-294), and a
         // flatten begins one after the last (T-FSM-290).
         self.renews |= matches!(what, What::LimitExit { .. });
-        if matches!(what, What::Flatten(_)) && has_ended {
+        if matches!(what, What::Flatten { .. }) && has_ended {
             self.lowest = None;
         }
         self.is_ordered = true;
@@ -1034,34 +1038,6 @@ impl Run {
         };
         let venue = VenueId::Ibkr;
         self.does(heard(VenueReport::Connection { venue, change }));
-        if !is_lost {
-            self.compares();
-        }
-    }
-
-    /// The number of the last question about the positions.
-    fn last_question(&self) -> QuestionNo {
-        let mut open = self.desk.open.iter().rev();
-        let last = open.find_map(|query| match query {
-            VenueQuery::Positions { no, .. } => Some(*no),
-            _ => None,
-        });
-        last.unwrap()
-    }
-
-    /// The order sync asks for all of it (M1-35).
-    fn compares(&mut self) {
-        self.desk.asks_for_all();
-        self.hears_later(history(self.executions.clone()));
-        self.hears_later(self.list());
-        self.wants_the_position();
-    }
-
-    /// The question leaves with the next step, and its answer says what is true then.
-    fn wants_the_position(&mut self) {
-        let trades = &mut self.desk.account.trades;
-        let exposure = trades.ledger.get(self.trade).unwrap().id.exposure.clone();
-        trades.ask_positions(&exposure);
     }
 
     fn restarts(&mut self) {
@@ -1075,7 +1051,9 @@ impl Run {
         let step = self.desk.restart();
         self.counts("a restart");
         self.reads(step, None);
-        self.compares();
+        if self.desk.connected {
+            self.does(connection(ConnectionChange::SignedIn));
+        }
     }
 
     /// The session ends, and every day order with it. The next one opens at once or later.
@@ -1235,7 +1213,6 @@ impl Run {
         if self.desk.closed.is_some() {
             self.session();
         }
-        self.compares();
         // What a venue has to say of an order without an answer takes minutes, and a round seconds.
         self.goes_on(&[MINUTE; 6]);
         self.gets_out();
@@ -1269,14 +1246,14 @@ impl Run {
         }
     }
 
-    /// Whether what the engine goes by is an answer that the broker gave before the last purchase:
-    /// it is below what the executions say, and nobody asks again before M1-35.
+    /// Whether what the engine goes by is a position that the broker named before the last purchase:
+    /// it is below what the executions say. The next comparison ends that.
     fn is_told_too_few(&self) -> bool {
         let trades = &self.desk.account.trades;
         let exposure = &trades.ledger.get(self.trade).unwrap().id.exposure;
         let held = trades.ledger.held(exposure).unwrap();
-        let told = trades.broker_long(exposure);
-        told.is_some_and(|told| told < held && self.named == Some(told))
+        let limit = trades.positions.limit(exposure);
+        limit.is_some_and(|limit| limit.left() < held)
     }
 
     /// Whether a sell of the owner can still fill, or one that has filled belongs to no trade yet.
@@ -1284,8 +1261,7 @@ impl Run {
         let ledger = &self.desk.account.trades.ledger;
         let exposure = &ledger.get(self.trade).unwrap().id.exposure;
         let can_fill = |it: &Placed| it.order_id.is_none() && it.sells() && it.left() > 0;
-        self.at_broker.iter().any(can_fill)
-            || ledger.open_unmatched(&exposure.account).next().is_some()
+        self.at_broker.iter().any(can_fill) || ledger.sales_of_nobody(exposure).next().is_some()
     }
 
     /// Whether the contract is flat in the ledger and really at the broker. The other trade has
@@ -1437,12 +1413,10 @@ impl Run {
         i64::from(left) >= self.long()
     }
 
-    /// The broker is asked for the position again, as M1-35 will, and says what is true. Then the
-    /// exit gets out by itself.
+    /// The broker is asked for the position again and says what is true. Then the exit gets out by
+    /// itself.
     fn asks_again(&mut self) {
         self.counts("the position is asked for again");
-        self.wants_the_position();
-        self.does(What::Tick);
         self.goes_on(&[RUNG_INTERVAL; 20]);
         let account = &self.desk.account;
         let is_sold = account.trades.ledger.get(self.trade).unwrap().held() == 0;
@@ -1579,7 +1553,7 @@ const ROWS: [(&str, &str); 46] = [
 /// REQ-PRT-011 for whatever comes in between.
 #[test]
 fn t_prt_011_no_run_leaves_two_sells_or_raises_a_price() {
-    let ways = ways_of(0..384, false);
+    let ways = ways_of(0..768, false);
     for (way, number) in &ways {
         println!("{number:6} {way}");
     }

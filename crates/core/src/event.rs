@@ -102,7 +102,7 @@ registry! {
     ConfigVersionApplied = 1, version 1;
     OwnerProfileChanged = 2, version 1;
     TradePlanned = 3, version 1;
-    OrderCreated = 4, version 1;
+    OrderCreated = 4, version 2;
     OrderSubmitted = 5, version 1;
     OrderAcked = 6, version 1;
     OrderRejected = 7, version 1;
@@ -541,7 +541,7 @@ mod tests {
             ("ConfigVersionApplied", 1, 1),
             ("OwnerProfileChanged", 2, 1),
             ("TradePlanned", 3, 1),
-            ("OrderCreated", 4, 1),
+            ("OrderCreated", 4, 2),
             ("OrderSubmitted", 5, 1),
             ("OrderAcked", 6, 1),
             ("OrderRejected", 7, 1),

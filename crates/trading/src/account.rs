@@ -7,6 +7,7 @@
 
 mod at_risk;
 mod at_stop;
+mod buyback;
 mod flat;
 mod ladder;
 mod ledger;
@@ -16,6 +17,7 @@ mod owner_exit;
 mod protection;
 mod protection_change;
 mod receipt;
+mod reconcile;
 mod sell_bound;
 mod settlement;
 mod shield;
@@ -50,7 +52,7 @@ use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, 
 use intellect_core::market_types::{Quote, Timed};
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
+use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId, VenueId};
 use intellect_core::signal_types::{OrderPrice, StrategyRef};
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
@@ -61,6 +63,7 @@ use intellect_core::trading_types::{
 use ladder::Ladder;
 use orders::{NewOrder, Orders};
 use protection::Protection;
+use reconcile::Heard;
 use sell_bound::Bound;
 use shield::Shields;
 use std::error::Error;
@@ -198,11 +201,21 @@ pub enum What {
         at: LimitAt,
     },
     /// The owner sells all that is open through the ladder.
-    Flatten(TradeId),
+    Flatten {
+        trade_id: TradeId,
+        /// The owner has confirmed that it may go before the broker has said what is held, and that
+        /// it opens a short when that was sold there already (13 §5c, point 9).
+        is_confirmed: bool,
+    },
     /// The owner says who manages the position from now on.
     Policy {
         trade_id: TradeId,
         policy: Policy,
+    },
+    /// The owner says which trade a sale at the broker was of (13 §1, 19 §4).
+    AssignSale {
+        exec_key: ExecKey,
+        trade_id: TradeId,
     },
     /// The prices of a contract as they are now. A side is absent as soon as nobody knows it any
     /// more, also when the feed was lost (REQ-MD-014).
@@ -301,6 +314,8 @@ pub struct Waits {
     pub unknown_min_settle: Duration,
     /// `expiry.settlement_report_timeout_h`.
     pub settlement_report: Duration,
+    /// `venue.reconcile_interval_s`.
+    pub reconcile: Duration,
 }
 
 /// What came out of one input.
@@ -416,6 +431,7 @@ impl Restored {
             step: Step::default(),
         };
         account.orders.restarted(&mut turn)?;
+        account.trades.returns(false, &turn);
         // What the owner has ordered stands before any rule is judged (T-FSM-298).
         (account.ladder).takes_up(&account.orders, &mut account.trades, &turn);
         account.follow(&mut turn)?;
@@ -572,15 +588,22 @@ impl Account {
                     }
                 }
             }
-            What::LimitExit { trade_id, at } => self.limit_exit(trade_id, at, &mut turn),
-            What::Flatten(trade_id) => self.flatten(trade_id, &mut turn),
+            What::LimitExit { trade_id, at } => self.limit_exit(trade_id, at, &mut turn)?,
+            What::Flatten {
+                trade_id,
+                is_confirmed,
+            } => self.flatten(trade_id, is_confirmed, &mut turn),
             What::Policy { trade_id, policy } => self.set_policy(trade_id, policy, &mut turn)?,
+            What::AssignSale { exec_key, trade_id } => {
+                self.trades.assign_sale(&exec_key, trade_id, &mut turn)?;
+            }
             What::Raise(approved) => {
                 let raise = approved.change();
                 let terms = (raise.qty, OrderPrice::Limit(raise.limit));
                 let over_the_bound = self.bound().against(raise.order_id, raise.qty);
                 let reason = over_the_bound
                     .or_else(|| self.orders.reason_against_raise(raise.order_id, &turn))
+                    .or_else(|| self.set_apart(&self.exposure_of(raise.order_id)?))
                     .or_else(|| turn.expired(raise.expires_at));
                 match reason {
                     Some(reason) => turn.refuse(reason),
@@ -618,7 +641,12 @@ impl Account {
 
     /// Does what follows from the state, whatever has changed it.
     fn follow(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+        self.trades.ask_the_venue(&mut self.orders, turn);
+        self.orders.import(&mut self.trades, turn)?;
         self.orders.find_out(&mut self.trades, turn)?;
+        self.trades.assign_sales(&self.orders, turn)?;
+        self.trades.count_what_ends(0, &self.orders, turn);
+        let counted = turn.step.records.len();
         self.trades.follow(&mut self.orders, turn)?;
         let Self { orders, trades, .. } = self;
         // The shields come first: they start an exit, or say where a target is.
@@ -635,10 +663,13 @@ impl Account {
         self.protection.follow(&judged, orders, trades, turn)?;
         // Each reads what the ones before it have changed.
         sell_bound::end_the_excess(orders, trades, turn)?;
+        buyback::end_the_excess(orders, trades, turn)?;
         self.protection.tell(&judged, orders, trades, turn)?;
         self.orders.end_late_entries(turn);
         let is_cut_off = trades.is_cut_off();
-        self.orders.cancel_what_is_wanted_dead(is_cut_off, turn)
+        self.orders.cancel_what_is_wanted_dead(is_cut_off, turn)?;
+        self.trades.count_what_ends(counted, &self.orders, turn);
+        Ok(())
     }
 
     /// While the venue is away no change is decided that could not leave. The ladder asks for none
@@ -672,6 +703,45 @@ impl Account {
             .or_else(|| self.orders.reason_against_release(record, turn))
             .or_else(|| turn.expired(self.orders.end_of_raise(record)?))
             .or_else(|| self.against_the_entry(order_id, turn))
+            .or_else(|| self.against_the_buy(order_id, record))
+            .or_else(|| self.against_the_sell(order_id, turn))
+    }
+
+    fn exposure_of(&self, order_id: OrderId) -> Option<ExposureKey> {
+        let trade_id = self.orders.get(order_id)?.created().trade_id;
+        Some(self.trades.ledger.get(trade_id)?.id.exposure.clone())
+    }
+
+    /// The broker can have named another position since an entry or its raise was approved.
+    fn against_the_buy(&self, order_id: OrderId, record: EventId) -> Option<Reason> {
+        let order = self.orders.get(order_id)?;
+        let is_new = order.state() == OrderState::Created;
+        let is_more = is_new || self.orders.end_of_raise(record).is_some();
+        let buys = order.created().purpose == OrderPurpose::Entry && is_more;
+        let exposure = self.exposure_of(order_id).filter(|_| buys)?;
+        self.set_apart(&exposure)
+    }
+
+    /// Why nothing new is bought in a contract until somebody has cleared it up (09 §6, 13 §1).
+    fn set_apart(&self, exposure: &ExposureKey) -> Option<Reason> {
+        let is_imported = || self.orders.has_imported(exposure, &self.trades);
+        let imported = || is_imported().then(|| reconcile::imported(exposure));
+        self.trades.reconciling(exposure).or_else(imported)
+    }
+
+    /// The venue can have been away since the sell was created (T-FSM-080).
+    fn against_the_sell(&self, order_id: OrderId, turn: &Turn) -> Option<Reason> {
+        let order = self.orders.get(order_id)?;
+        let share = &self.trades.ledger.get(order.created().trade_id)?.id;
+        let waits = match order.created().purpose {
+            OrderPurpose::Entry | OrderPurpose::Unknown => None,
+            OrderPurpose::Protect(_) => self.trades.protection_waits(&share.exposure),
+            // What it needs to hear is asked in the bound.
+            OrderPurpose::Exit(_) if buyback::is_buyback(order) => None,
+            OrderPurpose::Exit(_) => self.trades.exit_waits(share, turn),
+        };
+        let is_old = self.trades.is_before_the_return(order.created_at());
+        Some(turn.not_ready(waits.filter(|_| is_old)?))
     }
 
     /// The window can have opened since the entry was ordered.
@@ -705,7 +775,8 @@ impl Account {
             account: self.account.clone(),
             holding: Holding::Contract(contract_id.clone()),
         };
-        if let Some(reason) = self.bound().overlap(&exposure) {
+        let overlap = self.bound().overlap(&exposure);
+        if let Some(reason) = overlap.or_else(|| self.set_apart(&exposure)) {
             turn.refuse(reason);
             return Ok(());
         }
@@ -745,6 +816,7 @@ impl Account {
             },
             wealth_plan: intent.entry.wealth_plan(),
             reservation: intent.reservation,
+            without_list: self.trades.lacks_the_list(),
             expires_at: Some(intent.expires_at),
         };
         let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
@@ -794,7 +866,12 @@ impl Account {
                 answer_to,
                 account,
                 orders,
-            } => (self.orders).listed(answer_to, &account, &orders, trades, turn),
+            } => {
+                if account == self.account && turn.has_asked(answer_to) {
+                    trades.sync.hears(Heard::List);
+                }
+                (self.orders).listed(answer_to, &account, &orders, trades, turn)
+            }
             VenueReport::Execution(execution) => self.orders.executed(execution, trades, turn),
             VenueReport::Executions {
                 answer_to,
@@ -805,33 +882,47 @@ impl Account {
                 for execution in executions {
                     self.orders.executed(execution, trades, turn)?;
                 }
+                if account == self.account && turn.has_asked(answer_to) {
+                    trades.sync.hears(Heard::Executions(answer_to));
+                }
                 (self.orders).has_history(answer_to, &account, since, turn);
                 Ok(())
             }
             VenueReport::Fees(fees) => self.charged(fees, turn),
-            // The stream is no answer: nobody knows what it had seen when it left (09 §5).
             VenueReport::Positions {
                 answer_to: Some(to),
                 account,
                 positions,
             } if account == self.account && turn.has_asked(to) => {
+                trades.sync.hears(Heard::Positions);
                 trades.answered(to, &positions, turn)
             }
             VenueReport::Connection {
                 venue,
-                change: change @ (ConnectionChange::SignedIn | ConnectionChange::Lost),
+                change:
+                    change @ (ConnectionChange::SignedIn
+                    | ConnectionChange::Lost
+                    | ConnectionChange::LinkLost
+                    | ConnectionChange::LinkRestored),
             } if venue == self.account.venue() => {
                 // A lost connection proves nothing about an order (08 §Order).
-                let is_lost = change == ConnectionChange::Lost;
+                // Without the venue's own link nothing gets through either (T-FSM-368).
+                let is_lost = matches!(change, ConnectionChange::Lost | ConnectionChange::LinkLost);
                 turn.asked.before_connection = turn.asked.last;
                 trades.connection(is_lost);
+                trades.returns(!is_lost, turn);
                 if !is_lost {
                     self.orders.connected();
                 }
                 Ok(())
             }
             VenueReport::Expiry(expiry) => trades.expired(expiry, turn),
-            // The facts of the reconciliation.
+            VenueReport::Positions {
+                account, positions, ..
+            } if account == self.account => {
+                trades.sent(&positions);
+                Ok(())
+            }
             VenueReport::Connection { .. }
             | VenueReport::AccountSummary(_)
             | VenueReport::Positions { .. } => Ok(()),

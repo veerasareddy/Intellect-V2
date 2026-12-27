@@ -1395,13 +1395,16 @@ fn the_word_of_the_broker_bounds_a_sell_only_when_it_is_newer_than_the_last_fill
     let works = trade.works(4, 0);
     assert_eq!(works, ["GAP 4 3 3: SELL_WOULD_EXCEED_LONG"]);
     assert_eq!(trade.waits(SECOND), NOTHING);
-    // The entry fills: that answer says nothing about now.
+    // The entry fills: that position goes on limiting, and only the next answer ends it.
     let bought = trade.fills(1, "C", 1);
-    assert_eq!(bought, ["GAP 5 3 3", "cancel 4 REPLACEMENT"]);
+    assert_eq!(bought, ["GAP 5 3 3: SELL_WOULD_EXCEED_LONG"]);
+    assert_eq!(bound(&trade, 4), Some((true, true)));
+    let told = trade.does(holds(5));
+    assert_eq!(told, ["GAP 5 3 3", "cancel 4 REPLACEMENT"]);
     trade.leaves();
     let placed = trade.is_cancelled(4, 0);
     assert_eq!(placed, ["sell 5 at 1.50", "OBLIGATED 5 0 5"]);
-    assert_eq!(bound(&trade, 5), Some((false, true)));
+    assert_eq!(bound(&trade, 5), Some((false, false)));
 
     // It holds none at all.
     let mut trade = differs();
@@ -1458,7 +1461,7 @@ fn a_trade_on_another_contract_has_a_room_of_its_own() {
         ..fill(77, "O", -1, 150, 1)
     };
     let ended = trade.does(heard_of(sold));
-    assert_eq!(ended, ["OVERLAP_DETECTED 2 2 2", "cancel 4 EXCESS_RULE"]);
+    assert_eq!(ended, ["OVERLAP_DETECTED 1 2 2", "cancel 4 EXCESS_RULE"]);
     let bought = trade.fills(1, "C", 2);
     assert_eq!(bought, ["GAP 6 4 4", "cancel 2 REPLACEMENT"]);
 }

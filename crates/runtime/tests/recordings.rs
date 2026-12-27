@@ -12,7 +12,8 @@ mod memory_store;
 use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use in_force::put_in_force;
-use intellect_core::id::SeededIds;
+use intellect_core::event::EventType;
+use intellect_core::id::{PayloadHash, SeededIds};
 use intellect_core::reason::ReasonCode;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::Duration;
+use storage::read::Reader;
 
 /// From the folder of this crate, in which `cargo test` runs.
 const FOLDER: &str = "../../ui/tests/fixtures";
@@ -67,7 +69,7 @@ enum Before {
     SignedOut,
     /// The same, and the sample day (33 §5) is played from its first moment on.
     Playing,
-    /// The same as `Playing`, but the day stands still at its first moment.
+    /// The same as `Playing`, but the day stands still in its first second. The venue has answered.
     Loaded,
     /// The same as `Loaded`, with a capital that reaches one contract (M1-44).
     LoadedForATrade,
@@ -167,6 +169,9 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
     ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
 }
 
+/// The venue answers after a quarter of a second, and the core looks at each tenth.
+const ANSWERED: i64 = 300_000_000;
+
 /// Every file, what came before it, and what is sent to a fresh engine for it.
 const RECORDINGS: [(&str, Before, Script); 22] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
@@ -216,18 +221,19 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         engine.command("player.control", r#"{"action":"PLAY"}"#);
         engine.command("player.control", r#"{"action":"PAUSE"}"#);
         engine.command("player.control", r#"{"action":"PLAY"}"#);
-        // This capital reaches no contract, so none of the eleven signals is a trade. The day is a
-        // second ahead of the clock: the step.
+        // This capital reaches no contract, so none of the eleven signals is a trade. The step went
+        // from where the day stood to the next whole second, so far is the day ahead of the clock.
+        let at = |hour, minute, second| at_ns(hour, minute, second) + ANSWERED;
         for (hour, minute) in [(10, 21), (10, 23), (11, 43), (11, 45), (11, 49), (12, 57)] {
-            engine.told(at_ns(hour, minute, 59), 1);
+            engine.told(at(hour, minute, 59), 1);
         }
         for minute in [1, 7, 17, 21, 33] {
-            engine.told(at_ns(13, minute, 59), 1);
+            engine.told(at(13, minute, 59), 1);
         }
         // The last message of the day comes at 16:00:59: the day is over, and SPX and VIX fall
         // silent.
-        engine.told(at_ns(16, 1, 14), 2);
-        engine.later(at_ns(16, 1, 20));
+        engine.told(at(16, 1, 14), 2);
+        engine.later(at(16, 1, 20));
         engine.command("player.control", r#"{"action":"PAUSE"}"#);
         engine.confirmed(LEAVE);
         // The mark of the stop.
@@ -256,7 +262,7 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         // The mark of the stop.
         engine.awaited(&Topic::Events, 1);
     }),
-    // Every page is visited while the day stands at its first moment.
+    // Every page is visited while the day stands in its first second.
     ("player-pages.json", Before::Loaded, |engine| {
         engine.sign_in();
         engine.send_all(&OPENED);
@@ -472,6 +478,7 @@ impl Drop for Temp {
 }
 
 struct Recorder {
+    data: PathBuf,
     engine: Engine,
     clock: Arc<VirtualClock>,
     /// The newest of each topic, also when it has ended.
@@ -574,19 +581,50 @@ impl Recorder {
     /// Waits for the four records of the first moment: the feeds of SPX and VIX each warm up and go
     /// live. An event is told after its commit, and nothing else says when that is.
     fn day_has_begun(&self) {
-        let has_begun = || {
-            let open = self.engine.subscribe(Topic::Events).unwrap();
-            let events = open.messages.recv_timeout(Duration::from_secs(10)).unwrap();
-            self.engine.unsubscribe(open.id).unwrap();
-            events.matches("FeedQualityChanged").count() >= 4
-        };
+        self.has_stored(EventType::FeedQualityChanged, 4);
+    }
+
+    /// The connection to the venue is ready after its first answers. The day goes on so far, or the
+    /// recording would tell of it at any moment of its first step or minute.
+    fn venue_has_answered(&mut self) {
+        self.day_has_begun();
+        self.command("player.control", r#"{"action":"PLAY"}"#);
+        self.later(ANSWERED);
+        self.has_stored(EventType::VenueStateChanged, 5);
+        self.command("player.control", r#"{"action":"PAUSE"}"#);
+    }
+
+    /// Waits until the journal of the day has this many events of a type. It reads the file, because
+    /// a subscriber who is there when an event comes changes the `seq` of every later message.
+    fn has_stored(&self, kind: EventType, count: usize) {
+        let journal = Reader::open(&self.run()).unwrap();
         for _ in 0..1_000 {
-            if has_begun() {
+            // A call to the market plays the day up to now.
+            self.engine.dispatch(FEEDS).unwrap();
+            let records = journal.records_after(0).unwrap();
+            let of_it = records
+                .iter()
+                .filter(|(_, it)| it.event.event_type() == kind);
+            if of_it.count() >= count {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("the day has not begun");
+        panic!("not {count} times {kind:?}");
+    }
+
+    /// The folder of the day that is played, which is named after the data directory.
+    fn run(&self) -> DataDir {
+        let hash = PayloadHash::of(self.data.as_os_str().as_encoded_bytes());
+        let hash = hash.as_bytes().iter().map(|byte| format!("{byte:02x}"));
+        let name = format!("intellect-run-{}-", hash.collect::<String>());
+        let entries = fs::read_dir(std::env::temp_dir()).unwrap();
+        let mut paths = entries.map(|entry| entry.unwrap().path());
+        let is_it = |path: &PathBuf| {
+            let found = path.file_name().unwrap().to_string_lossy();
+            found.starts_with(&name)
+        };
+        DataDir::open(Some(&paths.find(is_it).unwrap())).unwrap()
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {
@@ -762,6 +800,7 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         Engine::start_locked(lock, &starting, &data, clock, ids, store, restart).unwrap()
     };
     let mut recorder = Recorder {
+        data: data.path().to_owned(),
         engine: start(Restart::Normal),
         clock: clock.clone(),
         subscriptions: BTreeMap::new(),
@@ -796,6 +835,8 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
             recorder.login(PASSWORD);
             if before == Before::Playing {
                 recorder.command("player.control", r#"{"action":"PLAY"}"#);
+            } else {
+                recorder.venue_has_answered();
             }
         }
         if before == Before::NotLoaded {

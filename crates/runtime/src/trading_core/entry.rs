@@ -227,7 +227,7 @@ impl Core {
         let name = proposal.contract.to_string();
         let reference = VenueContractRef::new(venue, &name, proposal.series_version);
         *step = match (judged.approval, reference) {
-            _ if !world.is_connected => refused("it is not connected"),
+            _ if !world.link.is_ready() => refused(world.link.in_words()),
             (Some(approval), Ok(reference)) => {
                 let (ids, venue) = (&mut *self.ids, &mut *self.venue);
                 let step = wired(world, ids, venue, can_record, |wiring| {

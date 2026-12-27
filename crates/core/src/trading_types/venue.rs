@@ -218,6 +218,10 @@ pub enum ConnectionChange {
     SignInFailed(Option<VenueText>),
     HeartbeatLate,
     HeartbeatRestored,
+    /// The connection stands, but the venue has lost its own link behind it. An adapter that cannot
+    /// tell a late heartbeat from that says this (T-FSM-368).
+    LinkLost,
+    LinkRestored,
     Lost,
 }
 

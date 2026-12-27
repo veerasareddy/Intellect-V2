@@ -52,6 +52,24 @@ impl Guarded {
         self.does(heard_of(is_correction(2, fill(1, "A", 4, cents, 1))))
     }
 
+    /// Every question for the position gets this answer.
+    pub(super) fn hears_what_is_held(&mut self, qty: i64) -> Vec<String> {
+        let mut said = Vec::new();
+        while self.desk.is_asking_for_positions() {
+            said.extend(self.does(holds(qty)));
+        }
+        said
+    }
+
+    /// The connection was lost, and the venue has answered nothing yet since it is there again.
+    fn is_back_without_an_answer(&mut self, after: i64) -> Vec<String> {
+        self.desk.syncs = true;
+        let mut said = self.connection(ConnectionChange::Lost);
+        said.extend(self.waits(after));
+        said.extend(self.connection(ConnectionChange::SignedIn));
+        said
+    }
+
     fn session(&mut self, is_open: bool) {
         self.desk.closed = (!is_open).then_some(Closed {
             ended: None,
@@ -314,8 +332,9 @@ fn t_fsm_307_a_sell_that_the_recheck_refuses_waits_for_its_slow_try() {
     assert_eq!(trade.last().state, slow);
     assert_eq!(trade.waits(60 * MINUTE), NOTHING);
 
-    // The re-check itself: the broker holds none any more. When it holds some again, another
-    // quantity goes at once, and the refused one waits.
+    // The re-check itself: the broker holds none any more, and that goes on after a lost connection
+    // (ADR-0056). When it holds enough again, another quantity goes at once, and the refused one
+    // waits.
     let refused = || {
         let mut trade = Guarded::covered();
         trade.fills(2, "S", 4);
@@ -327,9 +346,13 @@ fn t_fsm_307_a_sell_that_the_recheck_refuses_waits_for_its_slow_try() {
         assert_eq!(trade.connection(ConnectionChange::SignedIn), NOTHING);
         trade
     };
-    let larger = ["sell 5 at 1.50", "OBLIGATED 5 0 5"];
-    assert_eq!(refused().fills(1, "C", 1), larger);
-    assert_eq!(refused().waits(60 * MINUTE), NOTHING);
+    let mut larger = refused();
+    assert_eq!(larger.fills(1, "C", 1), ["SLOW_RETRY 5 0 0"]);
+    let went = larger.hears_what_is_held(5);
+    assert_eq!(went, ["sell 5 at 1.50", "OBLIGATED 5 0 5"]);
+    let mut same = refused();
+    assert_eq!(same.hears_what_is_held(4), NOTHING);
+    assert_eq!(same.waits(60 * MINUTE), NOTHING);
     // A restart begins anew (T-FSM-272).
     assert_eq!(refused().restarts(), PLACED);
 }
@@ -676,6 +699,106 @@ fn t_prt_021_the_connection_is_lost_in_the_middle_of_a_change() {
     assert_eq!(trade.order(2).open_qty(), 4);
     let asked = ["change 2 to 8 at 1.50", "GAP 8 4 8"];
     assert_eq!(trade.connection(ConnectionChange::SignedIn), asked);
+}
+
+const NOT_SYNCED: [&str; 1] = ["OBLIGATED 4 0 0: PROTECTION_STATE_UNKNOWN:venue_not_syncing"];
+
+/// The pause of a try passes while the venue is away. The try waits for the list and the position
+/// (T-FSM-045), and the count goes on where it was.
+#[test]
+fn t_fsm_047_a_try_whose_time_comes_during_a_lost_link_goes_after_the_first_answers() {
+    let mut trade = Guarded::placing();
+    trade.rejects(2, RejectClass::Temporary);
+    assert_eq!(trade.is_back_without_an_answer(MINUTE), NOT_SYNCED);
+    assert_eq!(trade.does(listed(vec![])), NOTHING);
+    assert_eq!(trade.hears_what_is_held(4), PLACED);
+    trade.leaves();
+    assert_eq!(trade.rejects(3, RejectClass::Temporary), REJECTED);
+    assert_eq!(trade.waits(PAUSES[1] - 1), NOTHING);
+    assert_eq!(trade.waits(1), PLACED);
+}
+
+/// The venue has ended the sell while nobody could hear it. That is its one repair (T-FSM-056).
+#[test]
+fn t_fsm_056_a_sell_that_ended_during_a_lost_link_is_repaired_after_the_first_answers() {
+    let mut trade = Guarded::covered();
+    trade.is_back_without_an_answer(MINUTE);
+    let ended = report(trade.orders[1], ReportedStatus::Cancelled, 0);
+    trade.does(listed(vec![ended]));
+    trade.hears_what_is_held(4);
+    assert_eq!(trade.orders.len(), 3);
+    trade.leaves();
+    trade.works(3, 0);
+    assert_eq!(trade.is_cancelled(3, 0), ENDED);
+}
+
+/// A lost link says nothing about the terms, and a restart begins the tries anew (T-FSM-272). Both
+/// wait for the first answers.
+#[test]
+fn t_fsm_260_a_sell_that_was_given_up_stays_so_over_a_lost_link_and_not_over_a_restart() {
+    for start in [Guarded::slow, Guarded::impossible] {
+        let mut trade = start();
+        let orders = trade.orders.len();
+        assert_eq!(trade.is_back_without_an_answer(MINUTE), NOTHING);
+        assert_eq!(trade.does(listed(vec![])), NOTHING);
+        assert_eq!(trade.hears_what_is_held(4), NOTHING);
+        assert_eq!(trade.orders.len(), orders);
+
+        trade.desk.connected = false;
+        trade.restarts();
+        assert_eq!(trade.orders.len(), orders);
+        trade.desk.connected = true;
+        trade.connection(ConnectionChange::SignedIn);
+        trade.does(listed(vec![]));
+        assert_eq!(trade.orders.len(), orders);
+        assert_eq!(trade.hears_what_is_held(4), PLACED);
+    }
+}
+
+/// The answer to a change was lost with the link. The larger quantity counts until the venue has
+/// shown which terms it has, and there is no second sell at any time.
+#[test]
+fn t_fsm_150_a_change_whose_answer_was_lost_with_the_link_is_settled_after_it() {
+    for (qty, is_there) in [(8, true), (4, false)] {
+        for restarts in [false, true] {
+            let mut trade = Guarded::covered().in_place();
+            trade.fills(1, "B", 4);
+            trade.leaves();
+            if restarts {
+                trade.desk.syncs = true;
+                trade.restarts();
+                trade.connection(ConnectionChange::SignedIn);
+            } else {
+                trade.is_back_without_an_answer(MINUTE);
+            }
+            assert_eq!(trade.order(2).open_qty(), 8);
+            let word = shown(
+                trade.orders[1],
+                ReportSource::Query,
+                terms(Side::Sell, qty, 150),
+                0,
+            );
+            trade.does(listed(vec![word.clone()]));
+            trade.hears_what_is_held(8);
+            assert_eq!(trade.orders.len(), 2);
+            if is_there {
+                let state = trade.last().state.to_string();
+                assert_eq!(state, "COVERED", "{restarts}");
+                continue;
+            }
+            // Old terms prove something only after the time for an answer (T-FSM-232). The change can
+            // still take effect then, so the sell goes before the next one comes.
+            trade.waits(ACK_TIMEOUT);
+            trade.does(told_of(word));
+            let state = trade.last().state.to_string();
+            assert!(trade.order(2).is_being_ended(), "{state} {restarts}");
+            assert_eq!(trade.order(2).open_qty(), 8);
+            trade.leaves();
+            trade.is_cancelled(2, 0);
+            assert_eq!(trade.orders.len(), 3, "{restarts}");
+            assert_eq!(trade.order(3).open_qty(), 8);
+        }
+    }
 }
 
 /// The exit clears the sell also while a change of it waits or is on its way.

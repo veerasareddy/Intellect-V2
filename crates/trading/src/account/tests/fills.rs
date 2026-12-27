@@ -135,10 +135,15 @@ fn the_history_repeats_what_the_stream_said_and_adds_what_it_lost() {
     assert_eq!(desk.sums(order_id), (7, 3, 72));
 }
 
+/// It is not lost, and the venue is asked whether the order was made larger (T-FSM-369).
 #[test]
 fn an_execution_beyond_the_order_leaves_nothing_open_and_is_not_lost() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Partial);
     desk.step(filled("b", 7));
+    let larger = OrderState::Unknown(UnknownCause::ChangeUnanswered);
+    assert_eq!(desk.state(order_id), larger);
+    assert_eq!(desk.sums(order_id), (11, 0, 0));
+    desk.step(answered(order_id, ReportedStatus::Filled, 11));
     assert_eq!(desk.state(order_id), OrderState::Filled);
     assert_eq!(desk.sums(order_id), (11, 0, 0));
 }

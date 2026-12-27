@@ -22,6 +22,7 @@
 pub mod by_hand;
 mod entry;
 mod inbox;
+mod link;
 mod release;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -46,9 +47,11 @@ use intellect_core::calendar::SessionDate;
 use intellect_core::config::Settings;
 use intellect_core::contract::{ContractId, Holding, OptionSeries};
 use intellect_core::definition::StrategyId;
-use intellect_core::event::{BrokerFact, DefinitionId, Event, ExecutionCorrected, Record};
+use intellect_core::event::{
+    BrokerFact, DefinitionId, Event, ExecutionCorrected, Record, Stream, VenueStateChanged,
+};
 use intellect_core::fees::FeeSchedule;
-use intellect_core::id::{IdError, IdSource, OrderId};
+use intellect_core::id::{EventId, IdError, IdSource, IdempotencyKey, OrderId};
 use intellect_core::market_types::{MarketSnapshot, OptionState};
 use intellect_core::num::Px;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
@@ -56,9 +59,10 @@ use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{Stage, StrategyRef};
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use intellect_core::trading_types::{
-    CancelCause, ConnectionChange, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery,
-    VenueReport,
+    CancelCause, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery, VenueReport,
+    VenueState,
 };
+use link::Link;
 use market::registry::{self, Registry};
 use release::Held;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -71,7 +75,7 @@ use std::time::Duration;
 use storage::journal::{Answer, JournalError, JournalWriter};
 use trace::{Made, Traces};
 use trading::account::{
-    AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring,
+    Account, AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring,
 };
 use trading::risk::Now;
 use trading::risk::approve::{RiskAuthority, Seat, Sources};
@@ -93,6 +97,7 @@ const WAITS: Waits = Waits {
     fee_report: Duration::from_secs(30 * 60),
     unknown_min_settle: Duration::from_secs(60),
     settlement_report: Duration::from_secs(24 * 3_600),
+    reconcile: Duration::from_secs(5),
 };
 
 /// A venue as the core uses it.
@@ -147,8 +152,7 @@ pub struct Parts {
     pub holding: Vec<StrategyRef>,
     /// The highest native order id that the journal has for this venue (05 §1a).
     pub last_recorded: Option<NativeId>,
-    /// The accounts that are known to agree with their broker. Only a new simulator account is,
-    /// until the reconciliation compares the others (M1-35).
+    /// The accounts of another venue that are ready there. Those of its own the core knows itself.
     pub agrees: HashSet<AccountRef>,
     pub plan: Arc<Plan>,
 }
@@ -185,7 +189,7 @@ struct World {
     capabilities: VenueCapabilities,
     venue: VenueId,
     stands_for: VenueId,
-    is_connected: bool,
+    link: Link,
     agrees: HashSet<AccountRef>,
     plan: Arc<Plan>,
     market: Arc<MarketSnapshot>,
@@ -270,12 +274,48 @@ impl Core {
         for account in returning {
             core.take_back(account)?;
         }
+        let now = core.now();
+        core.goes_through(vec![core.world.link.state()], now)?;
         core.venue.connect(last_recorded.as_ref());
-        for seat in &core.seats {
-            let account = seat.account().named().clone();
-            core.venue.ask(VenueQuery::AccountSummary(account));
-        }
         Ok(core)
+    }
+
+    /// Records where the connection to the venue stands. The money is asked for when everything has
+    /// been compared: a report of it counts with the executions that are booked by then.
+    fn goes_through(&mut self, states: Vec<VenueState>, at: Now) -> Result<(), Fault> {
+        for state in states {
+            let venue = self.world.venue;
+            let event_id = EventId::draw(&mut *self.ids, at.ts_ns)?;
+            let record = Record {
+                event_id,
+                stream: Stream::System,
+                ts_ns: at.ts_ns,
+                mono_ns: at.mono_ns,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: IdempotencyKey::of(event_id.as_bytes()),
+                event: Event::VenueStateChanged(VenueStateChanged { venue, state }),
+            };
+            let records = vec![record];
+            self.keep(
+                Step {
+                    records,
+                    ..Step::default()
+                },
+                None,
+            );
+            if state == VenueState::Ready {
+                self.asks_for_the_money();
+            }
+        }
+        Ok(())
+    }
+
+    fn asks_for_the_money(&mut self) {
+        for seat in &self.seats {
+            let account = seat.account().named().clone();
+            self.venue.ask(VenueQuery::AccountSummary(account));
+        }
     }
 
     fn take_back(&mut self, Returning { restored, capital }: Returning) -> Result<(), Fault> {
@@ -325,7 +365,7 @@ impl Core {
                 capabilities: parts.venue.capabilities().clone(),
                 venue: parts.venue_id,
                 stands_for: parts.stands_for,
-                is_connected: false,
+                link: Link::connecting(),
                 agrees: parts.agrees,
                 plan: parts.plan,
                 market: Arc::new(nothing),
@@ -441,20 +481,18 @@ impl Core {
 
     fn at_stop(&self) -> OpenAtStop {
         let mut open = AtStop::default();
-        let mut agrees = true;
         for account in self.seats.iter().map(Seat::account) {
             open.add(account.at_stop(self.clock.ts_ns()));
-            agrees &= self.world.agrees.contains(account.named());
         }
-        let is_connected = self.world.is_connected;
-        let is_ready = is_connected && agrees;
+        let link = &self.world.link;
+        let is_ready = link.is_known_at_stop();
         OpenAtStop {
             open,
             venues_not_ready: (!is_ready)
                 .then_some(self.world.venue)
                 .into_iter()
                 .collect(),
-            is_comparing: is_connected && !agrees,
+            is_comparing: link.is_connected() && !is_ready,
             has_unwritten: !self.unwritten.is_empty() || !self.waiting.is_empty(),
         }
     }
@@ -482,15 +520,8 @@ impl Core {
         let received = Now { ts_ns, mono_ns };
         match &report {
             VenueReport::Connection { venue, change } if *venue == self.world.venue => {
-                match change {
-                    ConnectionChange::SignedIn => self.world.is_connected = true,
-                    ConnectionChange::Lost => {
-                        self.world.is_connected = false;
-                        // What happened there meanwhile nobody knows until it is compared.
-                        self.world.agrees.clear();
-                    }
-                    _ => {}
-                }
+                let states = self.world.link.hears(change);
+                self.goes_through(states, received)?;
             }
             VenueReport::AccountSummary(summary) => {
                 let (world, seats) = (&self.world, &mut self.seats);
@@ -511,12 +542,22 @@ impl Core {
             let step = self.step_at(at, &account, what(), None)?;
             let mut filled: Vec<_> = step.records.iter().filter_map(filled_in).collect();
             filled.dedup();
+            let is_corrected = |it: &Record| matches!(it.event, Event::ExecutionCorrected(_));
+            let is_corrected = step.records.iter().any(is_corrected);
             self.keep(step, None);
+            if is_corrected {
+                self.asks_for_the_money();
+            }
             for contract in filled {
                 self.show_again(&account, &contract)?;
             }
         }
-        Ok(())
+        let own = self.seats.iter().map(Seat::account);
+        let own: Vec<_> = own
+            .filter(|it| it.named().venue() == self.world.venue)
+            .collect();
+        let states = self.world.link.follows(&own);
+        self.goes_through(states, at)
     }
 
     /// An account keeps no price of a contract that it does not hold. So after a fill it gets the
@@ -640,7 +681,8 @@ impl Core {
         let venues = venues.map(|venue| {
             let seats = self.seats.iter().map(Seat::account);
             let own: Vec<_> = seats.filter(|it| it.named().venue() == venue).collect();
-            let agrees = own.iter().all(|it| self.world.agrees.contains(it.named()));
+            let agrees = |it: &&Account| self.world.is_ready(it.named()) && !it.has_differences();
+            let agrees = own.iter().all(agrees);
             let open = own.iter().map(|account| {
                 let open = account.not_flat().into_iter();
                 Some(open.map(|it| it.underlying).collect())
@@ -648,7 +690,7 @@ impl Core {
             SeenVenue {
                 venue,
                 is_used: venue == self.world.venue,
-                agrees: self.world.is_connected && agrees,
+                agrees: self.world.link.is_connected() && agrees,
                 accounts: open.collect(),
             }
         });
@@ -830,6 +872,15 @@ impl Core {
 }
 
 impl World {
+    /// Whether the venue of the account takes entries (T-FSM-081).
+    fn is_ready(&self, account: &AccountRef) -> bool {
+        if account.venue() == self.venue {
+            self.link.is_ready()
+        } else {
+            self.agrees.contains(account)
+        }
+    }
+
     fn plan_epoch(&self) -> u64 {
         self.plan.activated().map_or(0, |plan| plan.plan_epoch)
     }
@@ -921,7 +972,10 @@ impl World {
                 Some((bid.value.price, ask.value.price))
             },
             blocked: &|_, _| blocked.clone(),
-            is_reconciling: &|account| !self.agrees.contains(account),
+            is_reconciling: &|account| {
+                let is_own = account.venue() == self.venue;
+                !(is_own && self.link.is_compared() || self.agrees.contains(account))
+            },
         })
     }
 }

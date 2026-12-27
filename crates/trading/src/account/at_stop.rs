@@ -100,8 +100,10 @@ impl Account {
         }
         let ledger = &self.trades.ledger;
         let mut others = self.orders.others();
-        let mut is_all_named = !others.any(|it| it.is_open(&self.account, ledger));
-        for execution in self.trades.ledger.open_unmatched(&self.account) {
+        // What the broker holds beside the trades has no name either (09 §6).
+        let mut is_all_named =
+            !self.has_differences() && !others.any(|it| it.is_open(&self.account, ledger));
+        for execution in ledger.open_unmatched(&self.account) {
             let Some(holding) = &execution.contract.holding else {
                 is_all_named = false;
                 continue;
@@ -110,11 +112,9 @@ impl Account {
                 account: self.account.clone(),
                 holding: holding.clone(),
             };
-            let nothing = (
-                signed(execution),
-                StopProtection::Unprotected,
-                Waits::UntilKnown,
-            );
+            // The trades have the rest of it.
+            let qty = signed(execution).signum() * ledger.open_of(execution);
+            let nothing = (qty, StopProtection::Unprotected, Waits::UntilKnown);
             self.holds(&mut positions, &exposure, nothing);
         }
         positions.retain(|_, it| it.shown.qty.get() != 0);
@@ -204,9 +204,11 @@ impl Account {
         bound.sells_of(share)
     }
 
-    /// Whether orders for all of it rest at the venue.
+    /// Whether orders for all of it rest at the venue. Of one that was imported nobody knows what it
+    /// is for (13 §1).
     fn is_covered(&self, share: &Allocation) -> bool {
-        let resting = self.sells_of(share).filter(|it| rests(it));
+        let is_cover = |it: &&Order| rests(it) && !it.is_imported();
+        let resting = self.sells_of(share).filter(is_cover);
         let working: i64 = resting.map(|it| i64::from(it.working_qty())).sum();
         share.held() > 0 && working >= share.held()
     }
@@ -279,7 +281,7 @@ fn rests(order: &Order) -> bool {
 fn is_of_an_exit(order: &Order) -> bool {
     match order.created().purpose {
         OrderPurpose::Exit(mark) => mark != OrderMark::OwnerLimitExit,
-        OrderPurpose::Entry | OrderPurpose::Protect(_) => false,
+        OrderPurpose::Entry | OrderPurpose::Protect(_) | OrderPurpose::Unknown => false,
     }
 }
 

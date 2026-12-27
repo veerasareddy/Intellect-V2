@@ -6,6 +6,7 @@ use super::ledger::at_risk::Asked;
 use super::orders::{adds_exposure, dearer};
 use intellect_core::contract::{ContractId, ExpiryDate, Holding};
 use intellect_core::definition::StrategyId;
+use intellect_core::enums::Side;
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{OrderId, TradeId};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
@@ -22,7 +23,7 @@ pub struct AtRisk {
     /// What each execution that closed something has brought, and each end at an expiry.
     pub realized: Vec<Realized>,
     /// The entries that can still fill: those that work, those of which nobody knows what became,
-    /// and those that a watch follows.
+    /// those that a watch follows, and a buy that was found at the broker with the engine's own mark.
     pub entries: Vec<OpenEntry>,
 }
 
@@ -82,6 +83,8 @@ pub struct ManualEntry {
     /// In force, as far as the venue has said.
     pub qty: NonZeroU32,
     pub price: OrderPrice,
+    /// The smallest quantity and the lowest limit that may be in force (08, "What counts as more").
+    pub least: (NonZeroU32, OrderPrice),
     /// The highest limit that it has had, or that a change asks for that nobody has settled.
     pub dearest: OrderPrice,
     /// How many contracts such a change asks for. It can still come into force.
@@ -107,17 +110,17 @@ impl AtRisk {
 }
 
 impl ManualEntry {
-    /// Whether these terms add exposure to those in force (30 §5).
+    /// Whether these terms add exposure to those that may be in force (30 §5).
     pub fn is_raised_by(&self, qty: NonZeroU32, price: OrderPrice) -> bool {
-        adds_exposure((self.qty, self.price), (qty, price))
+        adds_exposure(self.least, (qty, price))
     }
 
-    /// The most that the order can come to with these terms: the larger quantity of them and of an
-    /// open change, at the highest limit. A contract can have filled at an earlier limit without
-    /// the account having heard of it.
+    /// The most that the order can come to with these terms: the largest quantity of them, of those
+    /// in force and of an open change, at the highest limit. A contract can have filled at an
+    /// earlier limit without the account having heard of it.
     pub fn at_most(&self, qty: NonZeroU32, price: OrderPrice) -> (NonZeroU32, OrderPrice) {
         let most = self.open_change.map_or(qty, |open| open.max(qty));
-        (most, dearer(self.dearest, price))
+        (most.max(self.qty), dearer(self.dearest, price))
     }
 }
 
@@ -149,6 +152,7 @@ impl Account {
             series_version: created.contract.series_version,
             qty: order.terms().qty,
             price: order.terms().price,
+            least: (order.least_terms().qty, order.least_terms().price),
             dearest: order.dearest_limit(),
             open_change: order.open_change().map(|terms| terms.qty),
         })
@@ -163,7 +167,9 @@ impl Account {
             fees,
         });
         let can_fill = self.orders.all().filter(|order| {
-            order.created().purpose == OrderPurpose::Entry && order.open_qty() != 0
+            let created = order.created();
+            let is_found = order.is_imported() && created.terms.side == Side::Buy;
+            (created.purpose == OrderPurpose::Entry || is_found) && order.open_qty() != 0
         });
         let entries = can_fill.map(|order| OpenEntry {
             trade_id: order.created().trade_id,

@@ -4,13 +4,14 @@
 //! Nothing is sold here. The stop ladder takes the order over, ends every other sell first and
 //! creates it then.
 
+use super::buyback::is_buyback;
 use super::ladder::{Exit, is_closed, is_the_owners};
 use super::ledger::Allocation;
 use super::orders::Order;
 use super::protection::{is_protected, no_target, own_target, target_in, unknown};
 use super::shield::kind_in;
 use super::{Account, Refusal, Turn};
-use intellect_core::enums::Shield;
+use intellect_core::enums::{Shield, Side};
 use intellect_core::event::Event;
 use intellect_core::id::{IdError, OrderId, TradeId};
 use intellect_core::num::{Pct, Px};
@@ -41,42 +42,51 @@ pub enum Policy {
 
 impl Account {
     /// `positions.limit_exit`: one order for all that is open.
-    pub(super) fn limit_exit(&mut self, trade_id: TradeId, at: LimitAt, turn: &mut Turn) {
-        let (share, exit) = match self.owners_exit(trade_id, OrderMark::OwnerLimitExit, turn) {
+    pub(super) fn limit_exit(
+        &mut self,
+        trade_id: TradeId,
+        at: LimitAt,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let (share, exit) = match self.owners_exit(trade_id, turn) {
             Ok(exit) => exit,
             Err(refusal) => {
                 turn.step.refused = Some(refusal);
-                return;
+                return Ok(());
             }
         };
+        if share.held() < 0 {
+            return self.buys_back(trade_id, at, turn);
+        }
         let is_there = self.ladder.exit(trade_id).is_some_and(Exit::is_the_owners);
-        if is_there || share.held() <= 0 {
+        if is_there || share.held() == 0 {
             turn.refuse(self.exceeds(share, OrderMark::OwnerLimitExit));
-            return;
+            return Ok(());
         }
         let contract = share.id.exposure.holding.to_string();
-        match price_of(share, at).ok_or_else(|| unknown(contract, "no_limit")) {
+        match price_of(share, at, Side::Sell).ok_or_else(|| unknown(contract, "no_limit")) {
             Ok(price) => (self.ladder).takes_the_limit(trade_id, exit, price, &mut self.trades),
             Err(reason) => turn.refuse(reason),
         }
+        Ok(())
     }
 
     /// `positions.flatten`: everything that is open goes through the ladder. While nothing is open
-    /// and the entry can still fill, it waits for that.
-    pub(super) fn flatten(&mut self, trade_id: TradeId, turn: &mut Turn) {
-        match self.owners_exit(trade_id, OrderMark::OwnerFlatten, turn) {
-            Ok((_, exit)) => self.ladder.flattens(trade_id, exit, &mut self.trades),
+    /// and the entry can still fill, it waits for that. It only sells, so it closes no short.
+    pub(super) fn flatten(&mut self, trade_id: TradeId, is_confirmed: bool, turn: &mut Turn) {
+        match self.owners_exit(trade_id, turn) {
+            Ok((share, _)) if share.held() < 0 => {
+                turn.refuse(self.exceeds(share, OrderMark::OwnerFlatten));
+            }
+            Ok((_, exit)) => {
+                (self.ladder).flattens(trade_id, exit, is_confirmed, &mut self.trades);
+            }
             Err(refusal) => turn.step.refused = Some(refusal),
         }
     }
 
     /// An exit for this trade, when the owner can order one now.
-    fn owners_exit(
-        &self,
-        trade_id: TradeId,
-        mark: OrderMark,
-        turn: &Turn,
-    ) -> Result<(&Allocation, Exit), Refusal> {
+    fn owners_exit(&self, trade_id: TradeId, turn: &Turn) -> Result<(&Allocation, Exit), Refusal> {
         let share = self.trades.ledger.get(trade_id);
         let share = share.filter(|share| !share.is_over());
         let exit = Exit::new(trade_id, &self.orders, &self.trades, turn);
@@ -88,10 +98,7 @@ impl Account {
             ));
         }
         let has_more = || self.bound().entries_of(share).next().is_some();
-        if share.held() < 0 {
-            // The engine buys nothing back by itself, and a flatten only sells.
-            Err(Refusal::Because(self.exceeds(share, mark)))
-        } else if is_closed(share, turn) || share.held() == 0 && !has_more() {
+        if is_closed(share, turn) || share.held() == 0 && !has_more() {
             Err(Refusal::NoTrade(trade_id))
         } else {
             Ok((share, exit))
@@ -183,6 +190,7 @@ impl Account {
             match created.purpose {
                 purpose if is_the_owners(purpose) => own = Some(created.order_id),
                 OrderPurpose::Protect(_) if has_target => {}
+                OrderPurpose::Unknown => {}
                 _ if order.has_ended() => {}
                 _ => ends.push(created.order_id),
             }
@@ -215,7 +223,8 @@ impl Account {
     ) -> Result<(), IdError> {
         let order = self.orders.get(order_id).filter(|it| !it.has_ended());
         let of_the_engine = order.map(Order::created).filter(|created| {
-            created.purpose != OrderPurpose::Entry && !is_the_owners(created.purpose)
+            let is_other = matches!(created.purpose, OrderPurpose::Entry | OrderPurpose::Unknown);
+            !is_other && !is_the_owners(created.purpose)
         });
         let Some(created) = of_the_engine else {
             return self.orders.cancel(order_id, CancelCause::Owner, turn);
@@ -226,7 +235,8 @@ impl Account {
         self.is_managed_by(trade_id, management, turn)
     }
 
-    /// The part of `orders.modify` that is about an order of an exit. Gives whether it was. The
+    /// The part of `orders.modify` that is about an order of an exit, or one that was imported.
+    /// Gives whether it was. The
     /// owner's own order can have ended: while the next one waits, the newest price is the one that
     /// is sent (08, "Events that change no step").
     pub(super) fn owner_changes(
@@ -239,15 +249,29 @@ impl Account {
             return false;
         };
         let created = order.created();
+        if order.is_imported() && !order.has_ended() {
+            // It can only be cancelled (13 §1).
+            let exposure = self.exposure_of(order_id);
+            let reason = exposure.and_then(|exposure| self.set_apart(&exposure));
+            turn.step.refused = reason.map(Refusal::Because);
+            return true;
+        }
         if !matches!(created.purpose, OrderPurpose::Exit(_)) {
             return false;
+        }
+        if is_buyback(order) {
+            // A new price is a cancel, and then a new buy with the same checks.
+            let share = self.bound().share_of(order).filter(|_| !order.has_ended());
+            let refused = share.and_then(|share| self.bound().short_of(share, None).err());
+            turn.step.refused = refused.map(Refusal::Because);
+            return turn.step.refused.is_some();
         }
         let (purpose, contract) = (created.purpose, created.contract.contract_id.to_string());
         let trade_id = self.trades.chain(created.trade_id).last().copied();
         let share = trade_id.and_then(|trade_id| self.trades.ledger.get(trade_id));
         let asked = match price {
             OrderPrice::Limit(limit) => {
-                share.and_then(|share| price_of(share, LimitAt::Price(limit)))
+                share.and_then(|share| price_of(share, LimitAt::Price(limit), Side::Sell))
             }
             OrderPrice::Market => None,
         };
@@ -272,13 +296,18 @@ impl Account {
     }
 }
 
-/// The price on a step of the contract, and never below what the owner asked for. `None` when the
-/// owner names a part of a cost that nobody knows, and for a price that is not above zero.
-fn price_of(share: &Allocation, at: LimitAt) -> Option<Px> {
+/// The price on a step of the contract, and never worse than what the owner asked for. `None` when
+/// the owner names a part of a cost that nobody knows, and for a price that is not above zero.
+pub(super) fn price_of(share: &Allocation, at: LimitAt, side: Side) -> Option<Px> {
     let exact = match at {
         LimitAt::Price(price) => price,
         LimitAt::Percent(pct) => super::protection::above(share.avg_cost()?, pct)?,
     };
-    let exact = Some(exact).filter(|price| price.micros() > 0)?;
-    share.series.tick_grid.up(exact)
+    let is_above_zero = |price: &Px| price.micros() > 0;
+    let exact = Some(exact).filter(is_above_zero)?;
+    let grid = &share.series.tick_grid;
+    match side {
+        Side::Sell => grid.up(exact),
+        Side::Buy => grid.down(exact).filter(is_above_zero),
+    }
 }

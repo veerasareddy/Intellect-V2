@@ -11,7 +11,7 @@ use super::orders::{NewOrder, Order, Orders};
 use super::protection_change::{self, Lost, Tries};
 use super::sell_bound::{Bound, executable_sell_qty};
 use super::trade::Trades;
-use super::{Closed, Refusal, Turn};
+use super::{Account, Closed, Refusal, Turn};
 use intellect_core::config::SettingValue;
 use intellect_core::contract::AllocationId;
 use intellect_core::enums::Side;
@@ -35,6 +35,22 @@ const FOR_FILLS: OrderPurpose = OrderPurpose::Protect(OrderMark::FillProtection)
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Protection {
     guards: BTreeMap<TradeId, Guard>,
+}
+
+impl Account {
+    /// Whether each trade is protected, or is known not to be and why (T-FSM-081).
+    pub fn is_swept(&self) -> bool {
+        self.protection
+            .guards
+            .values()
+            .all(|guard| match &guard.state {
+                ProtectionState::Obligated { waits_for } | ProtectionState::Gap { waits_for } => {
+                    waits_for.is_some()
+                }
+                ProtectionState::Placing | ProtectionState::Replacing => false,
+                _ => true,
+            })
+    }
 }
 
 /// What protects one trade.
@@ -431,10 +447,20 @@ impl Guard {
         if view.trades.is_cut_off() {
             return Err(view.unknown("venue_not_syncing"));
         }
-        let room = view.bound().room(view.share, FOR_FILLS, without);
+        let mut room = view.bound().room(view.share, FOR_FILLS, without);
+        let waits = view.trades.protection_waits(&view.share.id.exposure);
+        if waits.is_some() {
+            // Only what takes the place of a sell that has ended since the return goes out.
+            let freed = i64::from(view.trades.freed(view.share.id.trade_id));
+            if freed == 0 || replaced.is_some() {
+                return Err(view.unknown("venue_not_syncing"));
+            }
+            room = room.min(freed);
+        }
         let room = u32::try_from(room).ok().and_then(NonZeroU32::new);
-        // Any other sell of the trade has to be dead first (T-FSM-049).
-        let room = room.filter(|_| others().next().is_none());
+        // Any other sell of the trade has to be dead first (T-FSM-049). One that was imported only
+        // takes its room (13 §1).
+        let room = room.filter(|_| others().all(Order::is_imported));
         let room = room.ok_or_else(|| view.no_room(required.get(), replaced))?;
         let terms = OrderTerms {
             side: Side::Sell,
@@ -461,6 +487,7 @@ impl Guard {
             terms,
             wealth_plan: entry.wealth_plan,
             reservation: Money::from_micros(0, view.share.series.currency),
+            without_list: view.trades.lacks_the_list(),
             expires_at: None,
         };
         match view.orders.would_refuse(&new, view.turn) {

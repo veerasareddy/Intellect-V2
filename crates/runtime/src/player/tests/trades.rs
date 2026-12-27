@@ -229,6 +229,8 @@ fn story(records: &[Record]) -> Vec<String> {
                 it.state, it.working_qty, it.required_qty
             ),
             Event::ReceiptIssued(it) => format!("ReceiptIssued {}", it.status),
+            // The connection has its own tests.
+            Event::VenueStateChanged(_) => return None,
             _ if matches!(record.stream, Stream::Config | Stream::Market) => return None,
             other => format!("{:?}", other.event_type()),
         };

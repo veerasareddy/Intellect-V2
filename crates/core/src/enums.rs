@@ -87,7 +87,13 @@ closed_enums! {
     Shield { Rapid = "RAPID", Day = "DAY" }
     Side { Buy = "BUY", Sell = "SELL" }
     OrderType { Lmt = "LMT", Mkt = "MKT" }
-    OrderRole { Entry = "ENTRY", Protect = "PROTECT", Exit = "EXIT", Leg = "LEG" }
+    OrderRole {
+        Entry = "ENTRY",
+        Protect = "PROTECT",
+        Exit = "EXIT",
+        Leg = "LEG",
+        Unknown = "UNKNOWN",
+    }
     Structure {
         Single = "SINGLE",
         CreditSpread = "CREDIT_SPREAD",

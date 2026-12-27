@@ -1,8 +1,10 @@
 //! The account as its callers see it: one input after the other, and what came out.
 
+mod assign;
 mod at_risk;
 mod at_stop;
 mod back;
+mod buyback;
 mod cancels;
 mod changes;
 mod closing;
@@ -12,11 +14,14 @@ mod entries;
 mod exits;
 mod fills;
 mod flat;
+mod gap;
 mod held;
 mod hold;
 mod ids;
+mod imported;
 mod ladder;
 mod ledger;
+mod limit;
 mod lost;
 mod others;
 mod outage;
@@ -27,15 +32,18 @@ mod protection_change;
 mod raise;
 mod random;
 mod receipt;
+mod reconcile;
 mod restart;
 mod restore;
 mod sell_bound;
 mod settlement;
 mod shield;
+mod sync;
 mod timeout;
 mod trade;
 mod unknown;
 mod watch;
+mod which_end;
 mod window;
 
 use super::*;
@@ -80,6 +88,8 @@ const FEE_REPORT: i64 = 30 * 60_000 * MS;
 const CLOSE: i64 = 4 * 3_600_000 * MS;
 /// The time in which a venue may not have a new order in its lookup yet.
 const MIN_SETTLE: i64 = 60_000 * MS;
+/// The time between two questions for the positions.
+const RECONCILE: i64 = 5_000 * MS;
 /// The time that the broker has for its reports after an expiry.
 const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
 /// What the trade of a sell holds: more than any test sells.
@@ -257,6 +267,9 @@ struct Desk {
     set_by: i64,
     /// The questions that no test has answered yet, the oldest first.
     open: Vec<VenueQuery>,
+    /// After a start and a return the account waits for the venue. A test of something else has
+    /// none that answers.
+    syncs: bool,
 }
 
 /// The number in every question that the desk gives and in every answer that a test writes. The
@@ -310,8 +323,10 @@ fn number_to(report: &mut VenueReport) -> Option<(&mut QuestionNo, Kind, &Accoun
 
 impl Desk {
     fn new() -> Self {
+        let mut account = Account::new(ACCOUNT.parse().unwrap());
+        account.trades.sync.is_left_out = true;
         Self {
-            account: Account::new(ACCOUNT.parse().unwrap()),
+            account,
             journal: vec![],
             contract: CONTRACT,
             multiplier: 100,
@@ -351,6 +366,7 @@ impl Desk {
             timeouts: vec![(1, 300)],
             set_by: 0,
             open: vec![],
+            syncs: false,
         }
     }
 
@@ -476,8 +492,10 @@ impl Desk {
                 fee_report: ns(self.fee_report),
                 unknown_min_settle: ns(MIN_SETTLE),
                 settlement_report: ns(SETTLEMENT_REPORT),
+                reconcile: ns(RECONCILE),
             },
         };
+        self.account.trades.sync.is_left_out = !self.syncs;
         act(&mut self.account, &mut wiring)
     }
 
@@ -564,7 +582,8 @@ impl Desk {
         self.resume(restored)
     }
 
-    fn resume(&mut self, restored: Restored) -> Step {
+    fn resume(&mut self, mut restored: Restored) -> Step {
+        restored.account.trades.sync.is_left_out = !self.syncs;
         let ts_ns = TsNs(START + self.now + self.set_by);
         let mono_ns = MonoNs(self.now);
         let mut orders = restored.account.orders.clone();
@@ -622,6 +641,7 @@ impl Desk {
             identity: identity(number),
             wealth_plan: None,
             reservation: usd(0),
+            without_list: Some(false),
         };
         self.in_a_turn(|account, turn| {
             turn.record(Some(trade_id), Event::TradePlanned(planned.clone()))?;
@@ -649,6 +669,7 @@ impl Desk {
             terms: terms(Side::Sell, qty, 160),
             wealth_plan: None,
             reservation: usd(0),
+            without_list: false,
             expires_at: None,
         };
         self.in_a_turn(|account, turn| {
@@ -730,7 +751,7 @@ impl Desk {
         self.open.iter().any(is_it)
     }
 
-    /// The order sync asks for every order of the venue. No input does yet (M1-35).
+    /// Asks for every order of the venue, whatever the account needs.
     fn asks_for_all(&mut self) {
         self.in_a_turn(|_, turn| {
             turn.ask(|no, account| VenueQuery::Orders { no, account });

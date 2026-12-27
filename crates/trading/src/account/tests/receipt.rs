@@ -273,6 +273,7 @@ fn t_fsm_108_the_wait_for_the_fees_runs_from_the_last_time_that_it_was_flat() {
         cycle.desk.fees = Some(fee_table());
         assert_eq!(cycle.waits(minutes * 40), NOTHING);
         cycle.fills(1, "B2", 2, 400, 3);
+        cycle.is_whole(1, 12);
         cycle.exits(2);
         cycle.fills(3, "S2", -2, 420, 4);
         cycle.does(holds(2));
@@ -300,6 +301,9 @@ fn t_fsm_138_a_late_buy_and_its_sell_in_one_step_open_the_trade_again() {
         "asks",
     ];
     assert_eq!(cycle.does(history(late)), opened);
+    cycle.is_whole(1, 12);
+    assert_eq!(cycle.is_whole(2, 12), ["asks"]);
+    assert_eq!(cycle.does(holds(0)), NOTHING, "it was asked before");
     let flat = ["T1 FLAT_PENDING_FINAL", "R2.0 T1 PROVISIONAL 260 - 0 = 260"];
     assert_eq!(cycle.does(holds(0)), flat);
 }
@@ -367,6 +371,7 @@ fn an_estimate_waits_for_the_price_of_what_the_order_filled_before() {
     let mut cycle = Cycle::closed(10);
     cycle.desk.fees = Some(fee_table());
     cycle.fills(1, "B2", 2, 400, 3);
+    cycle.is_whole(1, 12);
     cycle.exits(2);
     cycle.fills(3, "S2", -2, 420, 4);
     let flat = ["T2 FLAT_PENDING_FINAL", "R2.0 T2 PROVISIONAL 40 - 0 = 40"];
@@ -453,6 +458,7 @@ fn an_estimate_counts_the_order_as_a_whole() {
     let mut cycle = Cycle::closed(10);
     cycle.desk.fees = Some(least_is_a_dollar);
     cycle.fills(1, "B2", 1, 400, 3);
+    cycle.is_whole(1, 11);
     cycle.exits(1);
     cycle.fills(3, "S2", -1, 420, 4);
     cycle.does(holds(0));
@@ -477,6 +483,7 @@ fn an_estimate_counts_the_order_as_a_whole() {
         });
         cycle.corrects(2, fill(1, "B1", corrected, 400, 1));
         cycle.fills(1, "B2", bought, 400, 3);
+        cycle.is_whole(1, corrected + bought);
         let held = corrected - 10 + bought;
         cycle.exits(u32::try_from(held).unwrap());
         cycle.fills(3, "S2", -held, 420, 4);
@@ -682,6 +689,9 @@ fn a_receipt_of_a_sell_before_its_buy_has_its_entry_and_its_exit() {
     let mut cycle = Cycle::closed(10);
     cycle.fills(2, "S2", -2, 420, 3);
     cycle.fills(1, "B2", 2, 400, 5);
+    cycle.is_whole(1, 12);
+    assert_eq!(cycle.is_whole(2, 12), ["asks"]);
+    assert_eq!(cycle.does(holds(0)), NOTHING, "it was asked before");
     cycle.does(holds(0));
     let figures = &cycle.issued[2].figures;
     let lot = ReceiptLot {
@@ -712,6 +722,7 @@ fn t_acc_012_an_execution_that_comes_back_brings_its_own_fees() {
         let mut cycle = Cycle::holding(10);
         cycle.desk.fees = has_table.then(fee_table);
         cycle.fills(1, "B2", 2, 400, 1);
+        cycle.is_whole(1, 12);
         cycle.corrects(2, fill(1, "B2", 0, 400, 1));
         // The order was over all the same (T-FSM-362).
         cycle.has_ended(1, 10);
@@ -722,6 +733,7 @@ fn t_acc_012_an_execution_that_comes_back_brings_its_own_fees() {
         assert_eq!(cycle.does(holds(0)).last().unwrap(), "T1 CLOSED_FINAL");
         let late = cycle.corrects(3, fill(1, "B2", 2, 400, 1));
         assert_eq!(late, ["T2 PLANNED after T1", "B2.3 T2", "T2 OPEN"]);
+        cycle.is_whole(1, 12);
         cycle.exits(2);
         cycle.fills(3, "S2", -2, 420, 3);
         cycle.pays("S2", 100);
@@ -791,6 +803,7 @@ fn t_acc_012_a_correction_of_the_quantity_after_the_end_goes_to_a_new_trade() {
     assert_eq!(paid, [line]);
 
     // Sold, it ends without a fee of its own for what was left of the correction.
+    cycle.is_whole(1, 13);
     cycle.exits(3);
     cycle.fills(3, "S2", -3, 430, 4);
     cycle.pays("S2", 100);

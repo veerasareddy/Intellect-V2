@@ -11,6 +11,7 @@ const MAIN_0001: &str = include_str!("../migrations/main/0001_journal_and_config
 const MAIN_0002: &str = include_str!("../migrations/main/0002_update_state.sql");
 const MAIN_0003: &str = include_str!("../migrations/main/0003_decisions_definitions_and_state.sql");
 const MAIN_0004: &str = include_str!("../migrations/main/0004_trades_orders_and_ledger.sql");
+const MAIN_0005: &str = include_str!("../migrations/main/0005_orders_of_unknown_purpose.sql");
 
 /// In the order of their numbers. The file holds in `user_version` how many it has.
 pub(crate) const MAIN: &[M] = &[
@@ -18,6 +19,7 @@ pub(crate) const MAIN: &[M] = &[
     M::up(MAIN_0002),
     M::up(MAIN_0003),
     M::up(MAIN_0004),
+    M::up(MAIN_0005),
 ];
 
 /// The connection of the journal writer, on a file that has every migration of this build. The
@@ -284,10 +286,16 @@ mod tests {
         }
         let of_0003 = "decisions trade_windows alert_inbox definitions definition_versions \
                        definition_refs evaluation_plans plan_members";
-        let of_0004 = "trades orders order_contract_refs native_order_ids native_host_ids \
-                       executions lots broker_positions allocations exposure_reservations \
-                       ledger_entries ledger_lines receipts shield_state config_receipts";
-        for (migration, tables) in [(MAIN_0003, of_0003), (MAIN_0004, of_0004)] {
+        let of_0004 = "trades order_contract_refs native_order_ids native_host_ids executions \
+                       lots broker_positions allocations ledger_entries ledger_lines receipts \
+                       shield_state config_receipts";
+        let of_0005 = "orders exposure_reservations";
+        let all = [
+            (MAIN_0003, of_0003),
+            (MAIN_0004, of_0004),
+            (MAIN_0005, of_0005),
+        ];
+        for (migration, tables) in all {
             for table in tables.split(' ') {
                 let statement = statement(&format!("CREATE TABLE {table} ("));
                 assert!(migration.contains(&statement), "{statement}");
@@ -573,6 +581,53 @@ mod tests {
         let error = migrate(&temp.file(), MAIN).unwrap_err();
         assert!(matches!(error, OpenError::Sqlite(_)), "{error}");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    /// The fifth migration builds two tables again. Every row of them, and every row that refers to
+    /// one, stands afterwards, and the references are still checked.
+    #[test]
+    fn the_orders_of_a_file_are_kept_when_their_table_is_built_again() {
+        let temp = Temp::new("orders");
+        let mut db = writable(Connection::open(temp.file()).unwrap()).unwrap();
+        let migrations = Migrations::from_slice(MAIN);
+        migrations.to_version(&mut db, 4).unwrap();
+        let fill = "\
+            INSERT INTO trades VALUES ('t', 'PAPER', 'ibkr', 'paper', 'D', NULL, 'o', 'p', NULL, \
+                NULL, NULL, NULL, NULL, NULL, 'SPX', 'SINGLE', 's', NULL, NULL, 1, NULL, NULL, \
+                NULL, NULL, NULL, 1); \
+            INSERT INTO allocations VALUES ('a', 'k', 't', NULL, 'SINGLE', 'p', 0, NULL, 'n', 0, \
+                0, 0); \
+            INSERT INTO orders VALUES ('1', 't', 'k', 'a', 'ENTRY', 'BUY', 'LMT', 3, '1.5', 's', \
+                1, '1.4', 5, 6, 'r', 'e', 'v', 'w'); \
+            INSERT INTO orders VALUES ('2', 't', 'k', 'a', 'EXIT', 'SELL', 'MKT', 2, NULL, 's', \
+                0, NULL, 7, 8, NULL, NULL, NULL, NULL); \
+            INSERT INTO order_contract_refs VALUES ('1', 'c', 'n', 1); \
+            INSERT INTO native_order_ids VALUES ('2', 'ibkr', 'paper', 'D', '7', '1', 'I'); \
+            INSERT INTO exposure_reservations VALUES ('1', 'a', '1', 'ENTRY_BUY', 3, 9, 'HELD');";
+        db.execute_batch(fill).unwrap();
+        let tables = [
+            "orders",
+            "order_contract_refs",
+            "native_order_ids",
+            "exposure_reservations",
+        ];
+        let all = |db: &Connection| tables.map(|table| rows(db, table));
+        let before = all(&db);
+
+        migrations.to_version(&mut db, 5).unwrap();
+        assert_eq!(all(&db), before);
+        assert_eq!(rows(&db, "pragma_foreign_key_check"), [[]; 0]);
+        for table in tables.iter().skip(1) {
+            let sql = format!("UPDATE {table} SET order_id = '3'");
+            let message = refused(&db, &sql, []);
+            assert!(message.starts_with("FOREIGN KEY"), "{table}: {message}");
+        }
+        for (table, column) in [("orders", "role"), ("exposure_reservations", "kind")] {
+            let set = |value| format!("UPDATE {table} SET {column} = '{value}'");
+            assert!(db.execute(&set("UNKNOWN"), []).unwrap() > 0);
+            let message = refused(&db, &set("OTHER"), []);
+            assert!(message.starts_with("CHECK"), "{table}: {message}");
+        }
     }
 
     #[test]

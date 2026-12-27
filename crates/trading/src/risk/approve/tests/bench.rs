@@ -7,7 +7,7 @@ use intellect_core::contract::{
     Deliverable, ExerciseStyle, Holding, SeriesTimes, Settlement, TickTier,
 };
 use intellect_core::definition::DefinitionVersion;
-use intellect_core::enums::Shield;
+use intellect_core::enums::{Shield, Side};
 use intellect_core::event::Record;
 use intellect_core::fees::{Band, Charge, Rate};
 use intellect_core::id::{EventId, SeededIds};
@@ -19,9 +19,10 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::MonoNs;
 use intellect_core::trading_types::{
-    Delivery, ExecutionReport, ExpiryOutcome, ExpiryReport, FeeReport, NativeOrderIdentity,
-    OrderClass, OrderLookup, OrderReport, ReplaceMode, ReportedContract, ReportedIds,
-    ReportedStatus, ReportedTerms, VenueCapabilities, VenueReport,
+    ConnectionChange, Delivery, ExecutionReport, ExpiryOutcome, ExpiryReport, FeeReport,
+    NativeOrderIdentity, OrderClass, OrderLookup, OrderReport, PositionReport, ReplaceMode,
+    ReportedContract, ReportedIds, ReportedStatus, ReportedTerms, VenueCapabilities, VenueQuery,
+    VenueReport,
 };
 use std::ops::{Deref, DerefMut};
 pub(super) use std::time::Duration;
@@ -595,6 +596,57 @@ impl Bench {
         }
     }
 
+    /// The venue of the first account signs in and answers what it is asked: every sell that has
+    /// not ended works there, it holds so much for each of these orders, and nothing else filled.
+    pub(super) fn signs_in(&mut self, held: &[(OrderId, i64)]) {
+        let account = self.seats[0].account.named().clone();
+        let change = ConnectionChange::SignedIn;
+        let venue = account.venue();
+        let said = |report| What::Report(Box::new(report));
+        let asked = self.step(0, said(VenueReport::Connection { venue, change }));
+        let sells = self.orders.iter().filter(|it| {
+            let order = self.seats[0].account.order(it.order_id);
+            it.terms.side == Side::Sell && order.is_some_and(|order| order.open_qty() > 0)
+        });
+        let works = |it: &OrderCreated| {
+            let order = self.seats[0].account.order(it.order_id).unwrap();
+            self.report(
+                it.order_id,
+                ReportedStatus::Working,
+                order.filled_qty().into(),
+            )
+        };
+        let orders: Vec<_> = sells.map(works).collect();
+        let positions = held.iter().map(|(order_id, qty)| PositionReport {
+            contract: reported(&self.order(*order_id)),
+            qty: Qty::new(*qty),
+            avg_cost: None,
+        });
+        let positions: Vec<_> = positions.collect();
+        for query in asked.queries {
+            let answer = match query {
+                VenueQuery::Orders { no, account } => VenueReport::Orders {
+                    answer_to: no,
+                    account,
+                    orders: orders.clone(),
+                },
+                VenueQuery::Positions { no, account } => VenueReport::Positions {
+                    answer_to: Some(no),
+                    account,
+                    positions: positions.clone(),
+                },
+                VenueQuery::Executions { no, account, since } => VenueReport::Executions {
+                    answer_to: no,
+                    account,
+                    since,
+                    executions: vec![],
+                },
+                VenueQuery::Order { .. } | VenueQuery::AccountSummary(_) => continue,
+            };
+            self.step(0, said(answer));
+        }
+    }
+
     /// The order works at its venue.
     pub(super) fn enters(&mut self, asked: Asked, book: Book) -> OrderCreated {
         let (order_id, record) = self.creates(asked, book);
@@ -938,6 +990,7 @@ fn with_wiring<T>(
             fee_report: hour,
             unknown_min_settle: hour,
             settlement_report: hour,
+            reconcile: hour,
         },
     };
     act(&mut wiring)

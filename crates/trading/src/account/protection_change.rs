@@ -210,7 +210,7 @@ pub(super) fn change(
     let terms = (new.terms.qty.saturating_add(filled), new.terms.price);
     let mark = match new.purpose {
         OrderPurpose::Protect(mark) => Some(mark),
-        OrderPurpose::Entry | OrderPurpose::Exit(_) => None,
+        OrderPurpose::Entry | OrderPurpose::Exit(_) | OrderPurpose::Unknown => None,
     };
     // What the input asked for has its own answer.
     let answer = turn.step.refused.take();

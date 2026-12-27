@@ -221,7 +221,7 @@ fn scenario_26_the_connection_breaks_in_the_middle_of_a_change() {
                 run.fault(call, way);
             }
             run.fill(entry, 300, "4.00");
-            run.is_cut_off(10 * SECOND);
+            run.is_cut_off_for(10 * SECOND, |_| {});
             run.settle();
             assert_eq!(run.resting(Side::Sell), at_target(500), "{way:?}");
         }

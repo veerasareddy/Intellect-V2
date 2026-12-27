@@ -741,8 +741,11 @@ impl Row<'_> {
             (EventType::ProtectionChanged, 2) => {
                 decoded(kind, &with_a_time_that_can_lack(self.payload)?)?
             }
-            // It ends before the word that its excursion is whole, so it is not.
-            (EventType::ShieldStateChanged, 1) => decoded(kind, &[self.payload, &[0]].concat())?,
+            // The one of a shield ends before the word that its excursion is whole, so it is not.
+            // The one of an order ends before the word on the list, so nobody recorded that.
+            (EventType::ShieldStateChanged | EventType::OrderCreated, 1) => {
+                decoded(kind, &[self.payload, &[0]].concat())?
+            }
             _ => decoded(kind, self.payload)?,
         };
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
@@ -934,8 +937,10 @@ impl std::error::Error for JournalError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projection::testing::trading::created;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, OwnerProfileChanged, Stream, WaitsFor,
+        ConfigCause, ConfigChange, ConfigVersionApplied, OrderCreated, OwnerProfileChanged, Stream,
+        WaitsFor,
     };
     use intellect_core::id::CommandId;
     use intellect_core::trading_types::ProtectionState;
@@ -1492,6 +1497,46 @@ mod tests {
         // Computed outside this program, from the wire format of `postcard` and the polynomial.
         assert_eq!(row(Some(&id), None), 0xbcc3_eb99);
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
+    }
+
+    /// ADR-0057: an order from before the word on the list does not say that the list was there.
+    #[test]
+    fn a_record_of_an_order_of_the_first_version_says_nothing_about_the_list() {
+        let id = uuid(1);
+        let read = |schema_version, payload: &[u8]| {
+            let row = Row {
+                seq: 1,
+                event_id: &id,
+                stream: "acct:sim:SIM1:paper",
+                stream_seq: 1,
+                event_type: 4,
+                schema_version,
+                ts_ns: 1_000,
+                mono_ns: -5,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[9; 32],
+                payload,
+            };
+            row.record().map(|record| record.event)
+        };
+        let of = |without_list| {
+            Event::OrderCreated(OrderCreated {
+                without_list,
+                ..created()
+            })
+        };
+        for (known, word) in [
+            (None, &b"\x00"[..]),
+            (Some(false), b"\x01\x00"),
+            (Some(true), b"\x01\x01"),
+        ] {
+            let today = encoded(&of(known)).unwrap();
+            let first = today.strip_suffix(word).unwrap();
+            assert_eq!(read(2, &today), Ok(of(known)));
+            assert_eq!(read(1, first), Ok(of(None)));
+            assert!(matches!(read(2, first), Err(RecordError::Payload(_))));
+        }
     }
 
     /// 10 §2: a record of a shield from before the word that its excursion is whole does not say

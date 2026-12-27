@@ -8,6 +8,7 @@ use super::hold::{among_all, under};
 use super::ladder::{no_record, rejected};
 use super::protection::{EXIT, manual_of};
 use super::random::Rng;
+use super::sync::connection;
 use super::timeout::that_waits;
 use super::trade::{fill, history, holds};
 use super::*;
@@ -26,13 +27,18 @@ struct Rules {
     in_doubt: bool,
     /// The trades with a target are of a strategy, which gives its entries a few seconds to fill.
     times_out: bool,
+    /// Its answers get lost, come twice and overtake each other, and the link breaks.
+    is_unreliable: bool,
     /// The owner sells beside the engine.
     owner: bool,
-    /// The venue rejects sells and changes and ends sells by itself, the connection breaks, and at
-    /// times nothing takes a record.
+    /// The venue rejects sells and changes and ends sells by itself, the link breaks, and at times
+    /// nothing takes a record.
     refuses: bool,
     /// It rejects nearly every sell.
     is_stubborn: bool,
+    /// The owner cancels or lowers sells of the engine at the broker and sells the contracts, most
+    /// of all while the link is away.
+    meddles: bool,
     mode: ReplaceMode,
 }
 
@@ -43,9 +49,11 @@ const fn rules(number: u64) -> Rules {
         restarts: number & 2 > 0,
         in_doubt: number & 4 > 0,
         times_out: false,
+        is_unreliable: false,
         owner: true,
         refuses: false,
         is_stubborn: false,
+        meddles: false,
         mode: ReplaceMode::CancelThenPlace,
     }
 }
@@ -109,6 +117,8 @@ struct Heard {
     /// What it sells in all: its quantity, and what had filled when it has ended.
     whole: i64,
     booked: i64,
+    /// The number of the word that said so, by when the broker spoke it.
+    by: u64,
 }
 
 struct Run {
@@ -119,7 +129,8 @@ struct Run {
     executions: Vec<ExecutionReport>,
     commands: VecDeque<VenueCommand>,
     /// On their way to the engine.
-    words: VecDeque<VenueReport>,
+    words: VecDeque<(u64, VenueReport)>,
+    spoken: u64,
     fills: VecDeque<ExecutionReport>,
     /// The records whose command has not left.
     held: VecDeque<EventId>,
@@ -136,6 +147,10 @@ struct Run {
     said: BTreeMap<TradeId, ProtectionChanged>,
     /// The first thing that was wrong while a step was read.
     wrong: Option<String>,
+    /// What the owner has sold since the link was back. The engine cannot know it at once.
+    sold_since: i64,
+    /// Only the first trade buys, so that nothing but its own sells are on what is held.
+    is_alone: bool,
     is_calm: bool,
     /// What has happened that a run without it would not prove.
     seen: BTreeSet<&'static str>,
@@ -152,6 +167,7 @@ impl Run {
             executions: Vec::new(),
             commands: VecDeque::new(),
             words: VecDeque::new(),
+            spoken: 0,
             fills: VecDeque::new(),
             held: VecDeque::new(),
             made: Vec::new(),
@@ -163,10 +179,13 @@ impl Run {
             rows: BTreeMap::new(),
             said: BTreeMap::new(),
             wrong: None,
+            sold_since: 0,
+            is_alone: false,
             is_calm: false,
             seen: BTreeSet::new(),
             trace: Vec::new(),
         };
+        run.is_alone = rules.meddles && run.rng.chance(50);
         run.desk.reads_back = false;
         run.desk.capabilities.replace_mode = rules.mode;
         let seconds = if rules.times_out {
@@ -175,6 +194,8 @@ impl Run {
             0
         };
         run.desk.timeouts = vec![(1, seconds)];
+        run.desk.syncs = true;
+        run.does(connection(ConnectionChange::SignedIn));
         for has_target in [true, !rules.exits] {
             let bought = if rules.times_out && has_target {
                 that_waits(20, seconds)
@@ -266,18 +287,31 @@ impl Run {
             }
         }
         self.commands.extend(step.commands);
-        for query in &step.queries {
-            let answer = match query {
+        // The desk keeps the number of each question, which the answer needs when it comes late.
+        let from = self.desk.open.len() - step.queries.len();
+        let asked = self.desk.open[from..].to_vec();
+        for mut query in asked {
+            let answer = match &query {
                 VenueQuery::Order { order, .. } => self.word_on(order.order_id),
                 VenueQuery::Orders { .. } => self.list(),
-                VenueQuery::Executions { .. } => history(self.executions.clone()),
+                VenueQuery::Executions { since, .. } => self.history(*since),
                 VenueQuery::Positions { .. } => holds(self.long()),
                 query => panic!("{query:?}"),
             };
-            let What::Report(answer) = answer else {
+            let What::Report(mut answer) = answer else {
                 panic!("{answer:?}");
             };
-            self.tells(*answer);
+            *number_to(&mut answer).unwrap().0 = *number_in(&mut query).0;
+            // One of them gets lost, and another one comes twice.
+            if self.rules.is_unreliable && self.rng.chance(10) {
+                self.seen.insert("an answer was lost");
+                continue;
+            }
+            if self.rules.is_unreliable && self.rng.chance(10) {
+                self.speaks((*answer).clone());
+                self.seen.insert("an answer came twice");
+            }
+            self.speaks(*answer);
         }
     }
 
@@ -353,9 +387,40 @@ impl Run {
 
     // The broker.
 
-    fn tells(&mut self, word: VenueReport) {
-        if self.desk.connected {
-            self.words.push_back(word);
+    fn speaks(&mut self, word: VenueReport) {
+        self.spoken += 1;
+        self.words.push_back((self.spoken, word));
+    }
+
+    /// The executions since then, as the broker dates them.
+    fn history(&self, since: TsNs) -> What {
+        let all = self.executions.iter();
+        let is_new = |it: &&ExecutionReport| it.venue_ts.is_none_or(|at| at.0 >= since.0);
+        history(all.filter(is_new).cloned().collect())
+    }
+
+    /// The link is gone, and with it everything that was on its way.
+    fn is_cut_off(&mut self) {
+        self.trace.push("the link is lost".to_owned());
+        while !self.commands.is_empty() && self.rng.chance(60) {
+            self.command_arrives();
+        }
+        self.commands.clear();
+        self.words.clear();
+        self.fills.clear();
+        self.desk.connected = false;
+        self.seen.insert("the link was lost");
+        self.does(connection(ConnectionChange::Lost));
+    }
+
+    fn is_back(&mut self) {
+        if !self.desk.connected {
+            self.trace.push("the link is back".to_owned());
+            self.words.clear();
+            self.fills.clear();
+            self.desk.connected = true;
+            self.sold_since = 0;
+            self.does(connection(ConnectionChange::SignedIn));
         }
     }
 
@@ -399,31 +464,6 @@ impl Run {
         self.says(place);
     }
 
-    /// The connection breaks, or is there again.
-    fn connection(&mut self, change: ConnectionChange) {
-        let is_there = change == ConnectionChange::SignedIn;
-        if self.desk.connected == is_there {
-            return;
-        }
-        // Nobody knows what of this has arrived.
-        while !self.commands.is_empty() {
-            if self.refuses(50) {
-                self.commands.pop_front();
-            }
-            self.command_arrives();
-        }
-        self.words.clear();
-        self.fills.clear();
-        self.desk.connected = is_there;
-        self.trace.push(format!("connected: {is_there}"));
-        let venue = VenueId::Ibkr;
-        self.does(heard(VenueReport::Connection { venue, change }));
-        if is_there {
-            self.compares();
-            self.seen.insert("the connection was lost");
-        }
-    }
-
     fn long(&self) -> i64 {
         let signed = |it: &Placed| i64::from(it.filled) * if it.sells() { -1 } else { 1 };
         self.at_broker.iter().map(signed).sum()
@@ -446,13 +486,13 @@ impl Run {
 
     fn says(&mut self, place: usize) {
         let report = self.shows(&self.at_broker[place]);
-        self.tells(VenueReport::Order(report));
+        self.speaks(VenueReport::Order(report));
     }
 
     /// The same, with another word on how the order stands.
     fn says_that(&mut self, place: usize, status: ReportedStatus) {
         let report = self.shows(&self.at_broker[place]);
-        self.tells(VenueReport::Order(OrderReport { status, ..report }));
+        self.speaks(VenueReport::Order(OrderReport { status, ..report }));
     }
 
     /// The answer to a question for one order. What has left is there by then.
@@ -508,6 +548,9 @@ impl Run {
         };
         self.trace
             .push(format!("fills {:?}", self.at_broker[place]));
+        if self.at_broker[place].order_id.is_none() {
+            self.sold_since += i64::from(qty);
+        }
         self.executions.push(execution.clone());
         if self.desk.connected {
             self.fills.push_back(execution);
@@ -533,6 +576,7 @@ impl Run {
                     by_venue: false,
                 });
                 let place = self.at_broker.len() - 1;
+                self.is_within_what_is_there();
                 let is_refused = if self.rules.is_stubborn {
                     // Also in the calm at the end.
                     self.rng.chance(90)
@@ -580,7 +624,68 @@ impl Run {
         }
     }
 
+    /// A sell that arrives finds what it sells, whatever the owner did before the link was back.
+    fn is_within_what_is_there(&mut self) {
+        let own = self.at_broker.iter();
+        let own = own.filter(|it| it.sells() && it.order_id.is_some());
+        let own: i64 = own.map(|it| i64::from(it.left())).sum();
+        let is_new_sell = self.at_broker.last().is_some_and(Placed::sells);
+        // What has been bought without a word to the engine is no reason for a sell.
+        let known = |it: &&ExecutionReport| {
+            it.side == Side::Sell || self.booked.contains(it.key.native_exec_id())
+        };
+        let signed = |it: &ExecutionReport| match it.side {
+            Side::Buy => it.qty.get(),
+            Side::Sell => -it.qty.get(),
+        };
+        let long: i64 = self.executions.iter().filter(known).map(signed).sum();
+        let there = long + self.sold_since;
+        if self.rules.meddles && is_new_sell && own > there {
+            self.wrong = Some(format!("OVERSOLD by a new one: {own}>{there}"));
+        }
+    }
+
     // The owner at the broker.
+
+    /// Takes contracts from a sell of the engine and sells them at the market.
+    fn meddles(&mut self) {
+        let is_open = |it: &Placed| it.order_id.is_some() && it.sells() && it.left() > 0;
+        let places = 0..self.at_broker.len();
+        let open: Vec<_> = places.filter(|it| is_open(&self.at_broker[*it])).collect();
+        if open.is_empty() {
+            return;
+        }
+        let place = self.rng.one_of(&open);
+        let left = self.at_broker[place].left();
+        let taken = self.rng.qty(left);
+        let it = &mut self.at_broker[place];
+        if taken == left || self.rng.chance(50) {
+            it.status = ReportedStatus::Cancelled;
+            it.by_venue = true;
+        } else {
+            it.terms.qty = NonZeroU32::new(it.terms.qty.get() - taken).unwrap();
+        }
+        self.trace.push(format!("the owner takes {taken}: {it:?}"));
+        self.seen.insert(if self.desk.connected {
+            "the owner took from a sell of the engine"
+        } else {
+            "the owner took from one while the link was away"
+        });
+        self.says(place);
+        let number = 500 + u32::try_from(self.at_broker.len()).unwrap();
+        self.at_broker.push(Placed {
+            number,
+            order_id: None,
+            terms: terms(Side::Sell, taken, 160),
+            filled: 0,
+            status: ReportedStatus::Working,
+            by_venue: false,
+        });
+        let place = self.at_broker.len() - 1;
+        while self.at_broker[place].left() > 0 && self.long() > 0 {
+            self.fills(place);
+        }
+    }
 
     fn owner(&mut self) {
         let is_open = |it: &Placed| it.order_id.is_none() && it.left() > 0;
@@ -626,10 +731,29 @@ impl Run {
 
     // What the engine is told.
 
-    fn hears(&mut self, word: VenueReport) {
+    /// The next one, or with a broker of the unreliable kind any of them. What it says by itself
+    /// about its orders stays in its order.
+    fn hears_a_word(&mut self) {
+        let is_told = |(_, it): &(u64, VenueReport)| matches!(it, VenueReport::Order(_));
+        let mut at = match self.words.len() {
+            0 => return,
+            many if self.rules.is_unreliable => self.rng.below(many),
+            _ => 0,
+        };
+        if is_told(&self.words[at]) {
+            at = self.words.iter().position(is_told).unwrap();
+        }
+        if at > 0 {
+            self.seen.insert("a later word came first");
+        }
+        let (by, word) = self.words.remove(at).unwrap();
+        self.hears(by, word);
+    }
+
+    fn hears(&mut self, by: u64, word: VenueReport) {
         match &word {
-            VenueReport::Order(report) => self.notes(report),
-            VenueReport::Orders { orders, .. } => orders.iter().for_each(|it| self.notes(it)),
+            VenueReport::Order(report) => self.notes(by, report),
+            VenueReport::Orders { orders, .. } => orders.iter().for_each(|it| self.notes(by, it)),
             VenueReport::Execution(execution) => self.books(execution),
             VenueReport::Executions { executions, .. } => {
                 executions.iter().for_each(|it| self.books(it));
@@ -640,7 +764,7 @@ impl Run {
         self.does(heard(word));
     }
 
-    fn notes(&mut self, report: &OrderReport) {
+    fn notes(&mut self, by: u64, report: &OrderReport) {
         if report.order_id.is_some() {
             return;
         }
@@ -648,7 +772,10 @@ impl Run {
         let qty = report.terms.as_ref().unwrap().qty.get();
         let works = report.status == ReportedStatus::Working;
         let known = self.heard.entry(number_of(&report.ids)).or_default();
-        known.whole = if works { qty } else { filled };
+        if by > known.by {
+            known.whole = if works { qty } else { filled };
+            known.by = by;
+        }
     }
 
     fn books(&mut self, execution: &ExecutionReport) {
@@ -670,6 +797,11 @@ impl Run {
         let share = self.desk.account.trades.ledger.get(trade_id).unwrap();
         let room = bound.room(share, EXIT, None);
         if !self.rules.exits || room <= 0 || bound.overlap(&share.id.exposure).is_some() {
+            return;
+        }
+        // The ladder waits for the position before it decides one.
+        let trades = &self.desk.account.trades;
+        if self.rules.meddles && trades.protection_waits(&share.id.exposure).is_some() {
             return;
         }
         let qty = self.rng.qty(room.try_into().unwrap());
@@ -698,8 +830,9 @@ impl Run {
         }
         let step = self.desk.restart();
         self.reads(step);
-        self.compares();
         self.seen.insert("a restart");
+        self.desk.connected = false;
+        self.is_back();
     }
 
     /// An end that the engine has not heard of yet still counts after that.
@@ -714,23 +847,13 @@ impl Run {
         }
     }
 
-    /// The comparison after a restart or a lost connection asks for both (M1-35).
-    fn compares(&mut self) {
-        self.desk.asks_for_all();
-        for answer in [history(self.executions.clone()), self.list()] {
-            let What::Report(answer) = answer else {
-                panic!("{answer:?}");
-            };
-            self.tells(*answer);
-        }
-    }
-
     /// What only happens at a venue that refuses.
     fn goes_wrong(&mut self) {
         match self.rng.below(8) {
             0..=3 => self.ends_one(),
-            4 => self.connection(ConnectionChange::Lost),
-            5..=6 => self.connection(ConnectionChange::SignedIn),
+            4..=6 if !self.desk.connected => self.is_back(),
+            4 => self.is_cut_off(),
+            5..=6 => {}
             _ => {
                 self.desk.can_record = !self.desk.can_record;
                 let takes = self.desk.can_record;
@@ -741,17 +864,24 @@ impl Run {
     }
 
     fn acts(&mut self) {
+        let often = if self.desk.connected { 3 } else { 40 };
+        if self.rules.meddles && self.rng.chance(often) {
+            return self.meddles();
+        }
         if self.refuses(12) {
             return self.goes_wrong();
         }
         match self.rng.below(20) {
             0..=1 => {
                 let entry = self.rng.below(2);
-                self.fills(entry);
+                if !(self.is_alone && entry == 1) {
+                    self.fills(entry);
+                }
             }
             2..=3 => {
                 let place = self.rng.below(self.at_broker.len());
-                if self.at_broker[place].order_id.is_some() {
+                let is_idle = self.is_alone && place == 1;
+                if self.at_broker[place].order_id.is_some() && !is_idle {
                     self.fills(place);
                 }
             }
@@ -761,14 +891,11 @@ impl Run {
                 }
             }
             6..=8 => self.command_arrives(),
-            9..=11 => {
-                if let Some(word) = self.words.pop_front() {
-                    self.hears(word);
-                }
-            }
+            9..=13 if !self.desk.connected => {}
+            9..=11 => self.hears_a_word(),
             12..=13 => {
                 if let Some(execution) = self.fills.pop_front() {
-                    self.hears(VenueReport::Execution(execution));
+                    self.hears(0, VenueReport::Execution(execution));
                 }
             }
             14..=16 => {
@@ -781,6 +908,13 @@ impl Run {
                 self.passes(time);
             }
             18 => self.exits(),
+            _ if self.rules.is_unreliable && self.rng.chance(50) => {
+                if self.desk.connected {
+                    self.is_cut_off();
+                } else {
+                    self.is_back();
+                }
+            }
             _ => {
                 if self.rules.restarts && self.rng.chance(25) {
                     self.restarts();
@@ -810,9 +944,9 @@ impl Run {
         for time in times {
             loop {
                 if let Some(execution) = self.fills.pop_front() {
-                    self.hears(VenueReport::Execution(execution));
-                } else if let Some(word) = self.words.pop_front() {
-                    self.hears(word);
+                    self.hears(0, VenueReport::Execution(execution));
+                } else if let Some((by, word)) = self.words.pop_front() {
+                    self.hears(by, word);
                 } else if let Some(record) = self.held.pop_front() {
                     self.does(What::Release(record));
                 } else if !self.commands.is_empty() {
@@ -870,15 +1004,32 @@ impl Run {
             .map_or(0, |share| share.held())
     }
 
+    /// What the orders of the engine have bought and not sold, by the executions that have reached
+    /// it, and what the owner has sold of that. The owner can sell more when a purchase has not
+    /// reached it: that part was never of the engine.
+    fn held_and_sold(&self) -> (i64, i64) {
+        let known = |it: &&ExecutionReport| self.booked.contains(it.key.native_exec_id());
+        let all = self.executions.iter().filter(known);
+        all.fold((0, 0), |(held, sold): (i64, i64), it| {
+            let qty = it.qty.get();
+            match it.side {
+                Side::Buy => (held + qty, sold),
+                Side::Sell if number_of(&it.ids) < 500 => (held - qty, sold),
+                Side::Sell => (held, sold + qty.min((held - sold).max(0))),
+            }
+        })
+    }
+
     /// Two bounds, for each trade and for the contract, each judged as 13 §1 writes it.
     fn check(&mut self) -> Result<(), String> {
         if let Some(wrong) = self.wrong.take() {
             return Err(wrong);
         }
-        // Where nobody sells but the engine, the count of the broker itself is the bound.
+        // Until the owner sells there, the count of the broker itself is the bound.
         let own = self.at_broker.iter().filter(|it| it.sells());
         let own: i64 = own.map(|it| i64::from(it.left())).sum();
-        if !self.rules.owner && own > self.long() {
+        let is_alone_there = self.at_broker.iter().all(|it| it.order_id.is_some());
+        if is_alone_there && own > self.long() {
             return Err(format!("OVERSOLD at the broker: {own}>{}", self.long()));
         }
         let fresh = std::mem::take(&mut self.fresh);
@@ -888,7 +1039,6 @@ impl Run {
             .values()
             .map(|it| (it.whole - it.booked).max(0))
             .sum();
-        let sold: i64 = self.heard.values().map(|it| it.booked).sum();
         let unsure: i64 = sells
             .iter()
             .filter(|it| it.is_unsure)
@@ -896,7 +1046,8 @@ impl Run {
             .sum();
         // What nobody can tell from an order of the engine is that order until somebody can.
         let doubt = if self.rules.in_doubt { unsure } else { 0 };
-        let mut bounds = vec![(None, self.held_by(0) + self.held_by(1), resting + sold)];
+        let (held, sold) = self.held_and_sold();
+        let mut bounds = vec![(None, held, resting + sold)];
         bounds.extend((0..2).map(|trade| (Some(trade), self.held_by(trade), resting)));
         for (trade, held, others) in bounds {
             let own = sells
@@ -938,7 +1089,8 @@ impl Run {
     fn comes_to_rest(&mut self) -> Result<(), String> {
         self.is_calm = true;
         self.desk.can_record = true;
-        self.connection(ConnectionChange::SignedIn);
+        self.rules.is_unreliable = false;
+        self.is_back();
         self.is_still_right();
         self.is_quiet(&[RUNG_INTERVAL; 8]);
         self.is_quiet(&[MIN_SETTLE, MIN_SETTLE]);
@@ -965,8 +1117,14 @@ impl Run {
         if self.rules.times_out && entry.left() > 0 {
             return Err(format!("STILL BUYS after its time: {entry:?}"));
         }
-        let of_the_first = self.open_sells().into_iter().filter(|it| it.trade == 0);
-        let covered: i64 = of_the_first.map(|it| it.open).sum();
+        // The engine counts one that the owner has lowered with what it was for.
+        let is_of_the_first = |it: &&Placed| {
+            let mut made = self.made.iter();
+            made.any(|(order_id, trade)| it.order_id == Some(*order_id) && *trade == 0)
+        };
+        let of_the_first = self.at_broker.iter().filter(|it| it.sells());
+        let of_the_first = of_the_first.filter(is_of_the_first);
+        let covered: i64 = of_the_first.map(|it| i64::from(it.left())).sum();
         let elsewhere = own - covered;
         let share = self.desk.account.trades.ledger.get(self.trades[0]).unwrap();
         let room = (long - elsewhere).min(share.held()) - others;
@@ -983,7 +1141,10 @@ impl Run {
             return Ok(());
         }
         if covered < wanted {
-            return Err(format!("UNCOVERED {covered}, room {room}, kept {kept}"));
+            let says = self.said.get(&self.trades[0]);
+            return Err(format!(
+                "UNCOVERED {covered}, room {room}, kept {kept}: {says:?}"
+            ));
         }
         Ok(())
     }
@@ -1038,13 +1199,12 @@ const FOUND: [u64; 6] = [
 ];
 
 /// What has happened in all of these runs, when nothing broke.
-fn runs(times_out: bool) -> BTreeSet<&'static str> {
-    let of_the_seed = |seed| Rules {
-        times_out,
-        ..rules(seed % 8)
-    };
-    let all = (0..320).chain(FOUND);
-    all.flat_map(|seed| one_run(seed, of_the_seed(seed)))
+fn runs(
+    seeds: impl Iterator<Item = u64>,
+    of_the_seed: impl Fn(u64) -> Rules,
+) -> BTreeSet<&'static str> {
+    seeds
+        .flat_map(|seed| one_run(seed, of_the_seed(seed)))
         .collect()
 }
 
@@ -1055,7 +1215,7 @@ fn one_run(seed: u64, rules: Rules) -> BTreeSet<&'static str> {
         run.check().err()
     });
     if let Some(broken) = broken.or_else(|| run.comes_to_rest().err()) {
-        let from = run.trace.len().saturating_sub(60);
+        let from = run.trace.len().saturating_sub(400);
         let trace = run.trace[from..].join("\n");
         panic!("{trace}\n{broken} in run {seed} with {:?}", run.rules);
     }
@@ -1076,7 +1236,59 @@ const EXPECTED: [&str; 9] = [
 
 #[test]
 fn t_prt_015_no_run_leaves_more_sells_than_contracts() {
-    assert_eq!(runs(false), BTreeSet::from(EXPECTED));
+    let seeds = (0..640).chain(FOUND);
+    assert_eq!(runs(seeds, |it| rules(it % 8)), BTreeSet::from(EXPECTED));
+}
+
+/// How many seeds, and from which on: `SEEDS="40000 0"`.
+fn seeds(usual: u64) -> std::ops::Range<u64> {
+    let asked = std::env::var("SEEDS").unwrap_or_default();
+    let mut asked = asked.split(' ').map(str::parse);
+    let mut next = |other| asked.next().and_then(Result::ok).unwrap_or(other);
+    let (many, from) = (next(usual), next(0));
+    from..from + many
+}
+
+const UNRELIABLE: [&str; 4] = [
+    "a later word came first",
+    "an answer came twice",
+    "an answer was lost",
+    "the link was lost",
+];
+
+/// The list, the position and the executions get lost, come twice and overtake each other, and the
+/// link breaks at any moment (08 §Venue connection).
+#[test]
+fn no_answer_that_is_late_lost_or_told_twice_sells_too_much() {
+    let mut expected = BTreeSet::from(EXPECTED);
+    expected.extend(UNRELIABLE);
+    // The last one has found a fault.
+    let seeds = seeds(320).chain([22_401]);
+    let of_the_seed = |seed| Rules {
+        is_unreliable: true,
+        ..rules(seed % 8)
+    };
+    assert_eq!(runs(seeds, of_the_seed), expected);
+}
+
+const MEDDLED: [&str; 2] = [
+    "the owner took from a sell of the engine",
+    "the owner took from one while the link was away",
+];
+
+/// The owner cancels or lowers a sell of the engine at the broker and sells its contracts. The word
+/// about the sell can come before the position.
+#[test]
+fn what_the_owner_takes_from_a_sell_is_not_sold_once_more() {
+    let mut expected = BTreeSet::from(EXPECTED);
+    expected.extend(UNRELIABLE);
+    expected.extend(MEDDLED);
+    let of_the_seed = |seed| Rules {
+        is_unreliable: true,
+        meddles: true,
+        ..rules(seed % 8)
+    };
+    assert_eq!(runs(seeds(640), of_the_seed), expected);
 }
 
 /// The entries of a strategy end at any moment, with any part filled. What has filled keeps its
@@ -1088,27 +1300,49 @@ fn the_time_of_an_entry_leaves_every_filled_part_with_its_sell() {
         "the time of an entry was over after a part of it",
         "the time of an entry was over before any fill",
     ]);
-    assert_eq!(runs(true), expected);
+    let seeds = (0..640).chain(FOUND);
+    let of_the_seed = |seed| Rules {
+        times_out: true,
+        ..rules(seed % 8)
+    };
+    assert_eq!(runs(seeds, of_the_seed), expected);
 }
 
 /// Every order of fill, cancel, answer, refusal and lost connection while a sell changes or is lost
 /// (T-FSM-047, 056, 147 to 150, 258 to 263, 307).
 #[test]
 fn t_prt_015_a_lost_or_changing_sell_leaves_no_gap_without_a_name() {
-    let all = 0..640;
-    let seen: BTreeSet<_> = all.flat_map(|seed| one_run(seed, refusing(seed))).collect();
     let mut expected = BTreeSet::from(EXPECTED);
-    // Too rare here. The runs above have it.
+    expected.extend(REFUSING);
+    assert_eq!(runs(0..640, refusing), expected);
+}
+
+const REFUSING: [&str; 7] = [
+    "a change was refused",
+    "a fill came before the change",
+    "a sell waits after its quick tries",
+    "a sell was changed in place",
+    "a sell was rejected for good",
+    "the link was lost",
+    "the venue has ended a sell",
+];
+
+/// Both together: a try, a change or its answer is lost with the link, and the answers after its
+/// return come late, twice, in another order or not at all.
+#[test]
+fn t_prt_015_a_sell_is_lost_or_changes_while_the_answers_are_late() {
+    let mut expected = BTreeSet::from(EXPECTED);
     expected.remove("the oldest one stays");
-    expected.extend([
-        "a change was refused",
-        "a fill came before the change",
-        "a sell waits after its quick tries",
-        "a sell was changed in place",
-        "a sell was rejected for good",
-        "the connection was lost",
-        "the venue has ended a sell",
-    ]);
+    expected.extend(REFUSING);
+    expected.extend(UNRELIABLE);
+    expected.extend(MEDDLED);
+    let of_the_seed = |seed| Rules {
+        is_unreliable: true,
+        meddles: seed % 3 > 0,
+        ..refusing(seed)
+    };
+    let mut seen = runs(seeds(640), of_the_seed);
+    seen.remove("the oldest one stays");
     assert_eq!(seen, expected);
 }
 

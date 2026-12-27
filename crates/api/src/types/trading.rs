@@ -309,13 +309,16 @@ pub struct Order {
     pub over_entry_pct: Option<Text<Pct>>,
 }
 
-/// Why an order exists. Every order that is no entry has its reason of 13 §2.
+/// Why an order exists. One of a target or an exit has its reason of 13 §2. `UNKNOWN`: Intellect found
+/// an order of its own at the broker that it had no record of, and a page never shows it as an entry
+/// or an exit.
 #[derive(Debug, Serialize, TS)]
 #[serde(tag = "role", content = "reason", rename_all = "UPPERCASE")]
 pub enum OrderPurpose {
     Entry,
     Protect(Word<OrderMark>),
     Exit(Word<OrderMark>),
+    Unknown,
 }
 
 impl From<trading_types::OrderPurpose> for OrderPurpose {
@@ -325,6 +328,7 @@ impl From<trading_types::OrderPurpose> for OrderPurpose {
             Core::Entry => Self::Entry,
             Core::Protect(mark) => Self::Protect(Word(mark)),
             Core::Exit(mark) => Self::Exit(Word(mark)),
+            Core::Unknown => Self::Unknown,
         }
     }
 }

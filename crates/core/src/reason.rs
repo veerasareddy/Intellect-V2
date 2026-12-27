@@ -663,6 +663,30 @@ registry! {
             field("long_qty", Kind::Integer),
             field("sells", Kind::Items(&[text("order"), field("qty", Kind::Integer)])),
         ];
+    // `cause` says in plain words what differs, or that money is missing.
+    ExposureReconciling: "EXPOSURE_RECONCILING", Accounting,
+        "What your broker shows on {contract} and what Intellect has written do not agree: \
+         {cause}. Until they do, nothing new is bought there, and no more is sold than both leave. \
+         Other contracts are not touched. This ends by itself when the two agree again. If it \
+         stays, compare the contract with the app of your broker",
+        &[field("contract", Kind::Text("ContractId")), text("cause")];
+    // `broker_qty` is below zero for a short, and absent while the broker has not said it since the
+    // last execution.
+    BuybackShortNotConfirmed: "BUYBACK_SHORT_NOT_CONFIRMED", Protection,
+        "Nothing was bought on {contract}. Intellect counts {short_qty} sold too many there, and \
+         your broker has not confirmed that. A buy could open a new position. Intellect asks the \
+         broker by itself. Order it again when the broker shows the short, or close it in the app \
+         of your broker",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("short_qty", Kind::Integer),
+            Field { name: "broker_qty", kind: Kind::Integer, may_be_absent: true },
+        ];
+    BuybackCompetingOrder: "BUYBACK_COMPETING_ORDER", Protection,
+        "Nothing was bought on {contract}, because the buy {order} can still fill there. Two buys \
+         together could buy more than what was sold too many. Cancel that one first, and order \
+         again when it is gone",
+        &[field("contract", Kind::Text("ContractId")), text("order")];
     TargetProvenanceBroken: "TARGET_PROVENANCE_BROKEN", Protection,
         "This trade does not say at which profit it is sold, so Intellect has placed no target \
          sell of {contract}. It takes none from the settings of today. You can sell the position \

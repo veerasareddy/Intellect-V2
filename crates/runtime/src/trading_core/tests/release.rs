@@ -150,6 +150,8 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
         if !in_one_lap {
             bench.lap();
         }
+        // The answer with the list is lost.
+        fails(&bench, Call::Question, Broken::NeverArrives);
         bench.finds_the_venue();
         bench.durable();
         assert_eq!(bench.sent(), [""; 0]);
@@ -162,7 +164,7 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
 #[test]
 fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt() {
     for in_doubt in [None, Some(false), Some(true)] {
-        let (mut bench, run, dry) = in_dry_run();
+        let (mut bench, run, _) = in_dry_run();
         let money = bench.money_of(&run, 50_000);
         bench.core.heard(money).unwrap();
         let mut offer = bench.offer(CALL);
@@ -171,9 +173,12 @@ fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt()
         bench.lap();
         assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
         let order_id = bench.last_order();
-        if let Some(is_the_simulator) = in_doubt {
-            let account = if is_the_simulator { &dry } else { &run };
-            assert!(bench.core.world.agrees.remove(account));
+        match in_doubt {
+            Some(true) => {
+                bench.core.world.link.hears(&ConnectionChange::LinkLost);
+            }
+            Some(false) => assert!(bench.core.world.agrees.remove(&run)),
+            None => {}
         }
         bench.durable();
         let sent: &[&str] = if in_doubt.is_some() { &[] } else { &["place"] };

@@ -99,6 +99,7 @@ impl Desk {
                 fee_report: wait,
                 unknown_min_settle: wait,
                 settlement_report: wait,
+                reconcile: wait,
             },
         };
         let account = self.account.take().unwrap();

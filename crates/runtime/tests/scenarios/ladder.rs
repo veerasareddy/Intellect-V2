@@ -121,7 +121,9 @@ fn scenario_90_the_exit_waits_for_the_execution_of_a_fill() {
         run.wait(TICK);
     }
     assert_eq!(run.resting(Side::Sell), []);
-    until_it_rests(&mut run, entry, "RUNG0", 9, "2.40");
+    // The broker named 9 before that execution was here, so it counts as sold after it until a newer
+    // position has come (13 §1). The next order has the rest.
+    until_it_rests(&mut run, entry, "RUNG0", 8, "2.40");
     sells_at_the_market(&mut run, entry, 9);
 }
 

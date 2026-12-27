@@ -824,12 +824,19 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     assert_eq!((applied.number, applied.cause), (1, ConfigCause::Defaults));
     let is_of = |stream| others.iter().filter(move |record| record.stream == stream);
     assert_eq!(is_of(Stream::Market).count(), 4);
+    // The venue is signed in and has answered nothing yet.
+    let states = is_of(Stream::System).map(|record| match &record.event {
+        intellect_core::event::Event::VenueStateChanged(it) => it.state.to_string(),
+        other => panic!("{other:?}"),
+    });
+    let states: Vec<_> = states.collect();
+    assert_eq!(states, ["CONNECTING", "AUTHENTICATED", "SYNCING"]);
     // What the shipped strategies make when they are put into use.
-    assert_eq!(is_of(Stream::Config).count(), others.len() - 4);
+    assert_eq!(is_of(Stream::Config).count(), others.len() - 7);
 }
 
-/// The settings, the strategies, and that each of the two feeds has begun and is live. The day
-/// stands still then.
+/// The settings, the strategies, the connection to the venue, and that each of the two feeds has
+/// begun and is live. The day stands still then.
 fn the_first_records(run: &DataDir) -> Vec<intellect_core::event::Record> {
     let found = || Reader::open(run).unwrap().records_after(0).unwrap();
     until(|| {

@@ -27,6 +27,10 @@ pub struct OrderCreated {
     pub wealth_plan: Option<WealthPlan>,
     /// The most that the order can lose, held from here on. Zero for one that only reduces risk.
     pub reservation: Money,
+    /// Whether the venue had not listed its open orders yet since the last start or reconnect, so
+    /// that a sell of somebody else could be missing in the quantity (08 §Venue connection). `None`
+    /// when nobody recorded it.
+    pub without_list: Option<bool>,
 }
 
 /// The trading core released the order to its venue.
@@ -260,6 +264,7 @@ pub(super) mod tests {
             },
             wealth_plan: Some(WealthPlan::Wm231k),
             reservation: usd(4_000),
+            without_list: Some(false),
         };
         let exit = OrderCreated {
             purpose: OrderPurpose::Exit(OrderMark::HardStop),
@@ -274,7 +279,13 @@ pub(super) mod tests {
             },
             wealth_plan: None,
             reservation: usd(0),
+            without_list: Some(true),
             ..entry.clone()
+        };
+        let imported = OrderCreated {
+            purpose: OrderPurpose::Unknown,
+            without_list: None,
+            ..exit.clone()
         };
         let protect = OrderCreated {
             purpose: OrderPurpose::Protect(OrderMark::SoftStop),
@@ -338,19 +349,25 @@ pub(super) mod tests {
                 "019b76daa87b7f5a875ca9ea93f1ed02019b76daa87b7f5a875ca9ea93f1ed010e73696d3a706170\
                  65723a53494d3118535058573a5350583a32303236313131323a353930303a4301020a5350585720\
                  35393030430100000a0080a4e80300013701053330343132010c49324b3751334d39583150300100\
-                 80a0d9e61d00",
+                 80a0d9e61d000100",
             ),
             (
                 Event::OrderCreated(exit),
                 "019b76daa87b7f5a875ca9ea93f1ed02019b76daa87b7f5a875ca9ea93f1ed010e73696d3a706170\
                  65723a53494d3118535058573a5350583a32303236313131323a353930303a4301020a5350585720\
-                 3539303043010205010a010001370000000000",
+                 3539303043010205010a0100013700000000000101",
+            ),
+            (
+                Event::OrderCreated(imported),
+                "019b76daa87b7f5a875ca9ea93f1ed02019b76daa87b7f5a875ca9ea93f1ed010e73696d3a706170\
+                 65723a53494d3118535058573a5350583a32303236313131323a353930303a4301020a5350585720\
+                 35393030430103010a01000137000000000000",
             ),
             (
                 Event::OrderCreated(protect),
                 "019b76daa87b7f5a875ca9ea93f1ed02019b76daa87b7f5a875ca9ea93f1ed010e73696d3a706170\
                  65723a53494d3118535058573a5350583a32303236313131323a353930303a4301020a5350585720\
-                 3539303043010102010a00c0bef4030001370000000000",
+                 3539303043010102010a00c0bef40300013700000000000101",
             ),
             (
                 Event::OrderSubmitted(OrderSubmitted { order_id }),

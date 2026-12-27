@@ -272,6 +272,8 @@ impl Day {
             Act::Hears(equity, power, own) => self.hears((equity, power), own, now),
             Act::Restarts => {
                 self.bench.restarts();
+                let held = self.trades.iter().map(|it| (it.buy.order_id, it.open()));
+                self.bench.signs_in(&held.collect::<Vec<_>>());
                 (self.told, self.corrected, self.since) = (None, None, now);
             }
             _ => {}

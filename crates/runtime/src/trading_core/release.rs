@@ -91,16 +91,22 @@ impl World {
     fn reason_against(&self, held: &Held, now: Now) -> Option<Reason> {
         // It would wait at the venue for the reconnect, and go to a market that nobody has judged.
         // Taken back, it is decided again as soon as the venue is there (T-FSM-233, T-FSM-252).
-        if !self.is_connected {
-            return Some(not_ready(self.venue, "it is not connected"));
+        if !self.link.is_connected() {
+            return Some(not_ready(self.venue, self.link.in_words()));
         }
         let Leaves::Entry(terms) = &held.leaves else {
             return None;
         };
         let capital = terms.as_ref().map(|terms| &terms.capital);
         let mut accounts = [Some(&held.account), capital].into_iter().flatten();
-        if let Some(account) = accounts.find(|account| !self.agrees.contains(*account)) {
-            let state = "what the account holds does not agree with the broker yet";
+        if let Some(account) = accounts.find(|account| !self.is_ready(account)) {
+            let is_own = account.venue() == self.venue;
+            let not_compared = "what the account holds does not agree with the broker yet";
+            let state = if is_own {
+                self.link.in_words()
+            } else {
+                not_compared
+            };
             return Some(not_ready(account.venue(), state));
         }
         self.has_changed(terms.as_ref()?, now)
@@ -120,7 +126,7 @@ impl Core {
             };
             // Without room it stays as it is: created, and not sent. Nothing behind it is asked, or
             // it would overtake when there is room a moment later. What is taken back needs none.
-            if self.world.is_connected && !self.venue.has_room() {
+            if self.world.link.is_connected() && !self.venue.has_room() {
                 break;
             }
             let may_leave = is_read || matches!(held.leaves, Leaves::Exit);

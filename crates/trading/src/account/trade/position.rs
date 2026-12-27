@@ -16,7 +16,7 @@ use intellect_core::trading_types::{PositionReport, QuestionNo, VenueQuery};
 
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(Clone, PartialEq))]
-pub(super) struct Positions {
+pub(in crate::account) struct Positions {
     /// The last question.
     asked: QuestionNo,
     /// When the connection was last lost or made. What the broker has said before that is not
@@ -42,6 +42,36 @@ struct Position {
     unsettled: Option<Unsettled>,
     /// The broker and the trades differ (REQ-ACC-007), as the last record says it.
     mismatch: Option<ReconcileMismatch>,
+    /// What was sold since the last answer that counts, and before which question it was reported.
+    sales: Vec<(QuestionNo, Sale)>,
+    limit: Option<Limit>,
+}
+
+/// So many of one execution of the venue.
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+struct Sale {
+    native_exec_id: String,
+    qty: i64,
+}
+
+/// A position of the broker that was below the long. No more than that is sold until the broker
+/// says it anew (13 §1): the executions do not say what it holds already. So a sale of after that
+/// is taken off, and nothing that is bought is ever added, whatever a clock says about it.
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(in crate::account) struct Limit {
+    named: i64,
+    /// What was sold and may not be in it.
+    sales: Vec<Sale>,
+}
+
+impl Limit {
+    /// What may still be sold.
+    pub(in crate::account) fn left(&self) -> i64 {
+        let sold: i64 = self.sales.iter().map(|it| it.qty).sum();
+        (self.named - sold).max(0)
+    }
 }
 
 /// What the broker has said of the ends in a contract together, if it said anything.
@@ -75,6 +105,55 @@ impl Positions {
         if let Some(position) = self.find(exposure) {
             position.moved = moved;
             position.left_out = None;
+        }
+    }
+
+    /// An execution of the venue has changed the long by so much: plus is more. A correction can
+    /// give back what it had taken.
+    pub(super) fn executed(&mut self, exposure: &ExposureKey, native_exec_id: &str, by: i64) {
+        self.moved(exposure);
+        let at = self.now();
+        let Some(position) = self.find(exposure) else {
+            return;
+        };
+        let sales = position.sales.iter_mut().map(|(_, sale)| sale);
+        let limited = position.limit.iter_mut().flat_map(|it| &mut it.sales);
+        if by > 0 {
+            for sale in sales.chain(limited) {
+                if sale.native_exec_id == native_exec_id {
+                    sale.qty = (sale.qty - by).max(0);
+                }
+            }
+        } else if by < 0 {
+            let native_exec_id = native_exec_id.to_owned();
+            let qty = by.saturating_neg();
+            let sale = Sale {
+                native_exec_id,
+                qty,
+            };
+            position.sales.push((at, sale.clone()));
+            if let Some(limit) = &mut position.limit {
+                limit.sales.push(sale);
+            }
+        }
+    }
+
+    /// What limits the sells in a contract beside the executions.
+    pub(in crate::account) fn limit(&self, exposure: &ExposureKey) -> Option<&Limit> {
+        let position = self.known.iter().find(|it| it.exposure == *exposure)?;
+        position.limit.as_ref()
+    }
+
+    /// The venue has sent what it holds without being asked. Nobody knows what it had seen when
+    /// that left. So it can limit the sells, and the answer to a question decides.
+    pub(super) fn sent(&mut self, positions: &[PositionReport], ledger: &Ledger) {
+        let now = self.now();
+        for position in &mut self.known {
+            if let Some(qty) = position.named_in(positions)
+                && position.is_limited(qty.get(), Vec::new(), ledger)
+            {
+                position.wanted = Some(now);
+            }
         }
     }
 
@@ -121,6 +200,8 @@ impl Positions {
                 left_out: None,
                 unsettled: None,
                 mismatch: None,
+                sales: Vec::new(),
+                limit: None,
             });
         }
     }
@@ -202,24 +283,38 @@ impl Positions {
         ledger: &Ledger,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        for held in positions.iter().filter(|it| it.qty != Qty::new(0)) {
+            if let Some(holding) = held.contract.holding.clone() {
+                let account = turn.account.clone();
+                self.know(&ExposureKey { account, holding });
+            }
+        }
         let came = self.now();
         for position in &mut self.known {
             let before = position.answer.map(|answer| answer.to);
+            let qty = position.named_in(positions);
             if Some(to) <= before.max(Some(position.moved)) {
+                // It can make a limit narrower, and never begins or ends one.
+                if let Some(qty) = qty.filter(|_| position.limit.is_some()) {
+                    let sales = position.sales.iter().filter(|(at, _)| to <= *at);
+                    let sales = sales.map(|(_, sale)| sale.clone()).collect();
+                    position.is_limited(qty.get(), sales, ledger);
+                }
                 continue;
             }
-            let is_it = |it: &&PositionReport| {
-                it.contract.holding.as_ref() == Some(&position.exposure.holding)
-            };
-            let qty = positions.iter().find(is_it).map(|it| it.qty);
             if qty.is_some() {
                 position.left_out = None;
+                position.sales.clear();
+                position.limit = None;
             } else if to <= *position.left_out.get_or_insert(came) {
                 // One answer without the contract is a reason to ask again, after it has come.
                 continue;
             }
             position.answer = Some(Answer { to, qty });
             position.wanted = position.wanted.filter(|since| to <= *since);
+            // One that has left the contract out twice in a row holds none for a sell: too few is
+            // the safe side here.
+            position.is_limited(qty.map_or(0, Qty::get), Vec::new(), ledger);
             position.compare(ledger, turn)?;
         }
         Ok(())
@@ -242,13 +337,41 @@ impl Positions {
     /// for every contract.
     pub(super) fn ask(&mut self, since: impl IntoIterator<Item = QuestionNo>, turn: &mut Turn) {
         let own = self.known.iter().filter_map(|it| {
-            let differs = it.mismatch.as_ref().map(|_| it.moved);
+            let differs = it.mismatch.is_some() || it.limit.is_some();
+            let differs = differs.then_some(it.moved);
             self.lacks(&it.exposure, it.wanted.max(differs)?)
         });
         let needed = since.into_iter().chain(own).max();
         if !self.is_lost && needed.is_some_and(|since| self.asked <= since) {
             self.asked = turn.ask(|no, account| VenueQuery::Positions { no, account });
         }
+    }
+
+    /// Whether the broker and the trades differ in any contract.
+    pub(in crate::account) fn differ(&self) -> bool {
+        self.known.iter().any(|it| it.mismatch.is_some())
+    }
+
+    /// What the broker and the trades differ in, as the last record says it.
+    pub(in crate::account) fn differ_in(
+        &self,
+        exposure: &ExposureKey,
+    ) -> Option<&ReconcileMismatch> {
+        let position = self.known.iter().find(|it| it.exposure == *exposure)?;
+        position.mismatch.as_ref()
+    }
+
+    /// Asks once more, whatever was asked before: an answer can be lost.
+    pub(in crate::account) fn ask_anew(&mut self, turn: &mut Turn) {
+        self.asked = turn.ask(|no, account| VenueQuery::Positions { no, account });
+    }
+
+    /// Whether the broker has named the contract since the connection was made, also when something
+    /// was booked there after that.
+    pub(in crate::account) fn is_named(&self, exposure: &ExposureKey) -> bool {
+        let position = self.known.iter().find(|it| it.exposure == *exposure);
+        let answer = position.and_then(|it| it.answer);
+        answer.is_some_and(|answer| answer.to > self.connection)
     }
 
     /// Since when an answer about a contract is needed that has none.
@@ -261,6 +384,26 @@ impl Positions {
 }
 
 impl Position {
+    /// How many the broker names of the contract.
+    fn named_in(&self, positions: &[PositionReport]) -> Option<Qty> {
+        let is_it =
+            |it: &&PositionReport| it.contract.holding.as_ref() == Some(&self.exposure.holding);
+        positions.iter().find(is_it).map(|it| it.qty)
+    }
+
+    /// Lets this position of the broker limit the sells when it leaves less than the long and than
+    /// the limit of now. Gives whether it does.
+    fn is_limited(&mut self, named: i64, sales: Vec<Sale>, ledger: &Ledger) -> bool {
+        let new = Limit { named, sales };
+        let long = ledger.long(&self.exposure);
+        let most = self.limit.as_ref().map_or(long, Limit::left);
+        let is_less = new.left() < most;
+        if is_less {
+            self.limit = Some(new);
+        }
+        is_less
+    }
+
     /// Records that the broker and the trades differ, or that they agree again (T-FSM-016). Only an
     /// answer that was asked for after the last execution shows that they agree.
     fn compare(&mut self, ledger: &Ledger, turn: &mut Turn) -> Result<(), IdError> {
@@ -279,17 +422,25 @@ impl Position {
         Ok(())
     }
 
-    /// What the last word of the broker and the trades differ in, if they do. A trade that has
-    /// ended holds nothing, so a contract with no other trade is not compared: `None`.
+    /// What the last word of the broker and the trades differ in, if they do. Without a trade that
+    /// goes on the trades hold none, and what the broker names there is never imported (09 §6).
+    /// `None`: the broker has said nothing yet, or nothing since the last of them has ended.
     fn difference(&self, ledger: &Ledger) -> Option<Option<ReconcileMismatch>> {
-        let answer = self.answer.map(|answer| answer.qty);
-        let broker_qty = self.unsettled.map(|Unsettled(ended)| ended).or(answer)?;
-        let held = Qty::new(ledger.held(&self.exposure)?);
-        let agrees = self.unsettled.is_none() && is_word_of(broker_qty, held);
+        let held = ledger.held(&self.exposure);
+        let answer = self
+            .answer
+            .filter(|it| held.is_some() || it.to > self.moved);
+        let answer = answer.map(|answer| answer.qty);
+        let said = self.unsettled.map(|Unsettled(ended)| ended).or(answer);
+        let held = Qty::new(ledger.allocated(&self.exposure));
+        let long = Qty::new(ledger.long(&self.exposure));
+        // With a sale of no trade they differ whatever the broker says it holds (13 §1).
+        let broker_qty = said.or((long != held).then_some(None))?;
+        let agrees = self.unsettled.is_none() && long == held && is_word_of(broker_qty, held);
         Some((!agrees).then(|| ReconcileMismatch {
             exposure: self.exposure.clone(),
             broker_qty,
-            ledger_qty: held,
+            ledger_qty: long,
             allocated_qty: held,
         }))
     }

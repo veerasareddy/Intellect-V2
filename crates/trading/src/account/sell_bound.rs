@@ -4,6 +4,7 @@
 //! above the long all the same, because the owner has sold at the broker or an end was wrong, the
 //! excess rule ends those of the engine. Nothing else decides that.
 
+use super::buyback::is_buyback;
 use super::ledger::Allocation;
 use super::orders::{Order, Orders};
 use super::others::Other;
@@ -13,9 +14,7 @@ use intellect_core::contract::{ContractId, ExposureKey, Holding};
 use intellect_core::enums::Side;
 use intellect_core::id::{IdError, OrderId, TradeId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::trading_types::{
-    CancelCause, ExecutionReport, OrderPurpose, OrderState, ReportedIds,
-};
+use intellect_core::trading_types::{CancelCause, OrderPurpose, OrderState, ReportedIds};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -64,10 +63,9 @@ impl Account {
         }
         let bound = self.bound();
         let exposure = &bound.share_of(order)?.id.exposure;
-        let shown = self.trades.broker_long(exposure);
         Some(BoundSource {
-            is_broker: shown.is_some_and(|shown| shown < bound.long(exposure)),
-            is_snapshot_stale: shown.is_none(),
+            is_broker: bound.sell_bound(exposure) < bound.long(exposure),
+            is_snapshot_stale: self.trades.broker_long(exposure).is_none(),
         })
     }
 }
@@ -88,20 +86,38 @@ impl<'a> Bound<'a> {
     /// The sells of this trade that can still fill, with those of the trades that it continues.
     /// When another trade goes on with it, that one has them all.
     pub(super) fn sells_of(self, share: &Allocation) -> impl Iterator<Item = &'a Order> + use<'a> {
-        self.every_sell_of(share)
-            .filter(|order| order.open_qty() > 0)
+        self.every_sell_of(share).filter(|order| order.can_fill())
     }
 
-    /// The same with those that can fill no more.
+    /// What the sells of this trade can still fill, without the one that a new one replaces. One of
+    /// which nobody knows how large it is can fill all that the trade holds (T-FSM-369).
+    fn own_qty(self, share: &Allocation, without: Option<OrderId>) -> i64 {
+        let counts = |order: &&Order| Some(order.created().order_id) != without;
+        let mut unsized_ones = self.sells_of(share).filter(counts);
+        let most = unsized_ones.any(Order::may_be_larger);
+        let known = executable_sell_qty(self.sells_of(share).filter(counts));
+        known + if most { share.held().max(0) } else { 0 }
+    }
+
+    /// The same with those that can fill no more. One that was imported counts against every trade
+    /// in its contract but its own, which holds nothing that it could be for (13 §1).
     pub(super) fn every_sell_of(
         self,
         share: &Allocation,
     ) -> impl Iterator<Item = &'a Order> + use<'a> {
         let chain = self.trades.chain(share.id.trade_id);
         let goes_on = chain.last() != Some(&share.id.trade_id);
-        let chain = if goes_on { &[] } else { chain };
-        let sells = self.orders.sells();
-        sells.filter(move |order| chain.contains(&order.created().trade_id))
+        let contract = contract_of(&share.id.exposure).cloned();
+        let sells = self.orders.sells().filter(move |_| !goes_on);
+        sells.filter(move |order| {
+            let created = order.created();
+            let is_own = chain.contains(&created.trade_id);
+            if order.is_imported() {
+                !is_own && contract.as_ref() == Some(&created.contract.contract_id)
+            } else {
+                is_own
+            }
+        })
     }
 
     /// The entries of this trade, and of those that it continues, that can still fill.
@@ -138,7 +154,7 @@ impl<'a> Bound<'a> {
     }
 
     /// The last of the trades that go on with the one of this order.
-    fn share_of(self, order: &Order) -> Option<&'a Allocation> {
+    pub(super) fn share_of(self, order: &Order) -> Option<&'a Allocation> {
         let trade_id = self.trades.chain(order.created().trade_id).last()?;
         self.trades.ledger.get(*trade_id)
     }
@@ -153,24 +169,14 @@ impl<'a> Bound<'a> {
         })
     }
 
-    /// The sales in the contract of which nobody knows whose they are. What is held falls by them
-    /// at once, and what each trade holds only when somebody says which one it was.
-    fn sales_on(self, exposure: &'a ExposureKey) -> impl Iterator<Item = &'a ExecutionReport> {
-        let all = self.trades.ledger.open_unmatched(&exposure.account);
-        all.filter(|it| {
-            it.side == Side::Sell && it.contract.holding.as_ref() == Some(&exposure.holding)
-        })
-    }
-
     /// What the trades hold of the contract together.
     fn held(self, exposure: &ExposureKey) -> i64 {
         self.trades.ledger.held(exposure).unwrap_or(0)
     }
 
     /// The long by the executions alone.
-    fn long(self, exposure: &'a ExposureKey) -> i64 {
-        let sales: i64 = self.sales_on(exposure).map(|it| it.qty.get()).sum();
-        self.held(exposure) - sales
+    fn long(self, exposure: &ExposureKey) -> i64 {
+        self.trades.ledger.long(exposure)
     }
 
     /// How much one more sell of this trade may sell: what the trade holds and what is held of the
@@ -184,12 +190,12 @@ impl<'a> Bound<'a> {
     ) -> i64 {
         let exposure = &share.id.exposure;
         let counts = |order: &&Order| Some(order.created().order_id) != without;
-        let own = executable_sell_qty(self.sells_of(share).filter(counts));
+        let own = self.own_qty(share, without);
         let all = executable_sell_qty(self.sells_on(exposure).filter(counts));
         let others: i64 = self.others_on(exposure).map(|(_, qty)| qty).sum();
         let kept = match purpose {
             OrderPurpose::Protect(_) => self.kept_for_exits(share),
-            OrderPurpose::Entry | OrderPurpose::Exit(_) => 0,
+            OrderPurpose::Entry | OrderPurpose::Exit(_) | OrderPurpose::Unknown => 0,
         };
         (share.held() - own).min(self.sell_bound(exposure) - all - kept) - others
     }
@@ -210,13 +216,12 @@ impl<'a> Bound<'a> {
             .sum()
     }
 
-    /// What may be sold of the contract. An answer of the broker that names less than the long
-    /// counts only when it was asked for after the last execution, so an old one never holds
-    /// protection back (REQ-PRT-017).
-    fn sell_bound(self, exposure: &'a ExposureKey) -> i64 {
-        let long = self.long(exposure);
-        let shown = self.trades.broker_long(exposure);
-        shown.map_or(long, |shown| shown.min(long))
+    /// What may be sold of the contract. A position of the broker that was below the long goes on
+    /// limiting it (REQ-PRT-017, ADR-0056).
+    fn sell_bound(self, exposure: &ExposureKey) -> i64 {
+        // Whatever lowers the long lowers a limit as well, so a limit is never above it.
+        let limit = self.trades.positions.limit(exposure);
+        limit.map_or_else(|| self.long(exposure), |limit| limit.left())
     }
 
     /// Why a sell of `asked` contracts, or a part of it, does not go out. The rest is as in `room`.
@@ -241,12 +246,24 @@ impl<'a> Bound<'a> {
         Reason::new(ReasonCode::SellWouldExceedLong, evidence)
     }
 
-    /// Each sell that can still fill, and how much.
+    /// Each sell that can still fill, and how much. One of which nobody knows how large it is can
+    /// fill all that its trade holds (T-FSM-369).
     fn named(self, exposure: &'a ExposureKey, without: Option<OrderId>) -> EvidenceValue {
-        let own = self.sells_on(exposure);
-        let own = own.map(|it| (it.created().order_id, i64::from(it.open_qty())));
-        let own = own.filter(|(id, _)| Some(*id) != without);
-        let own = own.map(|(id, qty)| (in_full(id), qty));
+        let contract = contract_of(exposure);
+        let own = self.orders.sells().filter(|it| it.can_fill());
+        let own = own.filter(move |it| {
+            let created = it.created();
+            contract == Some(&created.contract.contract_id) && Some(created.order_id) != without
+        });
+        let own = own.map(|it| {
+            let held = || self.share_of(it).map_or(0, |share| share.held().max(0));
+            let qty = if it.may_be_larger() {
+                held()
+            } else {
+                it.open_qty().into()
+            };
+            (in_full(it.created().order_id), qty)
+        });
         let others = self.others_on(exposure);
         let others = others.map(|(other, qty)| (other.name(), qty));
         let sells = own.chain(others).map(|(order, qty)| {
@@ -269,6 +286,10 @@ impl<'a> Bound<'a> {
         let created = order.created();
         let share = self.share_of(order)?;
         let (purpose, without) = (created.purpose, Some(order_id));
+        if is_buyback(order) {
+            // Too many sells do not hold it back (13 §5c).
+            return self.short_of(share, without).err();
+        }
         let has_room = created.terms.side == Side::Buy
             || i64::from(asked) <= self.room(share, purpose, without);
         let no_room = || (!has_room).then(|| self.no_room(share, purpose, asked, without));
@@ -319,7 +340,7 @@ impl<'a> Bound<'a> {
 
     /// Without a sell of its own the trade has none too many: those of others only take its room.
     fn has_too_many(self, share: &'a Allocation) -> bool {
-        let own = executable_sell_qty(self.sells_of(share));
+        let own = self.own_qty(share, None);
         own > 0 && own + self.beside(&share.id.exposure, false) > share.held()
     }
 
@@ -354,8 +375,9 @@ impl<'a> Bound<'a> {
     fn beside(self, exposure: &'a ExposureKey, and_sales: bool) -> i64 {
         let others = self.others_on(exposure);
         let others = others.map(|(other, qty)| (&other.ids, qty));
-        let sales = self.sales_on(exposure).filter(|_| and_sales);
-        let sales = sales.map(|it| (&it.ids, it.qty.get()));
+        let sales = self.trades.ledger.sales_of_nobody(exposure);
+        let sales = sales.filter(|_| and_sales);
+        let sales = sales.map(|(it, qty)| (&it.ids, qty));
         let all: Vec<_> = others.chain(sales).collect();
         let can_be = |order: &Order, (ids, _): &(&ReportedIds, i64)| order.may_be(ids);
         let unsure = self.sells_on(exposure);
@@ -369,7 +391,7 @@ impl<'a> Bound<'a> {
     }
 }
 
-const fn contract_of(exposure: &ExposureKey) -> Option<&ContractId> {
+pub(super) const fn contract_of(exposure: &ExposureKey) -> Option<&ContractId> {
     match &exposure.holding {
         Holding::Contract(contract) => Some(contract),
         Holding::DeliveredStock(_) => None,

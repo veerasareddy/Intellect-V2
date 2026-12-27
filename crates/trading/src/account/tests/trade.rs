@@ -146,6 +146,13 @@ impl Cycle {
         self.does(answered(order_id, ReportedStatus::Cancelled, filled))
     }
 
+    /// It has filled for more than it was for, and the venue answers that this was all
+    /// (T-FSM-369).
+    pub(super) fn is_whole(&mut self, number: usize, filled: i64) -> Vec<String> {
+        let order_id = self.orders[number - 1];
+        self.does(answered(order_id, ReportedStatus::Filled, filled))
+    }
+
     pub(super) fn exits(&mut self, qty: u32) -> Vec<String> {
         self.sells(OrderPurpose::Exit(OrderMark::OwnerLimitExit), qty)
     }
@@ -269,10 +276,16 @@ impl Cycle {
                 )
             }
             Event::ReconcileMismatch(differs) => {
-                assert_eq!(differs.ledger_qty, differs.allocated_qty);
                 let broker = differs.broker_qty.map(|qty| qty.to_string());
                 let broker = broker.unwrap_or_else(|| "nothing".to_owned());
-                format!("broker says {broker}, ledger {}", differs.ledger_qty)
+                let (ledger, all) = (differs.ledger_qty, differs.allocated_qty);
+                // A sale of nobody is in no trade.
+                let of_all = if ledger == all {
+                    format!("ledger {ledger}")
+                } else {
+                    format!("{ledger} of {all}")
+                };
+                format!("broker says {broker}, {of_all}")
             }
             Event::ReconcileResolved(_) => "broker agrees".to_owned(),
             Event::OrderCancelRequested(request) => format!("cancel {}", request.cause),
@@ -343,7 +356,7 @@ pub(super) const ANOTHER_ACCOUNT: &str = "ibkr:paper:DU7654321";
 
 /// Its answer leaves `CONTRACT` out.
 pub(super) fn leaves_out() -> What {
-    positions(ReportSource::Query, &[(ANOTHER, 1)])
+    positions(ReportSource::Query, &[(ANOTHER, 0)])
 }
 
 /// The answer to the question `no`: how much of `CONTRACT` it holds, or `None` where it leaves
@@ -704,7 +717,7 @@ fn an_order_learns_in_two_ways_what_the_broker_holds() {
     assert_eq!(says(&cycle, since), shows);
     let since = wants(&mut cycle);
     assert_eq!(cycle.does(What::Tick), ["asks"]);
-    assert_eq!(cycle.does(holds(3)), NOTHING);
+    assert_eq!(cycle.does(holds(3)), ["broker says 3, ledger 0"]);
     assert_eq!(says(&cycle, since), nothing);
 
     // Ten are held, and a contract that the broker leaves out is not one that it holds ten of.
@@ -793,6 +806,8 @@ fn t_fsm_009_an_answer_proves_what_was_true_when_its_question_left() {
     let before = last_question(&cycle);
     cycle.fills(1, "B2", 2, 400, 3);
     assert_eq!(cycle.fills(2, "S2", -2, 420, 4), ["S2.1 T1", "asks"]);
+    cycle.is_whole(1, 12);
+    assert_eq!(cycle.is_whole(2, 12), ["asks"]);
     let after = last_question(&cycle);
     assert_eq!(cycle.does(answer(before, Some(0))), NOTHING);
     assert_eq!(cycle.does(answer(after, Some(0)))[0], FLAT[0]);
@@ -902,10 +917,10 @@ fn t_fsm_009_the_broker_is_compared_with_all_trades_of_the_contract() {
     assert_eq!(cycle.does(both), FLAT);
 }
 
-/// What the broker holds of a contract in which no trade has filled is for the reconciliation
-/// (M1-35): it is a position from elsewhere, or a fill that is still on its way.
+/// What the broker holds of a contract in which no trade holds any is a position from elsewhere, or
+/// a fill that is still on its way. It is named (09 §6), and no other trade waits for it.
 #[test]
-fn a_contract_that_no_trade_holds_is_not_compared() {
+fn a_contract_that_no_trade_holds_is_compared_too() {
     for has_an_entry in [false, true] {
         let mut cycle = Cycle::closed(10);
         if has_an_entry {
@@ -922,8 +937,9 @@ fn a_contract_that_no_trade_holds_is_not_compared() {
         assert_eq!(sold[1], "asks");
         let both = positions(ReportSource::Query, &[(ANOTHER, 0), (CONTRACT, 3)]);
         let flat = cycle.does(both);
-        assert!(flat[0].ends_with("FLAT_PENDING_FINAL"), "{flat:?}");
-        assert_eq!(flat.len(), 2, "{flat:?}");
+        assert_eq!(flat[0], "broker says 3, ledger 0");
+        assert!(flat[1].ends_with("FLAT_PENDING_FINAL"), "{flat:?}");
+        assert_eq!(flat.len(), 3, "{flat:?}");
     }
 }
 
@@ -1009,7 +1025,7 @@ fn t_fsm_015_a_protection_that_fills_at_once_makes_the_open_trade_flat() {
     assert_eq!(cycle.does(holds(0)), FLAT);
 }
 
-/// Without the block of new entries, which the reconciliation puts on top of it (M1-35).
+/// The block of new entries on top of it is T-FSM-019.
 #[test]
 fn t_fsm_016_a_broker_that_still_holds_something_keeps_the_trade_exiting() {
     let mut cycle = Cycle::sold(10);
@@ -1098,7 +1114,10 @@ fn t_fsm_017_an_unmatched_execution_in_its_contract_keeps_the_trade_from_its_end
             contract,
             ..fill(2, "X1", -1, 420, 3)
         };
-        assert_eq!(cycle.does(heard_of(of_nobody)), ["X1.1 nobody"]);
+        assert_eq!(cycle.does(heard_of(of_nobody))[0], "X1.1 nobody");
+        while cycle.desk.is_asking_for_positions() {
+            cycle.does(holds(0));
+        }
         assert_eq!(cycle.pays("S1", 950), expected);
         assert_eq!(cycle.waits(86_400), NOTHING);
     }
@@ -1151,7 +1170,14 @@ fn t_fsm_017_an_execution_in_an_unknown_contract_counts_for_the_trade_whose_orde
             contract,
             ..fill(2, "X1", -1, 420, 3)
         };
-        assert_eq!(cycle.does(heard_of(report.clone())), ["X1.1 nobody"]);
+        // In the contract of the other trade it is a sale of that one.
+        let is_known = report.contract.holding.is_some();
+        let said = [
+            &["X1.1 nobody"][..],
+            &["T2 EXITING"][..usize::from(is_known)],
+        ]
+        .concat();
+        assert_eq!(cycle.does(heard_of(report.clone())), said);
         assert_eq!(cycle.pays("S1", 950), expected, "{account}, {ids:?}");
         // After a day only the other trade has come to its expiry.
         assert_eq!(cycle.waits(86_400), ["T2 EXPIRY_PENDING_SETTLEMENT"]);
@@ -1186,7 +1212,11 @@ fn t_fsm_017_an_unmatched_execution_that_was_a_mistake_does_not_keep_the_trade_o
                 ..fill(1, "X1", *qty, 400, 3)
             };
             let said = cycle.corrects(*seq, of_nobody);
-            assert_eq!(said, [format!("X1.{seq} nobody")]);
+            // What is held can be other than the broker has said, so it is asked again.
+            assert_eq!(said, [format!("X1.{seq} nobody"), "asks".to_owned()]);
+        }
+        while cycle.desk.is_asking_for_positions() {
+            cycle.does(holds(0));
         }
         assert_eq!(cycle.pays("S1", 950), expected, "{words:?}");
     }
@@ -1268,6 +1298,7 @@ fn t_fsm_138_a_fill_after_the_end_of_its_order_opens_the_flat_trade_again() {
     ];
     assert_eq!(cycle.fills(1, "B2", 2, 400, 3), expected);
     assert_eq!(cycle.does(holds(2)), ["broker agrees"]);
+    assert_eq!(cycle.is_whole(1, 12), NOTHING);
     assert_eq!(cycle.exits(2), ["T1 EXITING"]);
     assert_eq!(cycle.fills(3, "S2", -2, 420, 4), ["S2.1 T1", "asks"]);
     let flat = ["T1 FLAT_PENDING_FINAL", "R2.0 T1 PROVISIONAL 240 - 0 = 240"];
@@ -1336,6 +1367,8 @@ fn t_fsm_139_a_fill_after_the_final_receipt_opens_a_trade_that_continues_it() {
     // Every later one goes to the newest trade, whichever order it is of.
     let late = cycle.fills(2, "S2", -1, 420, 4);
     assert_eq!(late, ["S2.1 T2", "T2 EXITING"]);
+    assert_eq!(cycle.is_whole(1, 12), NOTHING);
+    assert_eq!(cycle.is_whole(2, 11), NOTHING);
     assert_eq!(cycle.exits(1), NOTHING);
     assert_eq!(cycle.fills(3, "S3", -1, 420, 5), ["S3.1 T2", "asks"]);
     for id in ["B2", "S2", "S3"] {
@@ -1396,6 +1429,10 @@ fn t_fsm_139_a_late_sell_is_a_difference_that_stays_open() {
     assert_eq!(cycle.does(holds(-2)), NOTHING);
     assert_eq!(cycle.waits(ALMOST_TO_THE_CLOSE), NOTHING);
     assert_eq!(cycle.fills(1, "B2", 2, 400, 3), ["B2.1 T2", "asks"]);
+    // Neither of the two may have more to fill.
+    cycle.is_whole(1, 12);
+    assert_eq!(cycle.is_whole(2, 12), ["asks"]);
+    assert_eq!(cycle.does(holds(0)), NOTHING, "it was asked before");
     let flat = ["T2 FLAT_PENDING_FINAL", "R2.0 T2 PROVISIONAL 40 - 0 = 40"];
     assert_eq!(cycle.does(holds(0)), flat);
 }

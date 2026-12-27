@@ -27,8 +27,8 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
-    AccountSummary, DurableCommand, NativeOrderIdentity, OrderClass, OrderLookup, OrderState,
-    ReplaceMode, VenueCommand,
+    AccountSummary, ConnectionChange, DurableCommand, NativeOrderIdentity, OrderClass, OrderLookup,
+    OrderState, ReplaceMode, VenueCommand,
 };
 use market::registry::clock_time;
 use serde_json::{Value, from_value, json};
@@ -307,7 +307,7 @@ impl Setup {
             settings: BTreeMap::new(),
             holding: Vec::new(),
             last_recorded: None,
-            agrees: [run].into(),
+            agrees: HashSet::new(),
             plan: Arc::new(plan(1, &[(OWN, false)])),
         };
         Self {
@@ -542,13 +542,13 @@ impl Bench {
     pub fn loses_the_venue(&mut self) {
         self.at_the_venue(Act::ConnectionLost);
         self.lap();
-        assert!(!self.core.world.is_connected);
+        assert!(!self.core.world.link.is_connected());
     }
 
     pub fn finds_the_venue(&mut self) {
         self.venue.lock().broker.connect(None);
         self.lap();
-        assert!(self.core.world.is_connected);
+        assert!(self.core.world.link.is_connected());
     }
 
     /// Everything becomes durable as it comes, for so many tenths of a second.

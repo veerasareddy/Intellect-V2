@@ -259,7 +259,8 @@ V2.0, so the file only grows. No figure is assumed: its growth per session is me
 
 Event families (types): `TradePlanned` (carries the VIX at entry and the trade's wealth plan, §3),
 `OrderCreated` (carries the native identity, the venue contract reference of every contract the order
-names, the time in force (13 §5a), the trade's wealth plan and the risk reservation, 30 §5),
+names, the time in force (13 §5a), the trade's wealth plan and the risk reservation, 30 §5, and
+whether the list of open orders was missing when the order was made (ADR-0057)),
 `OrderSubmitted`, `OrderAcked`, `OrderRejected` (carries the reason code with its evidence, and the
 venue's text, §3), `OrderUnknown`,
 `OrderNotSent` (the refusal record: the order, the reason, and that no venue command was released,
@@ -373,7 +374,7 @@ CREATE TABLE trades (
 CREATE TABLE orders (
   order_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades,
   exposure_key TEXT, allocation_id TEXT REFERENCES allocations,   -- both NULL on a native combo order: it acts on every leg of its spread (spread_legs)
-  role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG')),
+  role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG','UNKNOWN')),   -- UNKNOWN: an imported order whose purpose nobody knows (ADR-0057)
   side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
   state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
   avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
@@ -471,7 +472,7 @@ CREATE TABLE allocations (
 CREATE TABLE exposure_reservations (
   reservation_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
   order_id TEXT NOT NULL REFERENCES orders, kind TEXT NOT NULL
-    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG')),
+    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG','UNKNOWN')),
   qty INTEGER NOT NULL, risk_amount INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('HELD','RELEASED')));
 
