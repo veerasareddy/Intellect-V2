@@ -545,3 +545,49 @@ fn t_fsm_270_the_newest_word_of_the_owner_counts_wherever_the_commit_fails() {
         }
     }
 }
+
+/// 08 §Order, "A wanted cancel": the cancel that waits for its record, or that has left, says the
+/// takeover. A newer word of the owner makes no second record of it.
+#[test]
+fn t_fsm_270_a_newer_word_records_no_cancel_that_waits_or_has_left_a_second_time() {
+    let is_a_cancel = |event: &Event| matches!(event, Event::OrderCancelRequested(_));
+    for has_left in [false, true] {
+        let mut trade = guarded(day);
+        trade.bids(100);
+        let taken = sets(&mut trade, Policy::UserManaged { with_target: false });
+        assert_eq!(taken, ["cancel 2 OWNER_TAKES_OVER"]);
+        if has_left {
+            trade.leaves();
+        }
+        let (trade_id, policy) = (trade.trade(), Policy::SystemManaged);
+        let said = events(&trade.desk.step(What::Policy { trade_id, policy }));
+        assert!(!said.iter().any(is_a_cancel), "{has_left}: {said:?}");
+    }
+}
+
+/// 10 §2, "The later word wins": the commit fails behind both words, so the cancel of the first one
+/// has no record when the second one counts. The target that the owner wants to keep works on, and
+/// the sell of a stop ends for good, whatever the protection wants of it.
+#[test]
+fn t_fsm_270_a_cancel_without_a_record_goes_on_only_when_the_newer_word_ends_the_sell_too() {
+    for is_stopping in [false, true] {
+        let mut trade = if is_stopping {
+            stopping()
+        } else {
+            guarded(day)
+        };
+        trade.desk.reads_back = false;
+        let sell = *trade.orders.last().unwrap();
+        sets(&mut trade, Policy::UserManaged { with_target: false });
+        sets(&mut trade, Policy::UserManaged { with_target: true });
+        let record = trade.held.remove(0);
+        trade.desk.journal.retain(|it| it.event_id != record);
+        let reason = no_record();
+        let step = trade.desk.step(What::Withdraw { record, reason });
+        let goes_on = is_stopping.then_some(CancelCause::Owner);
+        let wish = goes_on.map(|cause| wanted(sell, cause, true));
+        assert_eq!(events(&step), Vec::from_iter(wish), "{is_stopping}");
+        let wanted_by = trade.desk.account.orders.get(sell).unwrap();
+        assert_eq!(wanted_by.wanted_dead_by(), goes_on, "{is_stopping}");
+    }
+}
