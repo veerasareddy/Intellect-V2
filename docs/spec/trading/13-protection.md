@@ -342,6 +342,8 @@ step.
 **An old rung after a restart (ADR-0057).** An order of a ladder that ran before the restart can still work. When its exit no longer stands,
 it is cancelled, also for a trade without a target. That is decided only when the stop, the rules of time, the liquidation window and
 an unfinished flatten were each judged with facts of now. Until then the order stays, and what waits names it (`SELL_WOULD_EXCEED_LONG`).
+While the journal cannot commit, a sell that is left over like this and is not above the long is not ended by itself: no row of 10 §2 admits that cancel. It works
+on, and an exit that is decided ends it. When it is above the long, the excess rule (§1) ends it at once, through `emergency.log` (ADR-0058).
 
 **The lowest limit of a round (ADR-0057).** "Never above the previous rung" means the lowest limit that this round has asked for,
 whether that order left or not. After a wait in HELD the step is kept, and this bound with it. When the kept step is RUNG0, no rung stands before
@@ -486,7 +488,8 @@ is later. An exit decision that the journal does not show as older than the owne
     start a flatten is not finished because the ledger is empty: the fills and the position have to be there first (10 §2).
 12. **Handing a position back can sell it at once (ADR-0057).** The rules of §4 count from the first fill, also for the time in which
     the owner managed the trade. A trade that is older than its longest hold is therefore sold at once. When one of these rules would sell
-    at that moment, the page says so before the owner confirms.
+    at that moment, the page says so before the owner confirms. When the engine cannot tell, the page says "not known", never "nothing"
+    (`hand_back`, 19 §4, ADR-0058).
 
 **A short that a late sell left (ADR-0053).** A sell that fills after everything was sold leaves the account
 short, and the open quantity of the trade is below zero (08 T-FSM-138, 139).

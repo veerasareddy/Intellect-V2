@@ -195,7 +195,7 @@ own, writes it, so a hung journal writer does not block it.
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
    | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312, T-FSM-367) | The excess rule (13 §1): such a sell can only make the owner short |
    | The cancel or the change of a protective sell whose quantity no longer fits the open quantity | Without it a part of the position stays uncovered, or the sell is above the long |
-   | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD` | The order fills more easily. A higher price, and every other new target price, waits for the journal |
+   | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD`: its change, or its cancel where the venue ends the old order before the new one (13 §3, ADR-0058) | The order fills more easily. A higher price, and every other new target price, waits for the journal |
    | The owner's cancel of a sell the engine sent (13 §5c) | The owner's word on an order that rests. For a sell the engine placed for itself the record also carries the policy USER_MANAGED |
    | The cancel or the change of a buy that closes a short spread leg, in a buyback already decided | The buyback clears first too (14 §7) |
    | The cancel of the owner's buy that closes the short a late sell left (13 §5c, ADR-0053) | Without it the buy could open a long |
@@ -203,7 +203,8 @@ own, writes it, so a hung journal writer does not block it.
    | The HALTED latch | 16 §7 |
    | `ModeChanged` that engages the kill switch (ADR-0057) | Less exposure. It counts at once, also without a record. Without this row a restart after a failed journal would forget it. A release is not admitted |
    | The mark of the planned stop | Without it the next start would report a crash (below) |
-   | `TradePlanned` of a trade that only memory knows and whose contracts are held already: one that continues an ended trade (08 T-FSM-139, T-FSM-313), or an EXTERNAL one (REQ-A-023). Only in the append of the sell, the buy or the owner's word (the next two rows) that needs it, and before it (ADR-0057) | Without it that record names a trade that no table has, and the next start could replay nothing of the file. It opens no position and approves no entry |
+   | `OrderCreated` of a sell with the engine's own mark that was found at the broker while the journal cannot commit, so that only memory has its record (13 §1). Only in the append of its cancel, and before it, when that cancel serves an exit already decided or when the excess rule ends the sell because it is above the long (13 §1, ADR-0058) | Without it that cancel names an order that no table has. The exit would wait for the Resume, or a sell that can make the owner short would go on working until then. It sends nothing: the order is at the broker already |
+   | `TradePlanned` of a trade that only memory knows and whose contracts are held already: one that continues an ended trade (08 T-FSM-139, T-FSM-313), or an EXTERNAL one (REQ-A-023); for the found sell of the row above also when nothing is held (ADR-0058). Only in the append of the sell, the buy, the found sell (the row above, ADR-0058) or the owner's word (the next two rows) that needs it, and before it (ADR-0057) | Without it that record names a trade that no table has, and the next start could replay nothing of the file. It opens no position and approves no entry |
    | `AllocationChanged` by which the owner takes a position over, USER_MANAGED (ADR-0057) | The engine sells less by itself. Without it a restart would sell what the owner has taken over. A hand-back, and every other policy, is not admitted |
    | `ProtectionChanged` by which a flatten of the owner begins to stand, and the one by which a flatten that the journal or this file holds stands no more (ADR-0057) | Less exposure. Without the first a restart forgets the flatten; without the second it takes up one that is over, and sells what was bought since |
 
@@ -685,6 +686,15 @@ entry or an exit. M1-35 adds it with a migration, and writes it into the table a
 **The excursion of a trade (ADR-0057).** Each record of the shield says whether its two figures hold every price since the first fill.
 `shield_state` has no column for that. A page that shows the excursion takes that word from the record, and says so when prices are missing.
 
+**The price of the instrument at a fill (ADR-0058).** The record of a fill, `ExecutionConfirmed`, gets one more field: the last price of the instrument
+that the trading core held when the report of the fill came, with that price's own time. It is missing when the feed of the instrument was
+not LIVE then, and when the fill came from the broker's history. A record of an earlier payload version does not have it, and it is read as missing. It judges
+nothing. No table holds it: the study of the trade reads the record. The field stands here in words, and the task that builds it
+writes it into the code. Until then the page shows "—".
+
+**Whether a broker refused the sign-in (ADR-0058).** `VenueStateChanged` to DISCONNECTED says whether the venue refused the sign-in (08 T-FSM-078). The list of
+events shows that word beside the venue and the state (19 §4).
+
 **The broker's account summary has no history (ADR-0040).** The engine keeps only the latest
 summary of each account, with its time (30 §3). No table holds earlier ones, so no screen shows a
 history of the account's value. The trade-results curve is built from the ledger instead
@@ -848,8 +858,11 @@ through the journal. When a trade is CLOSED_FINAL and the bars after its last fi
 session is over (ADR-0057), the MarketHub emits one
 `TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
 window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
-with volume. Until then the contract stays subscribed, after those of priority 2 (11 §3). When the session is over, what is there is
-stored. A start does the same for each final trade without a window that ended since this was built. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
+with volume. Until then the contract stays subscribed, after those of priority 2 (11 §3). When the session is over, what is there of the
+bars after the last fill is stored. When the bars before the first fill are not there then, nothing is stored, the log says so, and the study says
+that the bars are not kept. A trade that began so soon after the open that the market had fewer bars before its first fill than the window asks for is no such case: it is
+stored with the bars that there were. "The session is over" means the end of the regular hours of the last session that had begun at the last fill; so a fill
+with a time just behind the close waits for no other day (ADR-0058). A start does the same for each final trade without a window that ended since this was built. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
 ended before that has no window.
 
 **How the bars are written (ADR-0054).** Each of the two rows of bars has one unit for its prices: the largest that

@@ -346,6 +346,11 @@ cause, also through a refusal, a withdrawal and UNKNOWN.
   (13 §5c). After a refusal, a withdrawal and a restart it is judged anew, from the short and from what the buy
   can still fill. The owner's own cancel of that buy lasts like every wish of the owner.
 - **When a second cause comes,** the one that stands longer is kept and recorded.
+  An exit that is decided takes over a cancel that was wanted for a replacement, with the cause of the exit, although the two stand equally
+  long (ADR-0058). Otherwise the wish would end with the replacement, and the exit would wait for a sell that nobody ends any more.
+- **A takeover that is changed or taken back (ADR-0058)** before its cancel has a record no longer wants the order dead. When the wish is recorded
+  already, or the newer policy ends the order too, the cancel is recorded with the cause `Owner`. That cause names no policy, so nothing reads a
+  takeover from it.
 
 **The time of an entry (ADR-0056).** An automated entry may work for the `order_timeout_s` of its strategy (12 §4), and not
 longer. The value is that of the strategy version which `TradePlanned` names, also after a later change. When that version
@@ -724,7 +729,7 @@ ended (17 §3), the pace of the other open CRITICAL alerts of this file (T-FSM-1
 |---|---|---|---|
 | DISCONNECTED | Connect command or auto-reconnect | CONNECTING | T-FSM-076 |
 | CONNECTING | Session established and authenticated | AUTHENTICATED | T-FSM-077 |
-| CONNECTING | Auth failure | DISCONNECTED + `venue.auth_failed` | T-FSM-078 |
+| CONNECTING | Auth failure | DISCONNECTED, and the record says that the sign-in was refused; the alert `venue.disconnected` says so too (17 §3, ADR-0058) | T-FSM-078 |
 | AUTHENTICATED | Begin order, position and execution sync; the first questions are for the list of all working orders and for the positions | SYNCING (protection allowed, with the limit of "The first list after a start or a reconnect", below, ADR-0056) | T-FSM-079 |
 | SYNCING | Reconciliation complete, the answer about the executions included (ADR-0057) | PROTECTION_SWEEP | T-FSM-080 |
 | PROTECTION_SWEEP | Every ExposureKey COVERED or reported | READY (entries allowed) | T-FSM-081 |
