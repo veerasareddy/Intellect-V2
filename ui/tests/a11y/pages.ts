@@ -2,7 +2,7 @@
 // recordings where one holds the state and on TEST MESSAGES where none can. A later screen task adds
 // its page here.
 import { readFileSync } from 'node:fs'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import type { test } from '../replay/engine'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
@@ -39,6 +39,8 @@ interface Moved {
   readonly name: string
   /** Opens the app and brings the page into its state. */
   readonly open: (page: Page, engine: Engine) => Promise<void>
+  /** What the reference picture has in its middle, on a page that is scrolled. */
+  readonly pictured?: (page: Page) => Locator
   /** Pairs of text colour and ground on an approved page that are too faint to read well and wait
       for the owner (CR-159): a change of a colour there is theirs to decide. Each pair has to be
       found still, so that its line goes when the page is changed; every other pair, and every other
@@ -141,6 +143,7 @@ export const PAGES: readonly Moved[] = [
       await page.getByRole('button', { name: /^Advanced/ }).click()
       await expect(page.getByText('The engine holds 14.')).toBeVisible()
     },
+    pictured: (page) => page.getByText('The engine holds 14.'),
   },
   {
     name: 'config-studio',

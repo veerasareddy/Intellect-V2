@@ -80,6 +80,8 @@ for (const moved of PAGES) {
       const still = { animations: 'disabled' } as const
       await settled(page)
       await page.addStyleTag({ path: fileURLToPath(new URL('still.css', import.meta.url)) })
+      // How far a click has scrolled the page depends on its timing.
+      await moved.pictured?.(page).evaluate((one) => { one.scrollIntoView({ block: 'center', behavior: 'instant' }) })
       await expect(page).toHaveScreenshot(name, still)
     })
   })
