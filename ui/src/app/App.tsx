@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { controlEngine, type ControlEngine } from '@/data/controls'
 import { ownerEngine, type OwnerEngine } from '@/data/owner'
 import { playerEngine } from '@/data/player'
 import { isSimulated } from '@/data/source'
@@ -27,6 +28,7 @@ import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
 import { navigate, useRoute } from './useRoute'
 import { useEngineSession } from './useEngineSession'
+import { TopBarFrame } from './topbar/TopBarFrame'
 import { useSession } from './useSession'
 import styles from './App.module.css'
 
@@ -52,17 +54,18 @@ function Page({ page }: { page: PageKey }) {
   return <ConfigPage />
 }
 
-function Pages({ username, signOut }: { username: string; signOut: () => void }) {
+function Pages({ engine, username, signOut }: { engine: ControlEngine | null; username: string; signOut: () => void }) {
   const { page, params } = useRoute()
-  const shell = useMemo<Shell>(() => ({ current: page, params, items: PAGES, go, username, signOut }), [page, params, username, signOut])
+  const shell = useMemo<Shell>(() => ({ current: page, params, items: PAGES, go }), [page, params])
   return (
     <ShellContext.Provider value={shell}>
       <Sidebar current={page} onSelect={navigate} />
       <main className={styles.main}>
-        <SessionBanner />
-        <PageBoundary page={page}>
-          <Page page={page} />
-        </PageBoundary>
+        <TopBarFrame engine={engine} username={username} signOut={signOut} banner={<SessionBanner />}>
+          <PageBoundary page={page}>
+            <Page page={page} />
+          </PageBoundary>
+        </TopBarFrame>
       </main>
     </ShellContext.Provider>
   )
@@ -71,17 +74,18 @@ function Pages({ username, signOut }: { username: string; signOut: () => void })
 /** In a browser there is no engine: the prototype's sign-in on the mock. */
 function Prototype() {
   const { session, signedIn, signOut } = useSession()
-  return session ? <Pages username={session.username} signOut={signOut} /> : <LoginPage onSignedIn={signedIn} />
+  return session ? <Pages engine={null} username={session.username} signOut={signOut} /> : <LoginPage onSignedIn={signedIn} />
 }
 
 /** Inside the app the engine alone answers for the session. */
 function Desktop({ engine }: { engine: OwnerEngine }) {
   const { signedIn, leaving, notice, open, signOut } = useEngineSession(engine)
   const [player] = useState(playerEngine)
+  const [control] = useState(controlEngine)
   if (signedIn && player !== null) {
     return (
       <PlayerProvider engine={player}>
-        <Pages username={OWNER_NAME} signOut={signOut} />
+        <Pages engine={control} username={OWNER_NAME} signOut={signOut} />
       </PlayerProvider>
     )
   }

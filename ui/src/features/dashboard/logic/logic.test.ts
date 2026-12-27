@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { HealthSnapshot } from '@/data/health'
 import { downsample } from './downsample'
 import { feedStatus } from './feedStatus'
-import { formatAge, formatPrice, formatUptime, environmentLabel } from './format'
+import { formatAge, formatClock, formatDate, formatMinute, formatPrice, formatUptime } from './format'
 import { cpuTone, latencyTone, memoryPercent, slotPercent, slotTone } from './gauges'
 import { priceAge } from './priceAge'
 import { stabilise, HOLD_MS } from './stability'
@@ -105,7 +105,7 @@ describe('formatting', () => {
     expect(formatPrice(0)).toBe('0.00')
   })
 
-  it('formats ages, uptime and environment', () => {
+  it('formats ages and uptime', () => {
     expect(formatAge(null)).toBe('')
     expect(formatAge(5)).toBe('5s')
     expect(formatAge(300)).toBe('5m')
@@ -114,9 +114,6 @@ describe('formatting', () => {
     expect(formatUptime(1500)).toBe('25m')
     expect(formatUptime(3 * 3600 + 120)).toBe('3h 2m')
     expect(formatUptime(2 * 3600)).toBe('2h')
-    expect(environmentLabel('paper-sim')).toBe('PAPER')
-    expect(environmentLabel('live')).toBe('LIVE')
-    expect(environmentLabel(undefined)).toBe('PAPER')
   })
 })
 
@@ -178,5 +175,14 @@ describe('flow summary', () => {
   it('formats the expiry as month/day', () => {
     expect(expiryLabel('20261112')).toBe('11/12')
     expect(expiryLabel(null)).toBe('')
+  })
+})
+
+describe('every time in ET (REQ-UI-047)', () => {
+  it('writes the clock, the minute and the day of New York whatever the computer’s zone', () => {
+    expect(formatClock('2026-07-01T03:59:58Z')).toBe('23:59:58 ET')
+    expect(formatMinute('2026-07-01T03:59:58Z')).toBe('23:59 ET')
+    expect(formatDate('2026-07-01T03:59:58Z')).toBe('2026-06-30')
+    expect([formatClock(null), formatMinute('no'), formatDate(undefined)]).toEqual(['—', '', ''])
   })
 })

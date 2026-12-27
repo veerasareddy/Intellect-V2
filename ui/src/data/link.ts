@@ -7,7 +7,8 @@
 // heartbeat. The host begins a topic again only if it counted the page as silent as well, so at the
 // next heartbeat a topic that still waits for its snapshot asks for a resync, once.
 
-const SILENT_MS = 5_000
+/** How long without a heartbeat makes the link stale. */
+export const SILENT_MS = 5_000
 const ASK_MS = 2_000
 
 /** Starts a timer and returns the function that ends it. */

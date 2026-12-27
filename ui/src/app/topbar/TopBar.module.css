@@ -1,0 +1,43 @@
+/* The look of the Dashboard's control bar, which this bar takes the place of. It is kept low and
+   takes part of the page's own top padding, so that a full page still fits one screen. */
+.top { position: sticky; top: var(--banner-height); z-index: 10002; margin-bottom: calc(-1 * 12px); padding: 4px var(--space-4) 0; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 1400px; margin: 0 auto; padding: 3px 12px; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border: 1px solid #334155; border-radius: 14px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4); }
+.brand { color: var(--gold); font: 700 11px var(--font-mono); letter-spacing: 2px; }
+.chip { --c: #60a5fa; padding: 4px 10px; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); border: 1px solid color-mix(in srgb, var(--c) 30%, transparent); border-radius: 10px; }
+.chip[data-tone='warn'] { --c: #fbbf24; }
+.chip[data-tone='live'] { --c: #f87171; }
+.chip[data-tone='offline'] { --c: #94a3b8; }
+.space { flex: 1; }
+.clock { font: 600 11px var(--font-mono); color: #94a3b8; }
+.dry, .kill { padding: 4px 10px; border-radius: 10px; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; cursor: pointer; }
+.dry { color: #fbbf24; background: linear-gradient(135deg, rgba(234, 179, 8, 0.2), rgba(234, 179, 8, 0.3)); border: 1px solid rgba(234, 179, 8, 0.5); }
+.kill { color: #fecaca; background: #7f1d1d; border: 1px solid #dc2626; }
+.kill[data-on='true'] { color: #0f172a; background: #fbbf24; border-color: #fbbf24; }
+.restart, .shutdown { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; cursor: pointer; border-radius: 8px; }
+.restart { color: #60a5fa; background: linear-gradient(135deg, rgba(59, 130, 246, 0.15), rgba(37, 99, 235, 0.2)); border: 1px solid rgba(59, 130, 246, 0.4); }
+.shutdown { color: #f87171; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.3); }
+.divider { width: 1px; height: 18px; background: #334155; }
+.avatar { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 10px; font-weight: 700; color: #0f172a; background: var(--gold); }
+.name { font-size: 11px; color: #cbd5e1; }
+.signOut { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: #94a3b8; background: transparent; border: 1px solid #334155; border-radius: 8px; cursor: pointer; }
+.bar button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.line, .lost, .refused, .halted, .blocks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 1400px; margin: var(--space-2) auto 0; padding: var(--space-2) var(--space-4); border: 1px solid #334155; border-radius: 10px; font-size: 12px; color: var(--text); background: var(--bg-panel-flat); }
+.lost, .halted, .refused { border-color: #dc2626; color: #fecaca; background: #2a0f12; }
+.blocks { flex-direction: column; align-items: flex-start; border-color: rgba(234, 179, 8, 0.5); list-style: none; }
+.why { color: var(--text-muted); }
+.line button, .refused button, .halted button { padding: 4px 10px; color: var(--text); background: transparent; border: 1px solid #64748b; border-radius: 8px; font-size: 11px; font-weight: 700; cursor: pointer; }
+.line button:disabled, .halted button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+/* It only switches the page's controls off and takes no room of its own. */
+.page { display: contents; }
+
+.dialog { max-width: 420px; padding: 20px 22px; color: #e2e8f0; background: #0f172a; border: 1px solid #334155; border-radius: 12px; }
+.dialog::backdrop { background: rgba(2, 6, 14, 0.7); }
+.dialog h2 { margin: 0 0 8px; font-size: 14px; }
+.dialog label { display: block; margin-bottom: 4px; font-size: 12px; color: #94a3b8; }
+.dialog input { width: 100%; padding: 6px 8px; color: #e2e8f0; background: #08111d; border: 1px solid #334155; border-radius: 8px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.actions button { padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; color: #0f172a; background: var(--gold); border: 1px solid var(--gold); cursor: pointer; }
+.actions button[type='button'] { color: #94a3b8; background: transparent; border-color: #334155; }
+.actions button:disabled { cursor: not-allowed; opacity: 0.5; }

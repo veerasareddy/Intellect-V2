@@ -6,7 +6,7 @@ import type { TopicEvent } from './bridge'
 interface Copy<T> {
   /** As the engine last sent it; null while nothing has come. */
   readonly data: T | null
-  /** False while `data` is missing or may be old. It stays true when messages just stop: M1-70. */
+  /** False while `data` is missing or may be old, also when the engine's messages have stopped. */
   readonly current: boolean
   /** Why the copy could not be kept up, in words. */
   readonly problem: string | null

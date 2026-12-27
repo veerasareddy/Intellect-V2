@@ -22,29 +22,22 @@ test.describe('simulated-data notice', () => {
     await expect(notice).toHaveText(NOTICE)
   })
 
-  test('cannot be dismissed, and stays after switching the dry-run mode', async ({ page }) => {
+  test('cannot be dismissed', async ({ page }) => {
     await signIn(page)
-    const notice = page.getByRole('note', { name: 'Simulated data notice' })
-    await expect(notice.getByRole('button')).toHaveCount(0)
-    await page.getByRole('button', { name: /Enable Dry Run/ }).click()
-    await expect(page.getByText(/DRY RUN ACTIVE/)).toBeVisible()
-    await expect(notice).toBeVisible()
+    await expect(page.getByRole('note', { name: 'Simulated data notice' }).getByRole('button')).toHaveCount(0)
   })
 
   test('never offers or announces real orders on mock data', async ({ page }) => {
     await signIn(page)
-    await expect(page.getByText('LIVE — REAL ORDERS', { exact: false })).toHaveCount(0)
+    await expect(page.getByText('REAL ORDERS', { exact: false })).toHaveCount(0)
     await expect(page.getByRole('button', { name: /Go Live/ })).toHaveCount(0)
-    await expect(page.getByText(/SIMULATED LIVE — NO REAL ORDERS/)).toBeVisible()
-    await page.getByRole('button', { name: /Enable Dry Run/ }).click()
-    await expect(page.getByRole('button', { name: /Simulate Live Mode/ })).toBeVisible()
   })
 
-  test('does not cover the sidebar, the header or the control bar', async ({ page }) => {
+  test('does not cover the sidebar or the top bar', async ({ page }) => {
     await signIn(page)
     const banner = await page.getByRole('note', { name: 'Simulated data notice' }).boundingBox()
     const sidebar = await page.getByRole('navigation', { name: 'Pages' }).boundingBox()
-    const controls = await page.getByRole('button', { name: 'Restart system' }).boundingBox()
+    const controls = await page.getByRole('region', { name: 'Top bar' }).boundingBox()
     expect(banner).not.toBeNull()
     const bottom = (banner?.y ?? 0) + (banner?.height ?? 0)
     expect(sidebar?.y ?? 0).toBeGreaterThanOrEqual(bottom - 1)

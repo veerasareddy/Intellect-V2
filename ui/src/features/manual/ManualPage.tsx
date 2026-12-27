@@ -36,7 +36,7 @@ export function ManualPage() {
   const stripReady = strip.feed.state === 'ready' ? strip.feed.value : null
   return (
     <div className={styles.page}>
-      <PageHeader title="Manual Orders" environment={ready?.value.environment} subtitle={ready ? subtitleOf(ready.value, market.engine !== null) : 'Connecting…'}>
+      <PageHeader title="Manual Orders" subtitle={ready ? subtitleOf(ready.value, market.engine !== null) : 'Connecting…'}>
         {market.synthetic ? <SyntheticMark /> : null}
         {ready ? <Chips ready={ready} inApp={market.engine !== null} onBroker={setBroker} onLegend={() => { setLegend(true) }} /> : null}
       </PageHeader>

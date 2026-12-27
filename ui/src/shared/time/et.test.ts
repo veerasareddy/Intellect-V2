@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { etClock, etClockMs, etDate, etDateBefore, etDateTime } from './etTime'
+import { etClock, etClock12, etClockMs, etDate, etDateBefore, etDateTime } from './et'
 describe('New York dates', () => {
   it('uses the New York day, not the UTC day', () => {
     // 2026-11-30 02:30 UTC is still 21:30 on 11-29 in New York (EST, UTC-5).
@@ -40,5 +40,15 @@ describe('New York clock with milliseconds', () => {
   })
   it('shows a dash for a missing time', () => {
     expect([etClockMs(null), etClockMs('x')]).toEqual(['—', '—'])
+  })
+})
+describe('New York clock on twelve hours', () => {
+  const at = (isoUtc: string) => etClock12(Date.parse(isoUtc))
+  it('names morning, noon, midnight and evening', () => {
+    expect(at('2026-11-16T14:30:05Z')).toBe('09:30:05 AM ET')
+    expect(at('2026-11-16T17:00:00Z')).toBe('12:00:00 PM ET')
+    expect(at('2026-11-16T05:05:09Z')).toBe('12:05:09 AM ET')
+    expect(at('2026-11-16T23:15:00Z')).toBe('06:15:00 PM ET')
+    expect(at('2026-07-15T13:30:00Z')).toBe('09:30:00 AM ET')
   })
 })

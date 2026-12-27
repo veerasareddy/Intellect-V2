@@ -8,7 +8,7 @@ import type {
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
-  StudioChange,
+  StudioChange, Mode, Safety, SafetyResume, SetDryRun, SetKillSwitch, StopRequest,
 } from '@/contract/types'
 import { after, createLink, type After } from './link'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
@@ -51,6 +51,11 @@ const CALL = {
   'config.apply': 'config_apply',
   'player.sessions': 'player_sessions',
   'player.control': 'player_control',
+  'mode.set_kill_switch': 'mode_set_kill_switch',
+  'mode.set_dry_run': 'mode_set_dry_run',
+  'safety.resume': 'safety_resume',
+  'system.shutdown': 'system_shutdown',
+  'system.restart': 'system_restart',
   subscribe: 'subscribe',
   unsubscribe: 'unsubscribe',
   resync: 'resync',
@@ -72,10 +77,17 @@ interface Commands extends StudioCommands {
   'config.save_draft': { body: ConfigSaveDraft; answer: ConfigDraftSaved }
   'config.apply': { body: ConfigApply; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
+  'mode.set_kill_switch': { body: SetKillSwitch; answer: Accepted }
+  'mode.set_dry_run': { body: SetDryRun; answer: Accepted }
+  'safety.resume': { body: SafetyResume; answer: Accepted }
+  'system.shutdown': { body: StopRequest; answer: Accepted }
+  'system.restart': { body: StopRequest; answer: Accepted }
 }
 interface Topics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
+  mode: { snapshot: Mode; delta: Mode }
+  safety: { snapshot: Safety; delta: Safety }
   events: { snapshot: RecentEvents; delta: JournalEvent }
   studio: { snapshot: Definitions; delta: StudioChange }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }

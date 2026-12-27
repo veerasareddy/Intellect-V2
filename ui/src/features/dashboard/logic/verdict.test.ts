@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ReadyItem } from './readiness'
 import { scopeOf, verdictOf, type VerdictInput } from './verdict'
 const item = (label: string, tone: ReadyItem['tone'], text = 'Ready'): ReadyItem => ({ label, tone, text })
-const ok: VerdictInput = { items: [item('Price', 'ready'), item('ES Chain', 'ready'), item('SPX Bars', 'ready'), item('0DTE Flow', 'ready')], running: true, brokerConnected: true, killSwitch: false, unprotected: 0 }
+const ok: VerdictInput = { items: [item('Price', 'ready'), item('ES Chain', 'ready'), item('SPX Bars', 'ready'), item('0DTE Flow', 'ready')], running: true, brokerConnected: true, unprotected: 0 }
 describe('the verdict at the top of the Dashboard (REQ-UI-011)', () => {
-  it('is safe when every feed, the runtime and the broker are ready and the kill switch is off', () => {
+  it('is safe when every feed, the runtime, the broker and the positions are known and ready', () => {
     expect(verdictOf(ok)).toEqual({ kind: 'SAFE', headline: 'SAFE TO TRADE', lead: 'Every feed, broker and check that entries need is ready.', blockers: [], attention: [] })
   })
   it('names each thing that holds up entries, with what it holds up', () => {
@@ -14,15 +14,14 @@ describe('the verdict at the top of the Dashboard (REQ-UI-011)', () => {
     expect(v.blockers).toEqual([{ label: 'SPX Bars', text: '71% (~12m)', scope: 'entries on SPX' }, { label: 'ES Chain', text: 'No data', scope: 'entries on ES' }])
   })
   it('says one thing in the singular', () => { expect(verdictOf({ ...ok, items: [item('Price', 'failed', 'No data')] }).lead).toBe('One thing holds up new entries:') })
-  it('is not safe with the kill switch on, the runtime stopped or the broker not connected, and says what each holds up', () => {
-    expect(verdictOf({ ...ok, killSwitch: true }).blockers).toEqual([{ label: 'Kill switch', text: 'on: exits and cancels still work', scope: 'every new entry' }])
+  it('is not safe with the runtime stopped or the broker not connected, and says what each holds up', () => {
     expect(verdictOf({ ...ok, running: false }).blockers[0]).toEqual({ label: 'Runtime', text: 'stopped', scope: 'everything' })
     expect(verdictOf({ ...ok, brokerConnected: false }).blockers[0]).toEqual({ label: 'Broker', text: 'not connected', scope: 'every order' })
   })
-  it('never calls it safe while the kill switch state is not known', () => {
-    const v = verdictOf({ ...ok, killSwitch: null })
+  it('never calls it safe while the positions are not known', () => {
+    const v = verdictOf({ ...ok, unprotected: null })
     expect(v.kind).toBe('NOT_SAFE')
-    expect(v.blockers[0]?.text).toBe('state not known yet')
+    expect(v.blockers).toEqual([{ label: 'Positions', text: 'not known yet', scope: 'every new entry' }])
   })
   it('is closed, not unsafe, when the only thing is the market being shut', () => {
     const v = verdictOf({ ...ok, items: [item('Price', 'ready'), item('ES Chain', 'closed', 'Outside RTH')] })
@@ -40,12 +39,12 @@ describe('what needs attention without holding up entries', () => {
     expect(verdictOf({ ...ok, unprotected: 1 })).toMatchObject({ kind: 'SAFE', attention: ['1 open position has no protective order'] })
     expect(verdictOf({ ...ok, unprotected: 2 }).attention).toEqual(['2 open positions have no protective order'])
   })
-  it('says nothing before the positions are heard, and nothing when all are covered', () => {
+  it('says nothing needs attention before the positions are heard, and nothing when all are covered', () => {
     expect(verdictOf({ ...ok, unprotected: null }).attention).toEqual([])
     expect(verdictOf(ok).attention).toEqual([])
   })
   it('keeps the attention when entries are blocked too', () => {
-    expect(verdictOf({ ...ok, killSwitch: true, unprotected: 1 })).toMatchObject({ kind: 'NOT_SAFE', attention: ['1 open position has no protective order'] })
+    expect(verdictOf({ ...ok, running: false, unprotected: 1 })).toMatchObject({ kind: 'NOT_SAFE', attention: ['1 open position has no protective order'] })
   })
 })
 describe('what a feed holds up', () => {

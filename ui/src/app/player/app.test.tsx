@@ -21,16 +21,12 @@ vi.mock('@/data/owner', async (original) => ({
 vi.mock('@/features/login/EngineLogin', () => ({
   EngineLogin: ({ onSignedIn }: { onSignedIn: () => void }) => <button type="button" onClick={onSignedIn}>Sign in</button>,
 }))
-vi.mock('@/features/dashboard/DashboardPage', async () => {
-  const { useShell } = await import('@/shared/shell')
-  return {
-    DashboardPage: () => {
-      const shell = useShell()
-      if (held.broken) throw new Error('broken page')
-      return <button type="button" onClick={shell.signOut}>Sign out</button>
-    },
-  }
-})
+vi.mock('@/features/dashboard/DashboardPage', () => ({
+  DashboardPage: () => {
+    if (held.broken) throw new Error('broken page')
+    return null
+  },
+}))
 
 const ends: (() => void)[] = []
 afterEach(() => {
@@ -68,7 +64,7 @@ describe('the player in the app', () => {
     await say(engine, { loaded: LOADED })
     expect(engine.player.followed()).toBe(true)
     expect(engine.events.followed()).toBe(true)
-    await press(view, 'Sign out')
+    await act(async () => { view.querySelector<HTMLButtonElement>('button[aria-label="Sign out"]')?.click(); await Promise.resolve() })
     expect(engine.player.followed()).toBe(false)
     expect(engine.events.followed()).toBe(false)
   })

@@ -7,19 +7,15 @@ import { feedReadiness, flowReadiness, optionBarsItem, type ReadyItem } from './
 import { feedStatus, type FeedStatus } from './logic/feedStatus'
 import { formatClock } from './logic/format'
 import { pipelineView, type PipelineView } from './logic/pipelineView'
-import { useControls, type Controls } from './useControls'
 import { useFlow, type FlowState } from './useFlow'
 import { useLiveHealth, type LiveHealth } from './useLiveHealth'
 import { usePolled } from '@/shared/usePolled'
-import { useRestart, type Restart } from './useRestart'
 
 const READINESS_POLL_MS = 30_000
 const PIPELINE_POLL_MS = 15_000
 
 export interface Dashboard {
   readonly live: LiveHealth
-  readonly restart: Restart
-  readonly controls: Controls
   readonly flow: FlowState
   readonly flowSymbol: string
   readonly feed: FeedStatus
@@ -36,8 +32,6 @@ export function useDashboard(): Dashboard {
   const active = usePageActive()
   const live = useLiveHealth(active)
   const { health } = live
-  const restart = useRestart(live.show)
-  const controls = useControls(live.refresh)
   const nowMs = useNow(1000).getTime()
   const flowSymbol = symbolOf(health)
   const flow = useFlow(flowSymbol, active && health !== null)
@@ -48,7 +42,7 @@ export function useDashboard(): Dashboard {
   const feeds = health ? feedReadiness(health, flowItem) : []
   const bars = optionBarsItem(optionBars)
   return {
-    live, restart, controls, flow, flowSymbol, nowMs,
+    live, flow, flowSymbol, nowMs,
     feed: feedStatus(health, nowMs, formatClock),
     readiness: bars ? [...feeds, bars] : feeds,
     pipeline: pipelineView(health, fallback),
