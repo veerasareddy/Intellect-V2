@@ -25,15 +25,22 @@ function heldUp(block: SafetyBlock): string {
 
 const blockHold = (block: SafetyBlock): Hold => ({ label: scopeText(block), text: block.message, scope: heldUp(block) })
 
+/** What the run and its mode hold up. */
+function runHolds({ mode, stopping }: EngineState): Hold[] {
+  const holds: Hold[] = []
+  if (stopping !== null) holds.push({ label: 'Intellect', text: 'stopping', scope: EVERY })
+  if (mode === null) holds.push({ label: 'Environment', text: 'not known yet', scope: EVERY })
+  if (mode?.kill_switch) holds.push({ label: 'Kill switch', text: 'on: exits and cancels still work', scope: EVERY })
+  return holds
+}
+
 /** What holds up new entries, for the Dashboard's verdict: never empty where the engine's bar shows a state. */
 function holdsOf(hasEngine: boolean, state: EngineState): Hold[] {
   // The browser prototype has no engine to hold anything up; its verdict is the mock's own.
   if (!hasEngine) return []
   if (state.lost !== null) return [{ label: 'Engine link', text: 'lost', scope: EVERY }]
-  const { mode, safety } = state
-  const holds: Hold[] = []
-  if (mode === null) holds.push({ label: 'Environment', text: 'not known yet', scope: EVERY })
-  if (mode?.kill_switch) holds.push({ label: 'Kill switch', text: 'on: exits and cancels still work', scope: EVERY })
+  const { safety } = state
+  const holds = runHolds(state)
   if (safety === null) holds.push({ label: 'Safety state', text: 'not known yet', scope: EVERY })
   else if (safety.halt) holds.push({ label: 'HALTED', text: haltText(safety.halt), scope: EVERY })
   else if (safety.state !== 'NORMAL') holds.push(...safety.blocks.map(blockHold))

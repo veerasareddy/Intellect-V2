@@ -40,7 +40,7 @@ const planned = contractSchema<Planned>()(z.object({
   stop: z.object({ restarts: z.boolean() }).nullable(),
 }))
 
-/** What is open, in all books together. */
+/** What is open at a broker. What a Dry Run holds is no exposure, and no broker protects it. */
 export interface Open {
   readonly positions: number
   readonly orders: number
@@ -49,8 +49,8 @@ export interface Open {
 }
 
 const openOf = ({ totals, unassigned }: Held): Open => ({
-  positions: totals.real.positions + totals.dry_run.positions,
-  orders: totals.real.working_orders + totals.dry_run.working_orders,
+  positions: totals.real.positions,
+  orders: totals.real.working_orders,
   unmatched: unassigned.length,
 })
 

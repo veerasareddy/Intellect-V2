@@ -559,6 +559,7 @@ describe('the planned stop', () => {
     const stopped = () => {
       expect(words(view)).toContain('Intellect is closing.')
       expect(entry(view)).toBe('Intellect is stopping.')
+      expect(holds(view)).toContain('Intellect')
       for (const name of ['Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
     }
     stopped()
