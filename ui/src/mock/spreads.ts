@@ -11,7 +11,7 @@ import { SESSION_CLOSE } from '@engine/market'
 import { payoffCurve } from '@engine/spreadPayoff'
 import { breakevens, type LegQuote, type SpreadStructure } from '@engine/spreadPreflight'
 import { engine, iso, real, ref } from './adapter'
-import { accountWire, inRange, streakWire, type Booked, type Days, type RangeQuery } from './spreadAccount'
+import { accountWire, counts, inRange, streakWire, todayWire, type Booked, type Days, type RangeQuery } from './spreadAccount'
 import { widthPresets } from './spreadBuilder'
 export const STRUCTURE_LABEL: Readonly<Record<string, string>> = { CREDIT_SPREAD: 'Credit spread', DEBIT_SPREAD: 'Debit spread', IRON_CONDOR: 'Iron condor', STRADDLE: 'Straddle', STRANGLE: 'Strangle' }
 const STATE_TEXT: Readonly<Record<string, string>> = { ENTRY_WORKING: 'Entering', OPEN: 'Open', EXITING: 'Closing', FLAT_PENDING_FINAL: 'Settling' }
@@ -164,7 +164,6 @@ const days: Days<History> = {
   of: (h) => dayIn(instrument(h.symbol).exchangeTz, Date.parse(h.closed_at)),
   ago: (h, n) => dayIn(instrument(h.symbol).exchangeTz, real(engine.market.now) - n * DAY_MS),
 }
-const counts = (h: History): boolean => h.book !== 'DRY' && h.receipt_status !== 'PROVISIONAL'
 const booked = (h: History): Booked => ({ net: h.net, held_s: h.held_s, closed_at: h.closed_at, direction: h.direction, width: h.width })
 /** What the open book risks: the most it could make, and the short strike nearest the market, in points and in expected moves. */
 function riskWire(open: readonly ReturnType<typeof openWire>[]) {
@@ -180,14 +179,15 @@ export function spreadsWire(query: RangeQuery = NO_RANGE) {
   const live = engine.spreadsView()
   const everything = closedReceipts().map(historyWire)
   const history = everything.filter((h) => inRange(h, query, days))
-  const closedToday = everything.filter((h) => days.of(h) === days.ago(h, 0))
+  const closedToday = everything.filter((h) => counts(h) && days.of(h) === days.ago(h, 0))
   const open = live.filter((v) => v.state === 'OPEN' || v.state === 'EXITING').map(openWire)
   const mode = engine.modeView()
-  const unrealized = open.reduce((a, o) => a + o.pnl, 0), realizedToday = closedToday.reduce((a, h) => a + h.net, 0)
+  // A dry run is listed and stands in no figure (D-38).
+  const inBook = open.filter((o) => o.book !== 'DRY')
   return {
     generated_at: iso(), environment: mode.environment.toUpperCase(), real_money: mode.environment === 'live', dry_run: mode.dryRun[mode.environment], kill_switch: mode.killSwitch,
-    kpis: { currency: kpiCurrency([...open, ...closedToday]), open: open.length, unrealized, at_risk: open.reduce((a, o) => a + o.max_loss, 0), closed_today: closedToday.length, closed_today_pnl: realizedToday, total_today: unrealized + realizedToday, session_seconds_left: Math.max(0, Math.round((SESSION_CLOSE - engine.market.now) / 1000)) },
+    kpis: { currency: kpiCurrency([...inBook, ...closedToday]), open: open.length, ...todayWire(open, closedToday), session_seconds_left: Math.max(0, Math.round((SESSION_CLOSE - engine.market.now) / 1000)) },
     working: live.flatMap((v) => { const w = workingWire(v); return w ? [w] : [] }), open, history, stats: statsWire(history), account: accountWire(history.filter(counts).map(booked)),
-    streak: streakWire(everything.filter(counts).map(booked)), risk: riskWire(open), range: { range: query.range ?? 'all', from: query.from, to: query.to }, setup: setupWire(),
+    streak: streakWire(everything.filter(counts).map(booked)), risk: riskWire(inBook), range: { range: query.range ?? 'all', from: query.from, to: query.to }, setup: setupWire(),
   }
 }

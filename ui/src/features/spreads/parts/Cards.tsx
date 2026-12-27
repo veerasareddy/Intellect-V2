@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Spreads } from '@/data/spreads'
 import { pnlTone } from '@/shared/tone'
+import { isPaused } from '../logic/book'
 import { money, signed } from '../logic/format'
 import styles from './Cards.module.css'
 type Tone = 'good' | 'bad' | 'gold' | 'muted' | 'info'
@@ -15,11 +16,13 @@ const toneOf = (n: number): Tone => { const t = pnlTone(n); return t === 'good' 
 export function Cards({ s }: { s: Spreads }) {
   const k = s.kpis
   const cur = k.currency
-  const missing = s.open.filter((o) => !o.exits.armed).length
+  const armed = s.open.filter((o) => o.exits.armed).length
+  // While a spread closes, and in a dry run, its rules are paused and not missing.
+  const missing = s.open.filter((o) => !o.exits.armed && !isPaused(o)).length
   return (
     <div className={styles.cards} role="group" aria-label="Headline figures">
       <Card label="Open spreads" value={String(k.open)} tone="info">
-        {k.open === 0 ? 'nothing open' : <>{String(k.open - missing)} with exit rules{missing > 0 ? <> · <b>{String(missing)} MISSING</b></> : null}</>}
+        {k.open === 0 ? 'nothing open' : <>{String(armed)} with exit rules{missing > 0 ? <> · <b>{String(missing)} MISSING</b></> : null}</>}
       </Card>
       <Card label="Unrealized P/L" value={cur === null ? '—' : signed(k.unrealized, cur)} tone={cur === null ? 'muted' : toneOf(k.unrealized)}>{cur === null ? 'risk —' : `at risk ${money(k.at_risk, cur)}`}</Card>
       <Card label="Closed today" value={String(k.closed_today)} tone="gold">{cur === null ? 'P/L —' : `P/L ${signed(k.closed_today_pnl, cur)}`}</Card>

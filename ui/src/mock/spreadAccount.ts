@@ -72,3 +72,13 @@ export function streakWire(all: readonly Booked[]) {
   const recent = byTime(all).slice(-20)
   return { recent: recent.map((r) => (r.net > 0 ? 'WIN' as const : 'LOSS' as const)), win_rate: recent.length === 0 ? null : (recent.filter((r) => r.net > 0).length / recent.length) * 100, current: currentStreak(byTime(all)) }
 }
+interface OpenRow { readonly book: string; readonly pnl: number; readonly max_loss: number }
+interface ClosedRow { readonly book: string; readonly receipt_status: string; readonly net: number }
+/** Whether a closed spread stands in a figure: no dry run, and a receipt that is final (D-38). */
+export const counts = (h: Omit<ClosedRow, 'net'>): boolean => h.book !== 'DRY' && h.receipt_status !== 'PROVISIONAL'
+/** The headline figures of today, from what counts. A dry run is listed and stands in none of them. */
+export function todayWire(open: readonly OpenRow[], closedToday: readonly ClosedRow[]) {
+  const held = open.filter((o) => o.book !== 'DRY'), closed = closedToday.filter(counts)
+  const unrealized = held.reduce((a, o) => a + o.pnl, 0), realized = closed.reduce((a, h) => a + h.net, 0)
+  return { unrealized, at_risk: held.reduce((a, o) => a + o.max_loss, 0), closed_today: closed.length, closed_today_pnl: realized, total_today: unrealized + realized }
+}

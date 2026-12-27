@@ -7,14 +7,14 @@ const row = (id: string, over: Partial<SpreadHistoryRow> = {}): SpreadHistoryRow
   entry_net: 0.9, close_net: 0.45, gross: 90, fees: 2, net: 88, return_pct: 10, credit_captured_pct: 50, held_s: 600, venue: 'IBKR', exit_reason: 'SPREAD_TAKE_PROFIT', closed_at: '2026-12-01T15:00:00.000Z',
   receipt_status: 'FINAL', wealth_plan: null, book: 'PAPER', ...over,
 })
-const rows = [row('S1'), row('S2', { net: -40, direction: 'BEARISH', symbol: 'ES', exit_reason: 'SPREAD_STOP_LOSS' }), row('S3', { book: 'DRY' }), row('S4', { receipt_status: 'PROVISIONAL' })]
+const rows = [row('S1'), row('S2', { net: -40, direction: 'BEARISH', symbol: 'SPY', exit_reason: 'SPREAD_STOP_LOSS' }), row('S3', { book: 'DRY' }), row('S4', { receipt_status: 'PROVISIONAL' })]
 describe('closed spreads as a list', () => {
   it('counts only a final receipt that was not a dry run as booked', () => {
     expect(rows.map(isBooked)).toEqual([true, true, false, false])
   })
   it('narrows by symbol, direction, exit and result, and "not booked" names the dry runs and provisional receipts', () => {
     expect(filterHistory(rows, NO_FILTER)).toHaveLength(4)
-    expect(filterHistory(rows, { ...NO_FILTER, symbol: 'ES' }).map((h) => h.trade_id)).toEqual(['S2'])
+    expect(filterHistory(rows, { ...NO_FILTER, symbol: 'SPY' }).map((h) => h.trade_id)).toEqual(['S2'])
     expect(filterHistory(rows, { ...NO_FILTER, direction: 'BULLISH' }).map((h) => h.trade_id)).toEqual(['S1', 'S3', 'S4'])
     expect(filterHistory(rows, { ...NO_FILTER, exit: 'SPREAD_STOP_LOSS' }).map((h) => h.trade_id)).toEqual(['S2'])
     expect(filterHistory(rows, { ...NO_FILTER, result: 'wins' }).map((h) => h.trade_id)).toEqual(['S1'])
@@ -22,7 +22,11 @@ describe('closed spreads as a list', () => {
     expect(filterHistory(rows, { ...NO_FILTER, result: 'unbooked' }).map((h) => h.trade_id)).toEqual(['S3', 'S4'])
   })
   it('offers the symbols and exits that exist', () => {
-    expect(optionsOf(rows)).toEqual({ symbols: ['ES', 'SPX'], exits: ['SPREAD_STOP_LOSS', 'SPREAD_TAKE_PROFIT'] })
+    expect(optionsOf(rows, NO_FILTER)).toEqual({ symbols: ['SPX', 'SPY'], exits: ['SPREAD_STOP_LOSS', 'SPREAD_TAKE_PROFIT'] })
+  })
+  it('keeps what is chosen in its list when no row has it any more', () => {
+    const chosen = { ...NO_FILTER, symbol: 'QQQ', exit: 'SPREAD_EOD' }
+    expect(optionsOf([row('S1')], chosen)).toEqual({ symbols: ['QQQ', 'SPX'], exits: ['SPREAD_EOD', 'SPREAD_TAKE_PROFIT'] })
   })
   it('pages a list and keeps the page inside what exists', () => {
     const many = Array.from({ length: 25 }, (_, i) => i)

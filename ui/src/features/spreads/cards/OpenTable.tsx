@@ -3,7 +3,7 @@ import type { OpenSpread } from '@/data/spreads'
 import { formatHold } from '@/shared/duration'
 import { PnlPill } from '@/shared/PnlPill'
 import { TradeLink } from '@/shared/TradeLink'
-import { nearestCushion } from '../logic/book'
+import { isPaused, nearestCushion } from '../logic/book'
 import { money, percent, signed } from '../logic/format'
 import table from '../records/Table.module.css'
 import { Bias } from './Bias'
@@ -15,6 +15,12 @@ const COLUMNS = ['#', 'Spread', 'Legs · bid / ask', 'Qty', 'Entry', 'Now', 'P/L
 const NUMERIC = new Set<string>(['Qty', 'Entry', 'Now', 'P/L', '% of max', 'Cushion', 'Max profit', 'Max loss'])
 const cushionTitle = (n: ReturnType<typeof nearestCushion>): string | undefined => (n === null ? undefined : `${n.pts < 0 ? 'Nearest short strike is breached' : 'Distance to the nearest short strike'}${n.em === null ? '' : `: ${Math.abs(n.em).toFixed(1)} expected moves`}`)
 interface RowProps { readonly s: OpenSpread; readonly open: boolean; readonly onToggle: () => void; readonly onCloseNow: (s: OpenSpread) => void; readonly busy: boolean }
+/** The way to the exits, or why no exit rule works now. */
+function Rules({ s }: { s: OpenSpread }) {
+  if (s.exits.armed) return <MiniTrack s={s} />
+  if (isPaused(s)) return <span title={s.book === 'DRY' ? 'A dry run: its exit rules send no order' : 'It is closing: its exit rules wait'}>paused</span>
+  return <span className={styles.noExit} title="No exit rule is armed for this spread">NO EXIT</span>
+}
 function Row({ s, open, onToggle, onCloseNow, busy }: RowProps) {
   const near = nearestCushion(s.legs)
   return (
@@ -31,7 +37,7 @@ function Row({ s, open, onToggle, onCloseNow, busy }: RowProps) {
       <td data-num="true" className={styles.gain}>{s.max_profit === null ? 'not capped' : money(s.max_profit, s.currency)}</td>
       <td data-num="true" className={styles.loss}>{money(s.max_loss, s.currency)}</td>
       <td className={styles.held}>{formatHold(s.held_s)}</td>
-      <td>{s.exits.armed ? <MiniTrack s={s} /> : <span className={styles.noExit} title="No exit rule is armed for this spread">NO EXIT</span>}</td>
+      <td><Rules s={s} /></td>
       <td>
         <span className={table.actions}>
           <button type="button" className={styles.manage} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Manage'} ${s.trade_id}`} onClick={onToggle}>{open ? 'Hide ▴' : 'Manage ▾'}</button>

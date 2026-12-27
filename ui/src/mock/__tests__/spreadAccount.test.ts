@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accountWire, curveOf, currentStreak, inRange, maxDrawdown, streakWire, type Booked, type Days } from '../spreadAccount'
+import { accountWire, curveOf, currentStreak, inRange, maxDrawdown, streakWire, todayWire, type Booked, type Days } from '../spreadAccount'
 const row = (net: number, day: number, over: Partial<Booked> = {}): Booked => ({ net, held_s: 600, closed_at: `2026-03-${String(day).padStart(2, '0')}T15:00:00Z`, direction: 'BULLISH', width: 5, ...over })
 describe('the spreads account figures (28 §5, D-38)', () => {
   it('draws the curve oldest first, as a running total, whatever order the rows come in', () => {
@@ -62,5 +62,12 @@ describe('the date range', () => {
     expect(inRange('2030-01-01', q('custom', '2026-03-05', null), days)).toBe(true)
     expect(inRange('2026-01-01', q('all'), days)).toBe(true)
     expect(inRange('2026-01-01', q(null), days)).toBe(true)
+  })
+})
+describe('the figures of today (D-38)', () => {
+  it('leaves out a dry run and a receipt that is not final', () => {
+    const open = [{ book: 'PAPER', pnl: 30, max_loss: 400 }, { book: 'DRY', pnl: 1000, max_loss: 9000 }]
+    const closed = [{ book: 'PAPER', receipt_status: 'FINAL', net: 50 }, { book: 'DRY', receipt_status: 'FINAL', net: 700 }, { book: 'PAPER', receipt_status: 'PROVISIONAL', net: 80 }]
+    expect(todayWire(open, closed)).toEqual({ unrealized: 30, at_risk: 400, closed_today: 1, closed_today_pnl: 50, total_today: 80 })
   })
 })

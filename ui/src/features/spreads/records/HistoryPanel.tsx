@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import type { SpreadHistoryRow } from '@/data/spreads'
 import { downloadText } from '@/shared/download'
+import { etDate } from '@/shared/etTime'
 import { Pager } from '@/shared/Pager'
 import { Panel } from '@/shared/Panel'
 import { filterHistory, historyCsv, historyHtml, NO_FILTER, optionsOf, pageOf, type HistoryFilter } from '../logic/history'
 import { HistoryFilters } from './HistoryFilters'
 import { HistoryTable } from './HistoryTable'
 import styles from './Records.module.css'
-const stamp = (): string => new Date().toISOString().slice(0, 10)
+const stamp = (): string => etDate(Date.now())
 /** Closed spreads: narrow them, page through them, and take the narrowed list away as CSV or as a page of its own. */
 export function HistoryPanel({ rows, rangeText }: { rows: readonly SpreadHistoryRow[]; rangeText: string }) {
   const [filter, setFilter] = useState<HistoryFilter>(NO_FILTER)
@@ -15,7 +16,7 @@ export function HistoryPanel({ rows, rangeText }: { rows: readonly SpreadHistory
   const [page, setPage] = useState(0)
   const shown = filterHistory(rows, filter)
   const current = pageOf(shown, page, per)
-  const { symbols, exits } = optionsOf(rows)
+  const { symbols, exits } = optionsOf(rows, filter)
   const first = shown.length === 0 ? 0 : current.page * per + 1
   const take = (kind: 'csv' | 'html'): void => {
     if (kind === 'csv') downloadText(`spreads-closed-${stamp()}.csv`, historyCsv(shown))

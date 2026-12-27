@@ -12,10 +12,11 @@ const byResult = (h: SpreadHistoryRow, result: ResultFilter): boolean => (result
 export function filterHistory(rows: readonly SpreadHistoryRow[], f: HistoryFilter): SpreadHistoryRow[] {
   return rows.filter((h) => wanted(h.symbol, f.symbol) && wanted(h.direction, f.direction) && wanted(h.exit_reason, f.exit) && byResult(h, f.result))
 }
-/** What the filters can be set to, from the rows that exist. */
-export const optionsOf = (rows: readonly SpreadHistoryRow[]): { symbols: string[]; exits: string[] } => ({
-  symbols: [...new Set(rows.map((h) => h.symbol))].sort(), exits: [...new Set(rows.map((h) => h.exit_reason))].sort(),
-})
+/** The choices of the lists. What is chosen stays in its list, also when no row has it now: it still narrows. */
+export const optionsOf = (rows: readonly SpreadHistoryRow[], chosen: HistoryFilter): { symbols: string[]; exits: string[] } => {
+  const list = (found: string[], kept: string): string[] => [...new Set(kept === 'ALL' ? found : [...found, kept])].sort()
+  return { symbols: list(rows.map((h) => h.symbol), chosen.symbol), exits: list(rows.map((h) => h.exit_reason), chosen.exit) }
+}
 export const PAGE_SIZES = [10, 25, 50, 100] as const
 /** One page of a list, with the page number held inside what exists. */
 export function pageOf<T>(rows: readonly T[], page: number, per: number): { rows: T[]; page: number; pages: number } {

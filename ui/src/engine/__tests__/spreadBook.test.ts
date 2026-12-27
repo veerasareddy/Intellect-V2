@@ -10,5 +10,5 @@ describe('the busy spread book (mock only, for the Spreads page)', () => {
     expect(closed.some((r) => Number(r.net) > 0) && closed.some((r) => Number(r.net) < 0)).toBe(true)
     const again = new MockEngine({ scenario: 'SPREAD_BOOK' })
     expect(again.receiptsView('SPREAD').map((r) => r.net)).toEqual(closed.map((r) => r.net))
-  })
+  }, 20_000) // Two whole played days: one second alone, more on a busy computer.
 })
