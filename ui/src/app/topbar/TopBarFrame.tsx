@@ -1,46 +1,20 @@
-// The top bar, the lines under it and the page below them. While the engine link is lost, every
-// command control of the page is off (REQ-UI-007).
-import { useState, type ReactNode } from 'react'
+// The top bar, the lines under it and the page below them. It tells the pages what may not be done
+// and why (`shared/locks`); the lost link turns every command off (REQ-UI-007).
+import { useMemo, useState, type ReactNode } from 'react'
+import { usePlayer } from '@/app/player/context'
 import type { ControlEngine } from '@/data/controls'
-import { ConfirmDialog } from '@/shared/ConfirmDialog'
-import { StopDialog } from '@/shared/StopDialog'
-import { Lines } from './Lines'
+import { LocksContext } from '@/shared/locks'
+import { Lines, Notices } from './Lines'
+import { commandLock, locksOf } from './locks'
+import { Questions } from './Questions'
 import { ResumeDialog } from './ResumeDialog'
 import { TopBar } from './TopBar'
-import { useCommands, type Commands } from './useCommands'
+import { useCommands } from './useCommands'
 import { useEngineState, type EngineState } from './useEngineState'
+import { useReturnFocus } from './useReturnFocus'
 import styles from './TopBar.module.css'
 
-const STOP_WORDS = {
-  shutdown: { title: 'Before Intellect closes: check what is open', goOn: 'Shut down anyway' },
-  restart: { title: 'Before Intellect restarts: check what is open', goOn: 'Restart anyway' },
-} as const
-
-/** Why a control that needs the engine is off; null where it can be used. */
-function holdOf(engine: ControlEngine | null, state: EngineState, commands: Commands): string | null {
-  if (engine === null) return 'No engine runs in a browser.'
-  if (state.lost !== null) return 'The engine link is lost.'
-  if (commands.ending !== null) return 'Intellect is stopping.'
-  return state.mode === null ? 'Waiting for the engine to say which environment it is in.' : null
-}
-
-function Questions({ commands, shutting, onShutdown }: { commands: Commands; shutting: boolean; onShutdown: (go: boolean) => void }) {
-  const { asked, stop } = commands
-  return (
-    <>
-      {shutting ? (
-        <ConfirmDialog open title="Shutdown the system?" message="All services will stop." confirmLabel="Shut down" danger
-          onConfirm={() => { onShutdown(true) }} onCancel={() => { onShutdown(false) }} />
-      ) : null}
-      {asked === null ? null : <ConfirmDialog open title="Confirm" message={asked.text} confirmLabel="Confirm" onConfirm={asked.go} onCancel={commands.cancel} />}
-      {stop === null ? null : (
-        <StopDialog title={STOP_WORDS[stop.of].title} goOn={STOP_WORDS[stop.of].goOn} stay="Keep running" message={stop.message} list={stop.list}
-          played={false} changed={stop.changed} busy={commands.busy} onStay={commands.stay}
-          onGoOn={() => { if (stop.list) void commands.end(stop.of, stop.list.token) }} />
-      )}
-    </>
-  )
-}
+const NO_ENGINE = 'No engine runs in a browser.'
 
 interface TopBarFrameProps {
   /** Null in a browser. */
@@ -52,30 +26,51 @@ interface TopBarFrameProps {
   readonly children: ReactNode
 }
 
+/** Why each kind of control of the bar is off. The kill switch waits for no command and no answer (16 §4). */
+function barHolds(hasEngine: boolean, state: EngineState, command: string | null, waiting: string | null) {
+  if (!hasEngine) return { hold: NO_ENGINE, killHold: NO_ENGINE, resumeOff: NO_ENGINE }
+  const resumeOff = command ?? (waiting === null ? null : `Waiting for the engine’s answer to ${waiting}.`)
+  return { hold: command, killHold: commandLock(true, state, false), resumeOff }
+}
+
 export function TopBarFrame({ engine, username, signOut, banner, children }: TopBarFrameProps) {
   const state = useEngineState(engine)
   const commands = useCommands(engine)
+  const playedDay = Boolean(usePlayer()?.loaded)
   const [shutting, setShutting] = useState(false)
   const [resuming, setResuming] = useState(false)
   const lost = state.lost !== null
-  const hold = holdOf(engine, state, commands)
+  const hasEngine = engine !== null
+  const ending = commands.ending !== null
+  const locks = useMemo(() => locksOf(hasEngine, state, ending), [hasEngine, state, ending])
+  // A halt that ends, and a lost link, take the question away for good.
+  if (resuming && (lost || !state.safety?.halt)) setResuming(false)
+  useReturnFocus(shutting || resuming || commands.asked !== null || commands.stop !== null)
+  const { hold, killHold, resumeOff } = barHolds(hasEngine, state, locks.command, commands.waiting)
   return (
-    <>
+    <LocksContext.Provider value={locks}>
       <div className={styles.top}>
-        <TopBar hasEngine={engine !== null} state={state} commands={commands} hold={hold} username={username} signOut={signOut}
-          onShutdown={() => { setShutting(true) }} />
-        <fieldset className={styles.page} disabled={lost}>{banner}</fieldset>
+        {banner}
+        <div className={styles.inset}>
+          <TopBar hasEngine={hasEngine} state={state} commands={commands} hold={hold} killHold={killHold} username={username}
+            signOut={signOut} onShutdown={() => { setShutting(true) }} />
+          {/* In a browser the bar's own chip says why, and the pages keep their room. */}
+          <Notices state={state} commands={commands} hold={hasEngine ? locks.command : null} />
+        </div>
       </div>
-      {/* In a browser the bar's own chip says why, and the pages keep their room. */}
-      <Lines state={state} commands={commands} hold={engine === null ? null : hold} onResume={() => { setResuming(true) }} />
-      <fieldset className={styles.page} disabled={lost}>{children}</fieldset>
-      {lost ? null : <Questions commands={commands} shutting={shutting} onShutdown={(go) => {
-        setShutting(false)
-        if (go) void commands.end('shutdown', null)
-      }} />}
-      {resuming && !lost && state.safety?.halt ? (
+      <div className={styles.under}>
+        <Lines state={state} resumeOff={resumeOff} onResume={() => { setResuming(true) }} />
+      </div>
+      {children}
+      {lost ? null : (
+        <Questions commands={commands} playedDay={playedDay} shutting={shutting} onShutdown={(go) => {
+          setShutting(false)
+          if (go) void commands.end('shutdown', null)
+        }} />
+      )}
+      {resuming ? (
         <ResumeDialog onCancel={() => { setResuming(false) }} onResume={(password) => { setResuming(false); commands.resume(password) }} />
       ) : null}
-    </>
+    </LocksContext.Provider>
   )
 }

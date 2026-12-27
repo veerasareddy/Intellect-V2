@@ -88,6 +88,8 @@ interface Topics {
   player: { snapshot: PlayerState; delta: PlayerState }
   mode: { snapshot: Mode; delta: Mode }
   safety: { snapshot: Safety; delta: Safety }
+  /** Of `Positions` and `PositionsChanged` only the trades, which is all that is read yet. */
+  positions: { snapshot: { positions: { trade_id: string }[] }; delta: { upsert: { trade_id: string }[]; remove: string[] } }
   events: { snapshot: RecentEvents; delta: JournalEvent }
   studio: { snapshot: Definitions; delta: StudioChange }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }

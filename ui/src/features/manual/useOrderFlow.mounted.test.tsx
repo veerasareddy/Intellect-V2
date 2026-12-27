@@ -32,7 +32,7 @@ function answered({ ask = 2.1, bid = 2, cost = '4200.00', ttl = 0, pending = fal
   return { status: 'ready', request: built.request, result, at: Date.now(), pending }
 }
 
-interface Props { readonly ticket: Ticket; readonly ask: number; readonly bid: number; readonly quick: boolean; readonly state: PreflightState }
+interface Props { readonly ticket: Ticket; readonly ask: number; readonly bid: number; readonly quick: boolean; readonly state: PreflightState; readonly lock: string | null }
 let props: Props
 let root: Root
 let mounted: boolean
@@ -46,7 +46,7 @@ function Harness(p: Props) {
   const built = buildRequest(p.ticket, option(p.ask))
   flow = useOrderFlow({
     request: built.ok ? built.request : null, choices: built.ok ? built.choices : null, preflight: { state: p.state, refresh },
-    bid: p.bid, tick: 0.05, quick: p.quick, armWindowS: 30, summary: 'BUY', onPlaced: () => undefined,
+    bid: p.bid, tick: 0.05, quick: p.quick, armWindowS: 30, summary: 'BUY', onPlaced: () => undefined, lock: p.lock,
   })
   if (flow.staged) shown.push(flow.staged)
   return null
@@ -79,7 +79,7 @@ beforeEach(() => {
   vi.mocked(placeOrder).mockReset().mockResolvedValue(PLACED)
   shown = []
   waiting = []
-  props = { ticket, ask: 2.1, bid: 2, quick: false, state: { status: 'checking' } }
+  props = { ticket, ask: 2.1, bid: 2, quick: false, state: { status: 'checking' }, lock: null }
   root = createRoot(document.createElement('div'))
   mounted = true
 })
@@ -363,5 +363,33 @@ describe('quick mode', () => {
     await answer()
     expect(sent()).toEqual([])
     expect(flow.error).toBe(CHANGED)
+  })
+})
+
+describe('T-UI-058 a lock of the engine reaches the order flow, by button and by key alike', () => {
+  const LOCK = 'The engine link is lost.'
+  it('neither arms, nor stages, nor sends while locked', async () => {
+    show({ state: answered(), lock: LOCK })
+    await settle(() => { flow.arm() })
+    await settle(() => { flow.press() })
+    await settle(() => { flow.commit() })
+    expect(flow.staged).toBeNull()
+    expect(flow.notice).toContain(LOCK)
+    expect(sent()).toEqual([])
+  })
+  it('drops an armed order when the lock comes', async () => {
+    show({ state: answered() })
+    await settle(() => { flow.arm() })
+    expect(flow.staged?.mode).toBe('armed')
+    show({ lock: LOCK })
+    expect(flow.staged).toBeNull()
+    await settle(() => { flow.commit() })
+    expect(sent()).toEqual([])
+  })
+  it('sends nothing when the lock comes while a quick press waits for its check', async () => {
+    await quickPressed()
+    show({ lock: LOCK })
+    await answer()
+    expect(sent()).toEqual([])
   })
 })

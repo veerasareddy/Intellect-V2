@@ -1,16 +1,19 @@
-// What the bar says under itself: the lost link, why a control is off, what is in the way of new
-// entries, the halt, and why the last command did nothing, in the engine's words.
+// What the bar says under itself. `Notices` stay in sight with the bar: the lost link, why a control
+// is off and why the last command did nothing. `Lines` is what stands in the way of new entries.
 import type { Halt, Safety } from '@/contract/types'
 import { causeText, haltText } from '@/shared/stopWords'
+import { useNow } from '@/shared/useNow'
+import { useState } from 'react'
 import type { Commands } from './useCommands'
 import type { EngineState } from './useEngineState'
 import { scopeText } from './words'
 import styles from './TopBar.module.css'
 
-const ENDING = { restart: 'Intellect is restarting.', shutdown: 'Intellect is closing.' } as const
-
 /** The engine has no command for it in this build. */
 const NO_FLATTEN = 'Flatten All is not available yet: this version of Intellect has no command for it.'
+
+/** 25 §10, word for word. */
+const ENGINE_SIDE = 'Stops run on this computer. If it sleeps or loses power, only the resting target sell at the broker protects you.'
 
 function Lost({ seconds }: { seconds: number }) {
   return (
@@ -20,10 +23,53 @@ function Lost({ seconds }: { seconds: number }) {
   )
 }
 
+/** A restart or a shutdown the engine has accepted, and for how long it has been under way. */
+function Ending({ of }: { of: 'restart' | 'shutdown' }) {
+  const [began] = useState(() => Date.now())
+  const seconds = Math.max(0, Math.floor((useNow().getTime() - began) / 1000))
+  return (
+    <p className={styles.line} role="status">
+      {of === 'restart' ? 'Intellect is restarting.' : 'Intellect is closing.'} {seconds} seconds so far.
+    </p>
+  )
+}
+
+interface NoticeProps {
+  readonly state: EngineState
+  readonly commands: Commands
+  /** Why no control can be used, where the bar's own chips do not say it. */
+  readonly hold: string | null
+}
+
+export function Notices({ state, commands, hold }: NoticeProps) {
+  const { lost, problem } = state
+  const { waiting, ending, refused } = commands
+  return (
+    <>
+      {lost === null ? null : <Lost seconds={lost} />}
+      {hold === null || lost !== null || ending !== null ? null : <p className={styles.line}>{hold}</p>}
+      {waiting === null ? null : <p className={styles.line} role="status">Waiting for the engine’s answer to {waiting}.</p>}
+      {problem === null ? null : (
+        <div className={styles.line} role="alert">
+          <span>{problem}</span>
+          <button type="button" onClick={state.retry}>Try again</button>
+        </div>
+      )}
+      {ending === null ? null : <Ending of={ending} />}
+      {refused === null ? null : (
+        <div className={styles.refused} role="alert">
+          <span>{refused}</span>
+          <button type="button" onClick={commands.forget}>Dismiss</button>
+        </div>
+      )}
+    </>
+  )
+}
+
 function Engaged() {
   return (
     <div className={styles.line} role="status">
-      <span><strong>Kill switch engaged.</strong> No new entries. Positions stay open.</span>
+      <span><strong>Kill switch engaged.</strong> No new entries. Positions stay open. Exits and cancels keep working.</span>
       <button type="button" disabled title={NO_FLATTEN}>Flatten All</button>
       <span className={styles.why}>{NO_FLATTEN}</span>
     </div>
@@ -42,56 +88,32 @@ function Blocks({ blocks }: { blocks: Safety['blocks'] }) {
   )
 }
 
-function Halted({ halt, off, onResume }: { halt: Halt; off: boolean; onResume: () => void }) {
+function Halted({ halt, off, onResume }: { halt: Halt; off: string | null; onResume: () => void }) {
   const unhealthy = halt.conditions.filter((condition) => !condition.healthy)
   return (
     <div className={styles.halted} role="alert">
       <span>{haltText(halt)}</span>
       {unhealthy.length === 0 ? null : <span>Not healthy: {unhealthy.map((condition) => causeText(condition.invariant)).join(', ')}</span>}
-      <button type="button" disabled={off} onClick={onResume}>Resume</button>
+      <button type="button" disabled={off !== null} title={off ?? undefined} onClick={onResume}>Resume</button>
     </div>
   )
 }
 
 interface LinesProps {
   readonly state: EngineState
-  readonly commands: Commands
-  readonly hold: string | null
+  /** Why Resume cannot be pressed; null where it can. */
+  readonly resumeOff: string | null
   readonly onResume: () => void
 }
 
-/** What stands between the person and the controls. */
-function Why({ state, commands, hold }: Pick<LinesProps, 'state' | 'commands' | 'hold'>) {
-  const { lost, problem } = state
+export function Lines({ state, resumeOff, onResume }: LinesProps) {
+  const { mode, safety, exposed } = state
   return (
     <>
-      {lost === null ? null : <Lost seconds={lost} />}
-      {hold === null || lost !== null || commands.ending !== null ? null : <p className={styles.line}>{hold}</p>}
-      {problem === null ? null : (
-        <div className={styles.line} role="alert">
-          <span>{problem}</span>
-          <button type="button" onClick={state.retry}>Try again</button>
-        </div>
-      )}
-      {commands.ending === null ? null : <p className={styles.line} role="status">{ENDING[commands.ending]}</p>}
-    </>
-  )
-}
-
-export function Lines({ state, commands, hold, onResume }: LinesProps) {
-  const { mode, safety } = state
-  return (
-    <>
-      <Why state={state} commands={commands} hold={hold} />
+      {exposed ? <p className={styles.line}>{ENGINE_SIDE}</p> : null}
       {mode?.kill_switch ? <Engaged /> : null}
       {safety?.state === 'DEGRADED' ? <Blocks blocks={safety.blocks} /> : null}
-      {safety?.halt ? <Halted halt={safety.halt} off={hold !== null || commands.busy} onResume={onResume} /> : null}
-      {commands.refused === null ? null : (
-        <div className={styles.refused} role="alert">
-          <span>{commands.refused}</span>
-          <button type="button" onClick={commands.forget}>Dismiss</button>
-        </div>
-      )}
+      {safety?.halt ? <Halted halt={safety.halt} off={resumeOff} onResume={onResume} /> : null}
     </>
   )
 }

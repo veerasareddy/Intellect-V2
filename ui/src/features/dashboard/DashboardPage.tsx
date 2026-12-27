@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { HealthSnapshot } from '@/data/health'
+import { useLocks } from '@/shared/locks'
 import { PageHeader } from '@/shared/PageHeader'
 import { HealthTiles } from './command/HealthTiles'
 import { LiveDetails } from './command/LiveDetails'
@@ -21,8 +22,9 @@ import styles from './DashboardPage.module.css'
 interface LoadedProps { readonly snapshot: HealthSnapshot; readonly dashboard: Dashboard; readonly command: Command }
 function CommandCentre({ snapshot, dashboard, command }: LoadedProps) {
   const { system } = snapshot.data
+  const { holds } = useLocks()
   const positions = command.positionsStale ? null : command.positions
-  const verdict = verdictOf({ items: dashboard.readiness, running: system.running && !system.shutdown, brokerConnected: system.broker_connected, unprotected: positions === null ? null : positions.summary.positions - positions.summary.covered })
+  const verdict = verdictOf({ items: dashboard.readiness, running: system.running && !system.shutdown, brokerConnected: system.broker_connected, unprotected: positions === null ? null : positions.summary.positions - positions.summary.covered, holds })
   const checked = dashboard.feed.ageSec === null ? '' : `checked ${String(Math.round(dashboard.feed.ageSec))}s ago`
   return (
     <>

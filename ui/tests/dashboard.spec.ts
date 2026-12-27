@@ -83,7 +83,7 @@ test.describe('dashboard', () => {
     await expect(bar).toContainText('ENVIRONMENT UNKNOWN')
     await expect(bar).not.toContainText('PAPER')
     await expect(bar).toContainText('NO ENGINE IN A BROWSER')
-    for (const name of ['Kill switch', 'Turn Dry Run on', 'Restart system', 'Shutdown system']) await expect(bar.getByRole('button', { name })).toBeDisabled()
+    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system']) await expect(bar.getByRole('button', { name })).toBeDisabled()
   })
 
   test('hovering the instrument chart shows time, price and change', async ({ page }) => {

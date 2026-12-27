@@ -5,7 +5,7 @@ import type { Mode, SafetyBlock } from '@/contract/types'
 
 export interface Label {
   readonly text: string
-  readonly tone: 'neutral' | 'live' | 'warn' | 'offline'
+  readonly tone: 'neutral' | 'live' | 'warn' | 'offline' | 'halted'
 }
 
 export const environmentPill = (mode: Mode | null): Label => {

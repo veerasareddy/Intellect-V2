@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { controlEngine, type ControlEngine } from '@/data/controls'
 import { ownerEngine, type OwnerEngine } from '@/data/owner'
 import { playerEngine } from '@/data/player'
@@ -15,6 +15,7 @@ import { PositionsPage } from '@/features/positions/PositionsPage'
 import { SpreadsPage } from '@/features/spreads/SpreadsPage'
 import { TradeStoryPage } from '@/features/trade-story/TradeStoryPage'
 import { WealthPage } from '@/features/wealth/WealthPage'
+import { useLocks } from '@/shared/locks'
 import { ShellContext, type Shell } from '@/shared/shell'
 import { SimulatedBanner } from '@/shared/SimulatedBanner'
 import { EngineGate } from './EngineGate'
@@ -50,8 +51,14 @@ function Page({ page }: { page: PageKey }) {
   if (page === 'wealth') return <WealthPage />
   if (page === 'review') return <AnalyticsPage />
   if (page === 'manual-orders') return <ManualPage />
-  if (page === 'spread-manager') return <SpreadsPage />
+  if (page === 'spread-manager') return <Locked><SpreadsPage /></Locked>
   return <ConfigPage />
+}
+
+/** A page that does not ask `shared/locks` itself is switched off as a whole. */
+function Locked({ children }: { children: ReactNode }) {
+  const { command } = useLocks()
+  return <fieldset className={styles.locked} disabled={command !== null} title={command ?? undefined}>{children}</fieldset>
 }
 
 function Pages({ engine, username, signOut }: { engine: ControlEngine | null; username: string; signOut: () => void }) {

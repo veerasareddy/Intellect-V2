@@ -3,10 +3,12 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PlayerContext, type Player } from '@/app/player/context'
 import type { Accepted, Mode, Safety, StopList } from '@/contract/types'
 import type { Answer } from '@/data/bridge'
 import type { ControlEngine } from '@/data/controls'
 import { SILENT_MS } from '@/data/link'
+import { useCommandLock, useLocks } from '@/shared/locks'
 import { TopBarFrame } from './TopBarFrame'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -42,6 +44,7 @@ function fake() {
   return {
     mode: copy<Mode>(),
     safety: copy<Safety>(),
+    exposed: copy<readonly string[]>(),
     linkStale: () => stale,
     lose: () => { stale = true },
     find: () => { stale = false },
@@ -60,14 +63,28 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function mount(engine: Fake | null, signOut = vi.fn()) {
+/** A page as the app's pages are: a command that asks `shared/locks`, and a tab that does not. */
+function Probe({ name }: { name: string }) {
+  const lock = useCommandLock()
+  const { holds, entry } = useLocks()
+  return (
+    <>
+      <button type="button" {...lock()}>{name} command</button>
+      <button type="button">{name} tab</button>
+      <output data-holds={holds.map((hold) => hold.label).join('|')} data-entry={entry('SPX') ?? ''} />
+    </>
+  )
+}
+const played = { loaded: { session: 'sample-day' } } as unknown as Player
+
+async function mount(engine: Fake | null, signOut = vi.fn(), day: Player | null = null) {
   HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) { this.setAttribute('open', '') }
   HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) { this.removeAttribute('open') }
   const view = document.body.appendChild(document.createElement('div'))
   const root = createRoot(view)
   ends.push(() => { act(() => { root.unmount() }); view.remove() })
   await act(async () => {
-    root.render(<TopBarFrame engine={engine} username="Owner" signOut={signOut} banner={<button type="button">Banner command</button>}><button type="button">Page command</button></TopBarFrame>)
+    root.render(<PlayerContext.Provider value={day}><TopBarFrame engine={engine} username="Owner" signOut={signOut} banner={<Probe name="Banner" />}><Probe name="Page" /></TopBarFrame></PlayerContext.Provider>)
     await Promise.resolve()
   })
   return view
@@ -76,9 +93,12 @@ const say = async (engine: Fake, mode: Mode | null, safety: Safety | null = NORM
   await act(async () => {
     if (mode !== null) engine.mode.set({ data: mode, current: true, problem: null })
     if (safety !== null) engine.safety.set({ data: safety, current: true, problem: null })
+    if (mode !== null) engine.exposed.set({ data: [], current: true, problem: null })
     await Promise.resolve()
   })
 }
+const holds = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-holds') ?? ''
+const entry = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-entry') ?? ''
 const all = (view: ParentNode, name: string) => [...view.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === name)
 function button(view: ParentNode, name: string): HTMLButtonElement {
   const [found] = all(view, name)
@@ -137,7 +157,10 @@ describe('what the bar says (T-UI-003)', () => {
     expect(bar(view)).toContain('ENVIRONMENT UNKNOWN')
     expect(bar(view)).not.toContain('PAPER')
     expect(words(view)).toContain('Waiting for the engine to say which environment it is in.')
-    for (const name of ['Kill switch', 'Turn Dry Run on', 'Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
+    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system', 'Page command']) {
+      expect(disabled(view, name)).toBe(true)
+      expect(button(view, name).title).toContain('which environment')
+    }
     expect(disabled(view, 'Sign out')).toBe(false)
   })
 
@@ -169,9 +192,27 @@ describe('what the bar says (T-UI-003)', () => {
     expect(bar(view)).toContain('NO ENGINE IN A BROWSER')
     // The chip says it once; no second line takes room from the page.
     expect(words(view)).not.toContain('No engine runs in a browser.')
-    for (const name of ['Kill switch', 'Turn Dry Run on', 'Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
+    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
+    // The prototype's pages are not locked by an engine it never had.
+    expect(disabled(view, 'Page command')).toBe(false)
+    expect(holds(view)).toBe('')
+    expect(entry(view)).toBe('')
+    expect(words(view)).not.toContain('Stops run on this computer')
     await press(view, 'Sign out')
     expect(signOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the line about engine-side stops while exposure is open or not known (25 §10)', async () => {
+    const line = 'Stops run on this computer. If it sleeps or loses power, only the resting target sell at the broker protects you.'
+    const engine = fake()
+    const view = await mount(engine)
+    expect(words(view)).toContain(line)
+    await say(engine, PAPER)
+    expect(words(view)).not.toContain(line)
+    await act(async () => { engine.exposed.set({ data: ['tr_1'] }); await Promise.resolve() })
+    expect(words(view)).toContain(line)
+    await act(async () => { engine.exposed.set({ data: [], current: false }); await Promise.resolve() })
+    expect(words(view)).toContain(line)
   })
 })
 
@@ -200,7 +241,7 @@ describe('the kill switch', () => {
     const view = await mount(engine)
     await say(engine, { ...PAPER, kill_switch: true })
     await press(view, 'Release kill switch')
-    expect(engine.killSwitch.mock.calls).toEqual([[false]])
+    expect(engine.killSwitch.mock.calls).toEqual([[false, false]])
     const dialog = view.querySelector('dialog[open]')
     expect(dialog?.textContent).toContain('Releasing the kill switch. Environment: PAPER. AUTO: DRY RUN. 2 active strategies can start again.')
     await press(view, 'Cancel')
@@ -226,23 +267,53 @@ describe('the kill switch', () => {
     expect(words(view)).not.toContain('Resume first.')
   })
 
-  it('says when the engine did not answer, and lets one command go at a time', async () => {
+  it('lets one other command go at a time, which says what it waits for, and says when none answered', async () => {
     const engine = fake()
     let answer: (a: Answer<Accepted>) => void = () => undefined
-    engine.killSwitch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    engine.dryRun.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
     const view = await mount(engine)
     await say(engine, PAPER)
     // Both presses before the screen is drawn again, so the greyed button cannot be what stops the second.
     await act(async () => {
-      button(view, 'Engage kill switch').click()
-      button(view, 'Engage kill switch').click()
+      button(view, 'Turn Dry Run off').click()
+      button(view, 'Turn Dry Run off').click()
       await Promise.resolve()
     })
-    expect(engine.killSwitch).toHaveBeenCalledTimes(1)
-    expect(disabled(view, 'Turn Dry Run off')).toBe(true)
+    expect(engine.dryRun).toHaveBeenCalledTimes(1)
+    expect(words(view)).toContain('Waiting for the engine’s answer to Dry Run.')
+    for (const name of ['Turn Dry Run off', 'Restart system', 'Shutdown system']) {
+      expect(disabled(view, name)).toBe(true)
+      expect(button(view, name).title).toContain('answer to Dry Run')
+    }
     await act(async () => { answer({ kind: 'bridge_error', message: 'gone' }); await Promise.resolve() })
     expect(words(view)).toContain('did not answer')
+    expect(disabled(view, 'Turn Dry Run off')).toBe(false)
+  })
+
+  it('waits for no other command and no answer (16 §4), and its second press is harmless', async () => {
+    const engine = fake()
+    engine.dryRun.mockImplementation(() => new Promise(() => undefined))
+    engine.killSwitch.mockImplementation(() => new Promise(() => undefined))
+    const view = await mount(engine)
+    await say(engine, PAPER)
+    await press(view, 'Turn Dry Run off')
     expect(disabled(view, 'Engage kill switch')).toBe(false)
+    await press(view, 'Engage kill switch')
+    await press(view, 'Engage kill switch')
+    expect(engine.killSwitch.mock.calls).toEqual([[true], [true]])
+  })
+
+  it('can be engaged while a Resume waits for its answer', async () => {
+    const engine = fake()
+    engine.resume.mockImplementation(() => new Promise(() => undefined))
+    const view = await mount(engine)
+    await say(engine, PAPER, HALTED)
+    await press(view, 'Resume')
+    await type(view, 'pw')
+    await press(view, 'Resume trading')
+    expect(button(view, 'Resume').title).toContain('answer to Resume')
+    await press(view, 'Engage kill switch')
+    expect(engine.killSwitch).toHaveBeenCalledWith(true)
   })
 })
 
@@ -253,7 +324,7 @@ describe('Dry Run', () => {
     const view = await mount(engine)
     await say(engine, PAPER)
     await press(view, 'Turn Dry Run off')
-    expect(engine.dryRun.mock.calls).toEqual([['paper', false]])
+    expect(engine.dryRun.mock.calls).toEqual([['paper', false, false]])
     expect(words(view)).toContain('The paper account is not linked. (VENUE_NOT_READY)')
     expect(bar(view)).toContain('AUTO: DRY RUN')
   })
@@ -264,7 +335,7 @@ describe('Dry Run', () => {
     const view = await mount(engine)
     await say(engine, live)
     await press(view, 'Turn Dry Run on')
-    expect(engine.dryRun.mock.calls).toEqual([['live', true]])
+    expect(engine.dryRun.mock.calls).toEqual([['live', true, false]])
     expect(view.querySelector('dialog[open]')).toBeNull()
     engine.dryRun.mockResolvedValueOnce(refused('CONFIRMATION_REQUIRED', 'Confirm it.', {
       action: 'Turning live Dry Run off', environment: 'LIVE', auto_orders: 'AUTO: REAL ORDERS', active_strategies: 1,
@@ -321,6 +392,109 @@ describe('the safety state (T-UI-058)', () => {
     await press(view, 'Resume trading')
     expect(words(view)).toContain('Still unhealthy. (HALT_CONDITION_UNHEALTHY)')
   })
+
+  it('does not open a Resume question again after the halt ended or the link was lost', async () => {
+    vi.useFakeTimers()
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER, HALTED)
+    await press(view, 'Resume')
+    await say(engine, PAPER, NORMAL)
+    expect(view.querySelector('dialog')).toBeNull()
+    await say(engine, PAPER, HALTED)
+    expect(view.querySelector('dialog')).toBeNull()
+    await press(view, 'Resume')
+    engine.lose()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    engine.find()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(view.querySelector('dialog')).toBeNull()
+  })
+
+  it('gives HALTED a tone of its own', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    const chip = () => [...view.querySelectorAll('[data-tone]')].find((one) => one.textContent === 'HALTED' || one.textContent === 'DEGRADED')
+    await say(engine, PAPER, HALTED)
+    expect(chip()?.getAttribute('data-tone')).toBe('halted')
+    await say(engine, PAPER, { state: 'DEGRADED', blocks: [], halt: null })
+    expect(chip()?.getAttribute('data-tone')).toBe('warn')
+  })
+
+  it('gives the focus back to the button that asked, after Cancel', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER)
+    button(view, 'Shutdown system').focus()
+    await press(view, 'Shutdown system')
+    button(view, 'Shutdown system').blur()
+    await press(view, 'Cancel')
+    expect(document.activeElement).toBe(button(view, 'Shutdown system'))
+  })
+})
+
+describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
+  const block = (scope: 'INSTRUMENT' | 'PLATFORM', key?: string) =>
+    ({ ...(scope === 'PLATFORM' ? { scope } : { scope, key: key ?? '' }), reason_code: 'X', message: `${key ?? 'all'} held` }) as Safety['blocks'][number]
+
+  it('holds nothing and locks nothing in NORMAL', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER)
+    expect([holds(view), entry(view)]).toEqual(['', ''])
+  })
+
+  it('holds everything while anything is unknown', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    expect(holds(view)).toBe('Environment|Safety state')
+    expect(entry(view)).not.toBe('')
+    await say(engine, PAPER, null)
+    expect(holds(view)).toBe('Safety state')
+    expect(entry(view)).toBe('The safety state is not known.')
+  })
+
+  it('holds entries for the kill switch and for HALTED, and locks no other command', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, { ...PAPER, kill_switch: true })
+    expect(holds(view)).toBe('Kill switch')
+    expect(entry(view)).toContain('kill switch')
+    expect(disabled(view, 'Page command')).toBe(false)
+    await say(engine, PAPER, HALTED)
+    expect(holds(view)).toBe('HALTED')
+    expect(entry(view)).toContain('halted')
+    expect(disabled(view, 'Page command')).toBe(false)
+  })
+
+  it('holds an entry for a block of the platform or of its own instrument, not of another', async () => {
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('INSTRUMENT', 'QQQ')] })
+    expect(entry(view)).toBe('')
+    expect(holds(view)).toBe('QQQ')
+    await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('INSTRUMENT', 'SPX')] })
+    expect(entry(view)).toBe('SPX held (X)')
+    await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('PLATFORM')] })
+    expect(entry(view)).toBe('all held (X)')
+    await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [] })
+    expect(holds(view)).toBe('DEGRADED')
+  })
+
+  it('stays usable where nothing is commanded when the link is lost, and says why where something is', async () => {
+    vi.useFakeTimers()
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER)
+    engine.lose()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    for (const name of ['Page command', 'Banner command', 'Sign out']) {
+      expect(disabled(view, name)).toBe(true)
+      expect(button(view, name).title).toBe('The engine link is lost.')
+    }
+    expect(disabled(view, 'Page tab')).toBe(false)
+    expect(holds(view)).toBe('Engine link')
+  })
 })
 
 describe('the planned stop', () => {
@@ -351,7 +525,24 @@ describe('the planned stop', () => {
     await press(view, 'Restart anyway')
     expect(engine.restart.mock.calls.at(-1)).toEqual(['st_1'])
     expect(words(view)).toContain('Intellect is restarting.')
-    expect(disabled(view, 'Engage kill switch')).toBe(true)
+    expect(words(view)).toContain('seconds so far')
+    expect(disabled(view, 'Turn Dry Run off')).toBe(true)
+    expect(disabled(view, 'Page command')).toBe(true)
+    expect(disabled(view, 'Engage kill switch')).toBe(false)
+  })
+
+  it('speaks of a played day only when one is loaded and every row is simulated', async () => {
+    const said = 'This is a played day'
+    for (const [day, simulated, speaks] of [[played, true, true], [null, true, false], [played, false, false]] as const) {
+      const engine = fake()
+      const row = { position: '1', side: 'LONG', qty: '1', simulated, protection: 'NONE' } as const
+      engine.restart.mockResolvedValueOnce(refused('STOP_NEEDS_CONFIRMATION', 'Something is open.', { ...list, positions: [row] }))
+      const view = await mount(engine, vi.fn(), day)
+      await say(engine, PAPER)
+      await press(view, 'Restart system')
+      expect(words(view).includes(said)).toBe(speaks)
+      ends.splice(0).forEach((end) => { end() })
+    }
   })
 })
 
@@ -370,7 +561,7 @@ describe('the lost engine link (REQ-UI-007)', () => {
     expect(banner()).toContain(`for ${String(SILENT_MS / 1000 + 3)} seconds`)
     expect(bar(view)).toContain('ENGINE LINK LOST')
     expect(bar(view)).toContain('ENVIRONMENT UNKNOWN')
-    for (const name of ['Kill switch', 'Turn Dry Run on', 'Restart system', 'Shutdown system', 'Sign out', 'Page command', 'Banner command']) expect(disabled(view, name)).toBe(true)
+    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system', 'Sign out', 'Page command', 'Banner command']) expect(disabled(view, name)).toBe(true)
     engine.find()
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(view.querySelector('[data-link="lost"]')).toBeNull()

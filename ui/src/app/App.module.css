@@ -1,1 +1,5 @@
 .main { margin-left: var(--sidebar-width); padding-top: var(--banner-height); min-height: 100%; }
+/* A lock is not a layout: the page in it stands as it stands without it. */
+.locked { display: contents; }
+/* The page asks for the whole window's height and stands under the bar, so it gives the bar its row. */
+.main .locked > * { min-height: calc(100vh - var(--banner-height) - 40px); }

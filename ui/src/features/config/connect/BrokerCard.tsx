@@ -1,4 +1,5 @@
 import type { Broker } from '@/data/settings'
+import { useCommandLock } from '@/shared/locks'
 import styles from './Cards.module.css'
 interface Props { readonly b: Broker; readonly busy: boolean; readonly onConnect: () => void; readonly onDisconnect: () => void }
 /** Why this broker cannot be disconnected right now, in words, or null: it is where orders or prices come from, or it holds open trades. */
@@ -20,13 +21,14 @@ function Summary({ b }: { b: Broker }) {
 export function BrokerCard({ b, busy, onConnect, onDisconnect }: Props) {
   const on = b.state !== 'NOT_CONNECTED'
   const stay = stayReason(b)
+  const lock = useCommandLock()
   return (
     <article className={styles.card} data-state={b.state} aria-label={`${b.label} connection`}>
       <header className={styles.head}><strong>{b.label}</strong><span className={styles.state} data-state={b.state}>{b.state_text}</span></header>
       <Summary b={b} />
       <div className={styles.actions}>
-        <button type="button" className={styles.primary} disabled={busy} onClick={onConnect} aria-label={`${on ? 'Reconnect' : 'Connect'} ${b.label}`}>{on ? 'Reconnect' : 'Connect'}</button>
-        {on ? <button type="button" className={styles.quiet} disabled={busy || stay !== null} onClick={onDisconnect} title={stay ?? undefined} aria-label={`Disconnect ${b.label}`}>Disconnect</button> : null}
+        <button type="button" className={styles.primary} {...lock(busy)} onClick={onConnect} aria-label={`${on ? 'Reconnect' : 'Connect'} ${b.label}`}>{on ? 'Reconnect' : 'Connect'}</button>
+        {on ? <button type="button" className={styles.quiet} {...lock(busy || stay !== null, stay ?? undefined)} onClick={onDisconnect} aria-label={`Disconnect ${b.label}`}>Disconnect</button> : null}
       </div>
       {on && stay !== null ? <p className={styles.hint}>{stay}</p> : null}
     </article>

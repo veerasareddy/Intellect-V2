@@ -1,5 +1,6 @@
-// The commands of the top bar, one on its way at a time. A command only sends: what the bar shows
-// comes from the topics alone, so it changes when the engine's event says so and not at the press.
+// The commands of the top bar. A command only sends: what the bar shows comes from the topics
+// alone, so it changes when the engine's event says so and not at the press. One is on its way at a
+// time, except the kill switch, which waits for nothing (16 §4).
 import { useCallback, useRef, useState } from 'react'
 import type { Accepted, Mode, StopList } from '@/contract/types'
 import type { Answer } from '@/data/bridge'
@@ -30,62 +31,68 @@ interface StopAsked {
 
 export function useCommands(engine: ControlEngine | null) {
   const going = useRef(false)
-  const [busy, setBusy] = useState(false)
+  // The command whose answer the others wait for, by name.
+  const [waiting, setWaiting] = useState<string | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const [asked, setAsked] = useState<Asked | null>(null)
   const [stop, setStop] = useState<StopAsked | null>(null)
   const [ending, setEnding] = useState<Ending | null>(null)
 
-  /** `again`: the confirmed command. Resolves to whether the engine accepted it. */
-  const send = useCallback(async function run(call: Send, again?: Send): Promise<boolean> {
-    if (going.current) return false
-    going.current = true
-    setBusy(true)
+  /** Sends one command and shows how it was answered. `again` sends the confirmed one. */
+  const send = useCallback(async (call: Send, again?: () => void): Promise<void> => {
     setRefused(null)
     setAsked(null)
     const answer = await call()
-    going.current = false
-    setBusy(false)
-    if (answer.kind === 'answer') return true
+    if (answer.kind === 'answer') return
     if (answer.kind === 'bridge_error') {
       setRefused(UNANSWERED)
-      return false
+      return
     }
     const { reason_code, message, evidence } = answer.refusal
-    if (reason_code === 'CONFIRMATION_REQUIRED' && again) {
-      setAsked({ text: confirmationText(evidence) ?? message, go: () => { void run(again) } })
-    } else setRefused(`${message} (${reason_code})`)
-    return false
+    if (reason_code === 'CONFIRMATION_REQUIRED' && again) setAsked({ text: confirmationText(evidence) ?? message, go: again })
+    else setRefused(`${message} (${reason_code})`)
+  }, [])
+
+  const inTurn = useCallback(async (name: string, call: () => Promise<void>): Promise<void> => {
+    if (going.current) return
+    going.current = true
+    setWaiting(name)
+    await call()
+    going.current = false
+    setWaiting(null)
   }, [])
 
   // A list that was confirmed is sent with its token, and the engine may answer with a newer one.
-  const end = useCallback(async (of: Ending, token: string | null) => {
-    if (engine === null || going.current) return
-    going.current = true
-    setBusy(true)
+  const end = useCallback((of: Ending, token: string | null) => inTurn(of === 'restart' ? 'Restart' : 'Shutdown', async () => {
+    if (engine === null) return
     setRefused(null)
     const answer = await engine[of](token)
-    going.current = false
-    setBusy(false)
     const refusal = answer.kind === 'refused' ? answer.refusal : null
     const asks = refusal?.reason_code === STOP_NEEDS_CONFIRMATION
     setStop(asks ? { of, message: refusal.message, list: stopListOf(refusal.evidence), changed: token !== null } : null)
     if (answer.kind === 'answer') setEnding(of)
     else if (!asks) setRefused(refusal === null ? UNANSWERED : `${refusal.message} (${refusal.reason_code})`)
-  }, [engine])
+  }), [engine, inTurn])
+
+  const release = (confirm: boolean): void => {
+    if (engine) void send(() => engine.killSwitch(false, confirm), confirm ? undefined : () => { release(true) })
+  }
+  const dryRun = (environment: Mode['environment'], enabled: boolean, confirm = false): void => {
+    if (!engine) return
+    const again = confirm ? undefined : () => { dryRun(environment, enabled, true) }
+    void inTurn('Dry Run', () => send(() => engine.dryRun(environment, enabled, confirm), again))
+  }
 
   return {
-    busy, refused, asked, stop, ending,
+    waiting, refused, asked, stop, ending,
     forget: useCallback(() => { setRefused(null) }, []),
     cancel: useCallback(() => { setAsked(null) }, []),
     stay: useCallback(() => { setStop(null) }, []),
     end,
     engage: () => { if (engine) void send(() => engine.killSwitch(true)) },
-    release: () => { if (engine) void send(() => engine.killSwitch(false), () => engine.killSwitch(false, true)) },
-    dryRun: (environment: Mode['environment'], enabled: boolean) => {
-      if (engine) void send(() => engine.dryRun(environment, enabled), () => engine.dryRun(environment, enabled, true))
-    },
-    resume: (password: string) => { if (engine) void send(() => engine.resume(password)) },
+    release: () => { release(false) },
+    dryRun,
+    resume: (password: string) => { if (engine) void inTurn('Resume', () => send(() => engine.resume(password))) },
   }
 }
 

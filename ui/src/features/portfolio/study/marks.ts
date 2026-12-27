@@ -11,7 +11,7 @@ function arrows(s: TradeStudy, priceOf: (f: Fill) => number | null): Mark[] {
     const at = priceOf(f)
     if (at === null) return []
     const why = i === lastSell ? ` · ${exitView(s.exit_reason).label}` : ''
-    return [{ t: f.t, price: at, kind: f.side === 'BUY' ? 'ENTRY' as const : 'EXIT' as const, title: `${f.side} ${String(f.qty)} @ ${price(at)} at ${clockSeconds(f.t, s.zone)}${why}` }]
+    return [{ t: f.t, price: at, kind: f.side === 'BUY' ? 'ENTRY' as const : 'EXIT' as const, title: `${f.side} ${String(f.qty)} @ ${price(at)} at ${clockSeconds(f.t)} ET${why}` }]
   })
 }
 /** The buys and the sells on the instrument's chart, at the instrument's own price when each fill was booked. A fill whose instrument price was not recorded is left out, never guessed. */

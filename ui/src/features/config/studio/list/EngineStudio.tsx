@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { DefinitionKind, DefinitionRow } from '@/contract/types'
 import type { StudioEngine } from '@/data/studioEngine'
+import { useCommandLock } from '@/shared/locks'
 import { Segmented } from '@/shared/Segmented'
 import { useShell } from '@/shared/shell'
 import styles from '../Studio.module.css'
@@ -29,6 +30,7 @@ interface BarProps {
 }
 
 function Bar({ rows, kind, show, query, disabled, onKind, onShow, onQuery, onNew }: BarProps) {
+  const lock = useCommandLock()
   return (
     <div className={styles.bar}>
       <div role="tablist" aria-label="Kind" className={styles.tabs}>
@@ -38,7 +40,7 @@ function Bar({ rows, kind, show, query, disabled, onKind, onShow, onQuery, onNew
       </div>
       <Segmented label="Show" options={SHOWS} value={show} onChange={onShow} />
       <input className={styles.search} type="search" aria-label="Search scanners and strategies" placeholder="Search…" value={query} onChange={(e) => { onQuery(e.target.value) }} />
-      <button type="button" className={styles.primary} disabled={disabled} onClick={onNew}>{kind === 'SCANNER' ? '+ New scanner' : '+ New strategy'}</button>
+      <button type="button" className={styles.primary} {...lock(disabled)} onClick={onNew}>{kind === 'SCANNER' ? '+ New scanner' : '+ New strategy'}</button>
     </div>
   )
 }

@@ -26,7 +26,7 @@ function Chart({ list, contract, side }: ChartProps) {
   return (
     <>
       <ChartToolbar frames={bars?.frames ?? [frame]} frame={frame} on={on} onFrame={setFrame} onToggle={(key) => { setOn((o) => ({ ...o, [key]: !o[key] })) }} volumeNote={bars?.volume_note} />
-      {bars ? <CandleChart bars={bars} currency={list.currency} zone={list.zone} on={on} height={430} moxyHeight={150} shadeHistory /> : <p className={styles.note} role="status">{feed.state === 'failed' ? 'The chart could not be loaded.' : 'Loading the chart…'}</p>}
+      {bars ? <CandleChart bars={bars} currency={list.currency} on={on} height={430} moxyHeight={150} shadeHistory /> : <p className={styles.note} role="status">{feed.state === 'failed' ? 'The chart could not be loaded.' : 'Loading the chart…'}</p>}
       {feed.state === 'ready' && feed.stale ? <p className={styles.warn} role="status">Showing the last bars received. The latest update failed.</p> : null}
       <Counts origins={bars?.origins ?? []} side={side} />
     </>

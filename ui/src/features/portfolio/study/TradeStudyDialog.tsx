@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import type { TradeStudy } from '@/data/tradeStudy'
 import { CandleChart } from '@/shared/chart/CandleChart'
-import { clockSeconds, zoneAbbreviation } from '@/shared/chart/chartText'
+import { clockSeconds } from '@/shared/chart/chartText'
 import { ChartToolbar } from '@/shared/chart/ChartToolbar'
 import { DEFAULT_INDICATORS, type Indicators } from '@/shared/chart/indicators'
 import { DirectionChip } from '@/shared/DirectionChip'
@@ -16,8 +16,8 @@ import styles from './TradeStudyDialog.module.css'
 const INSTRUMENT_LINES: Indicators = { ...DEFAULT_INDICATORS, ha: true, hma21: true, ema21: false, ema50: false, moxy: false }
 const OPTION_LINES: Indicators = { ...DEFAULT_INDICATORS, ha: true, ema8: true }
 const toggle = (set: (f: (o: Indicators) => Indicators) => void) => (key: keyof Indicators): void => { set((o) => ({ ...o, [key]: !o[key] })) }
-function When({ s, at }: { s: TradeStudy; at: string }) {
-  return <>{clockSeconds(at, s.zone)} {zoneAbbreviation(s.zone, at)}</>
+function When({ at }: { at: string }) {
+  return <>{clockSeconds(at)} ET</>
 }
 function Panel({ title, note, children }: { title: string; note: string; children: React.ReactNode }) {
   return <section className={styles.panel} aria-label={title}><header><h3>{title}</h3><span>{note}</span></header>{children}</section>
@@ -27,15 +27,15 @@ function Charts({ s }: { s: TradeStudy }) {
   const [fast, setFast] = useState<Indicators>(OPTION_LINES)
   return (
     <>
-      <Panel title={`${s.symbol} · ${s.underlying.frame} Heikin-Ashi with Hull MA 21`} note={`The instrument. Bought ${clockSeconds(s.entry.t, s.zone)}, sold ${clockSeconds(s.exit.t, s.zone)} (${zoneAbbreviation(s.zone, s.exit.t)}).`}>
+      <Panel title={`${s.symbol} · ${s.underlying.frame} Heikin-Ashi with Hull MA 21`} note={`The instrument. Bought ${clockSeconds(s.entry.t)}, sold ${clockSeconds(s.exit.t)} (ET).`}>
         <ChartToolbar frames={[s.underlying.frame]} frame={s.underlying.frame} on={slow} onFrame={() => undefined} onToggle={toggle(setSlow)} volumeNote={s.underlying.bars.volume_note} />
         {s.underlying.covered ? null : <p className={styles.gap}>The bars kept no longer reach back to the buy, so it is not drawn.</p>}
-        <CandleChart bars={s.underlying.bars} currency={s.currency} zone={s.zone} on={slow} height={270} moxyHeight={90} marks={instrumentMarks(s)} />
+        <CandleChart bars={s.underlying.bars} currency={s.currency} on={slow} height={270} moxyHeight={90} marks={instrumentMarks(s)} />
       </Panel>
       <Panel title={`${s.contract_label} · ${s.option.frame} option chart`} note="The option itself, with the Manual page's standard lines and Moxy.">
         <ChartToolbar frames={[s.option.frame]} frame={s.option.frame} on={fast} onFrame={() => undefined} onToggle={toggle(setFast)} volumeNote={s.option.bars.volume_note} />
         {s.option.covered ? null : <p className={styles.gap}>The bars kept no longer reach back to the buy, so it is not drawn.</p>}
-        <CandleChart bars={s.option.bars} currency={s.currency} zone={s.zone} on={fast} height={300} moxyHeight={110} marks={optionMarks(s)} />
+        <CandleChart bars={s.option.bars} currency={s.currency} on={fast} height={300} moxyHeight={110} marks={optionMarks(s)} />
       </Panel>
     </>
   )
@@ -46,8 +46,8 @@ function Summary({ s }: { s: TradeStudy }) {
       <div className={styles.head}>
         <strong>{s.contract_label}</strong><DirectionChip direction={s.direction} words="option" />
         <span>{s.qty} {s.qty === 1 ? 'contract' : 'contracts'}</span>
-        <span>Bought <b>{formatMoney(s.entry.option_price, s.currency)}</b> at <When s={s} at={s.entry.t} /></span>
-        <span>Sold <b>{formatMoney(s.exit.option_price, s.currency)}</b> at <When s={s} at={s.exit.t} /></span>
+        <span>Bought <b>{formatMoney(s.entry.option_price, s.currency)}</b> at <When at={s.entry.t} /></span>
+        <span>Sold <b>{formatMoney(s.exit.option_price, s.currency)}</b> at <When at={s.exit.t} /></span>
         <PnlPill pnl={s.pnl} text={`${formatMoney(s.pnl, s.currency, { sign: true })}${s.return_pct === null ? '' : ` (${s.return_pct > 0 ? '+' : ''}${s.return_pct.toFixed(1)}%)`}`} />
       </div>
       <ol className={styles.steps} aria-label="How the trade was taken">{howSteps(s).map((st) => <li key={st.title}><b>{st.title}</b> {st.text}</li>)}</ol>

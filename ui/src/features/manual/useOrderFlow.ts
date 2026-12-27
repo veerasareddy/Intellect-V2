@@ -19,6 +19,8 @@ export interface FlowInput {
   readonly armWindowS: number
   readonly summary: string
   readonly onPlaced: () => void
+  /** Why no entry may be made now (`shared/locks`); null where one may. The button and the keys both come through here. */
+  readonly lock: string | null
 }
 export interface OrderFlow {
   readonly staged: Staged | null
@@ -31,6 +33,7 @@ export interface OrderFlow {
   readonly commit: () => void
   readonly cancel: () => void
   readonly dismiss: () => void
+  readonly lock: string | null
 }
 /**
  * One BUY from press to acknowledgement (REQ-UI-019, REQ-UI-020). The order is staged with the numbers the owner saw. At the
@@ -38,7 +41,7 @@ export interface OrderFlow {
  * different, nothing is sent: the new numbers are shown and the owner confirms again. Quick mode skips only the confirmation.
  */
 export function useOrderFlow(input: FlowInput): OrderFlow {
-  const { choices, bid, quick, armWindowS, summary, onPlaced } = input
+  const { choices, bid, quick, armWindowS, summary, onPlaced, lock } = input
   const [staged, setStaged] = useState<Staged | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -46,22 +49,30 @@ export function useOrderFlow(input: FlowInput): OrderFlow {
   const { start, end } = useRuns()
   // A guard that drops the order ends its run, as Cancel does; an order already on its way is nobody's to drop.
   const clear = useCallback((why: string): void => { if (!sending.current) { end(); setStaged(null); setNotice(why) } }, [sending, end])
-  useStagedGuards({ staged, sending: busy, choices, armWindowS, clear })
+  useStagedGuards({ staged, sending: busy, choices, armWindowS, lock, clear })
+  // Read at the last moment too: a lock may come while a check is being waited for.
+  const locked = useRef(lock)
+  locked.current = lock
+  const unlocked = (): boolean => {
+    if (locked.current !== null) setNotice(`${locked.current} Nothing was sent.`)
+    return locked.current === null
+  }
   const latest = useRef<Now>({ bid, choices, staged })
   latest.current = { bid, choices, staged }
   /** For one press: the time from the press to the acknowledgement counts from `pressedAt`, or from the sending in quick mode. */
   const desk = (pressedAt?: number): Desk => ({
     input, latest, setNotice, setError,
-    send: (r, qty, how) => send(r, qty, how, pressedAt ?? performance.now()),
+    send: async (r, qty, how) => { if (unlocked()) await send(r, qty, how, pressedAt ?? performance.now()) },
     setStaged: (next) => { if (next !== null) setPlaced(null); setStaged(next) },
   })
   /** Between the call and the redraw only the ref knows of an order on its way; between the answer and the redraw only `busy`. */
   const onItsWay = (): boolean => busy || sending.current
   return {
     staged, busy, notice, error, placed,
-    press: () => { start((live) => (quick ? quickPress(desk(), live) : stage(desk(), 'confirm', live))) },
-    arm: () => { start((live) => stage(desk(), 'armed', live)) },
-    commit: () => { if (staged && !onItsWay()) start((live) => confirmStaged(desk(performance.now()), staged, live)) },
+    press: () => { if (unlocked()) start((live) => (quick ? quickPress(desk(), live) : stage(desk(), 'confirm', live))) },
+    arm: () => { if (unlocked()) start((live) => stage(desk(), 'armed', live)) },
+    commit: () => { if (unlocked() && staged && !onItsWay()) start((live) => confirmStaged(desk(performance.now()), staged, live)) },
+    lock,
     cancel: () => { if (!onItsWay()) { end(); setStaged(null); setNotice(null) } },
     dismiss: () => { setPlaced(null); setError(null); setNotice(null) },
   }

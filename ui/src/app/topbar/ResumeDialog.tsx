@@ -21,7 +21,7 @@ export function ResumeDialog({ onResume, onCancel }: { onResume: (password: stri
         <input id={fieldId} type="password" autoComplete="current-password" autoFocus value={password} onChange={(event) => { setPassword(event.target.value) }} />
         <div className={styles.actions}>
           <button type="button" onClick={onCancel}>Cancel</button>
-          <button type="submit" disabled={password === ''}>Resume trading</button>
+          <button type="submit" disabled={password === ''} title={password === '' ? 'Type your password first.' : undefined}>Resume trading</button>
         </div>
       </form>
     </dialog>

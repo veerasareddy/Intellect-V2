@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react'
+import { useCommandLock } from './locks'
 import { parsePrice, parseQuantity } from './price'
 import styles from './PriceDialog.module.css'
 interface PriceDialogProps {
@@ -17,6 +18,7 @@ interface PriceDialogProps {
 export function PriceDialog({ open, title, context, priceLabel, initialPrice, initialQty, submitLabel, busy, onSubmit, onCancel }: PriceDialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
+  const lock = useCommandLock()
   const [price, setPrice] = useState(initialPrice)
   const [qty, setQty] = useState(initialQty ?? '')
   const [problem, setProblem] = useState<string | null>(null)
@@ -44,7 +46,7 @@ export function PriceDialog({ open, title, context, priceLabel, initialPrice, in
         {problem ? <p className={styles.problem} role="alert">{problem}</p> : null}
         <div className={styles.actions}>
           <button type="button" className={styles.cancel} onClick={onCancel} disabled={busy}>Cancel</button>
-          <button type="submit" className={styles.submit} disabled={busy}>{busy ? 'Sending…' : submitLabel}</button>
+          <button type="submit" className={styles.submit} {...lock(busy)}>{busy ? 'Sending…' : submitLabel}</button>
         </div>
       </form>
     </dialog>

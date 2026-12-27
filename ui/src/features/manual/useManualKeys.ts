@@ -1,5 +1,6 @@
 import type { Manual } from '@/data/manual'
 import type { PositionRow } from '@/data/positions'
+import { useLocks } from '@/shared/locks'
 import type { HotAction } from './logic/keymap'
 import { DELTA_PRESETS } from './logic/ticket'
 import type { StripAction } from './logic/stripText'
@@ -29,23 +30,25 @@ function choose(a: HotAction, { data, session, onInstrument }: KeyDeps): void {
     default: break
   }
 }
-/** The keys that send or take back: arm, send, disarm, exit, cancel all, close all. */
-function act(a: HotAction, { session, selectedRow, onAsk }: KeyDeps): void {
+/** The keys that send or take back: arm, send, disarm, exit, cancel all, close all. The flow holds the lock of an entry itself. */
+function act(a: HotAction, { session, selectedRow, onAsk }: KeyDeps, locked: boolean): void {
+  const ask: KeyDeps['onAsk'] = (what) => { if (!locked) onAsk(what) }
   switch (a.kind) {
     case 'arm': session.flow.arm(); break
     case 'send': if (session.flow.staged?.mode === 'armed') session.flow.commit(); break
-    case 'exit': if (selectedRow) onAsk({ kind: 'exit', row: selectedRow }); break
-    case 'cancelAll': onAsk({ kind: 'cancel-all' }); break
-    case 'flattenAll': onAsk({ kind: 'flatten-all' }); break
+    case 'exit': if (selectedRow) ask({ kind: 'exit', row: selectedRow }); break
+    case 'cancelAll': ask({ kind: 'cancel-all' }); break
+    case 'flattenAll': ask({ kind: 'flatten-all' }); break
     default: break
   }
 }
 /** The Manual page's keys and what each one does (REQ-UI-021). The legend's open state belongs to the page, so its header button can open it too. */
 export function useManualKeys(deps: KeyDeps): void {
   const { legend, onLegend } = deps
+  const locked = useLocks().command !== null
   useHotkeys((a: HotAction) => {
     if (a.kind === 'legend') onLegend(!legend)
     else if (a.kind === 'escape') { if (legend) onLegend(false); else deps.session.flow.cancel() }
-    else { choose(a, deps); act(a, deps) }
+    else { choose(a, deps); act(a, deps, locked) }
   })
 }

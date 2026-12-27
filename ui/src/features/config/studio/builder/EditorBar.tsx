@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ConfirmDialog } from '@/shared/ConfirmDialog'
+import { useCommandLock } from '@/shared/locks'
 import type { Result } from '../lifecycle'
 import type { Publishing } from '../publish/usePublish'
 import type { SaveState } from './useDraft'
@@ -22,6 +23,7 @@ export function EditorBar({ running, edited, state, onDone, discard, onDiscarded
   const [asking, setAsking] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const text = !running ? 'Saved automatically as a draft. It runs nothing until it is applied.' : edited ? 'Your changes are saved automatically as a draft beside what runs. What runs is unchanged until they are applied.' : 'No changes yet. Anything you change is saved automatically.'
+  const lock = useCommandLock()
   const go = (): void => {
     setAsking(false)
     void discard().then((r) => { if (r.ok) onDiscarded(r); else setProblem(r.text) })
@@ -34,9 +36,9 @@ export function EditorBar({ running, edited, state, onDone, discard, onDiscarded
         <Problem text={problem ?? publish.problem} />
       </div>
       <div className={styles.barActions}>
-        {running && edited ? <button type="button" className={styles.discard} disabled={state === 'saving'} onClick={() => { setAsking(true) }}>Discard changes</button> : null}
+        {running && edited ? <button type="button" className={styles.discard} {...lock(state === 'saving')}onClick={() => { setAsking(true) }}>Discard changes</button> : null}
         <button type="button" className={styles.preview} disabled={!publish.canPreview} onClick={publish.runPreview}>{publish.busy === 'preview' ? 'Previewing…' : 'Preview'}</button>
-        <button type="button" className={styles.apply} disabled={!publish.canApply} onClick={publish.apply}>{publish.busy === 'apply' ? 'Applying…' : 'Apply'}</button>
+        <button type="button" className={styles.apply} {...lock(!publish.canApply, publish.hint ?? undefined)}onClick={publish.apply}>{publish.busy === 'apply' ? 'Applying…' : 'Apply'}</button>
         <button type="button" className={styles.done} disabled={state === 'saving'} onClick={onDone}>Done</button>
       </div>
       <ConfirmDialog open={asking} title="Discard your changes?" message="The draft beside what runs is deleted and the editor goes back to the running version. What runs is not touched." confirmLabel="Discard changes" danger onConfirm={go} onCancel={() => { setAsking(false) }} />

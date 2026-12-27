@@ -1,6 +1,7 @@
 import { useCallback, useId } from 'react'
 import type { DefinitionRow } from '@/contract/types'
 import confirm from '@/shared/ConfirmDialog.module.css'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import styles from '../Studio.module.css'
 import { blocked, impactLines } from './logic/impact'
@@ -24,6 +25,7 @@ export function ArchiveDialog({ studio, row, disabled, onConfirm, onCancel }: Pr
   const read = useRead(ask)
   const impact = read !== null && 'data' in read ? read.data : null
   const refused = impact !== null && blocked(impact)
+  const lock = useCommandLock()
   return (
     <dialog ref={ref} className={styles.dialog} aria-labelledby={titleId} onCancel={(e) => { e.preventDefault(); onCancel() }}>
       <h2 id={titleId} className={styles.dialogTitle}>Archive {plainName(row.name)}?</h2>
@@ -33,7 +35,7 @@ export function ArchiveDialog({ studio, row, disabled, onConfirm, onCancel }: Pr
       {impact === null ? null : <ul className={styles.versions} aria-label="What this affects">{impactLines(impact).map((line) => <li key={line}>{line}</li>)}</ul>}
       <div className={styles.actions}>
         <button type="button" className={confirm.cancel} onClick={onCancel}>{refused ? 'Close' : 'Cancel'}</button>
-        {impact === null || refused ? null : <button type="button" className={confirm.confirm} data-danger="true" disabled={disabled} onClick={onConfirm}>Archive</button>}
+        {impact === null || refused ? null : <button type="button" className={confirm.confirm} data-danger="true" {...lock(disabled)}onClick={onConfirm}>Archive</button>}
       </div>
     </dialog>
   )

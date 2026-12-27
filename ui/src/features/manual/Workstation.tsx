@@ -50,7 +50,7 @@ export function Workstation({ data, market, stale, strip, reload, reloadStrip, l
       <div className={styles.grid}>
         {market.engine === null ? <div className={styles.need}><NeedsApp title="Chart and option chain" /></div> : (
           <>
-            <PriceChart market={market} symbol={data.symbol} currency={data.currency} zone={data.zone} contract={contract} onOpenStrike={openChart} />
+            <PriceChart market={market} symbol={data.symbol} currency={data.currency} contract={contract} onOpenStrike={openChart} />
             <ChainPanel symbol={data.symbol} feed={chain} known={market.known} sourceProblem={market.readiness.problem} strike={session.ticket.strike} right={session.ticket.right} positions={view.positions} orders={view.orders} onLoad={(right, strike, entry) => { session.dispatch({ kind: 'load', right, strike, ...(entry === undefined ? {} : { entry }) }) }} onChart={(right, strike) => { session.dispatch({ kind: 'load', right, strike }); openChart() }} />
           </>
         )}

@@ -1,5 +1,5 @@
-// TEST MESSAGES for the top bar, which reads the topics `mode` and `safety` on every page: the
-// recordings were made before it. A recording that names one of them says it itself.
+// TEST MESSAGES for the top bar, which reads the topics `mode`, `safety` and `positions` on every
+// page: the recordings were made before it. A recording that names one of them says it itself.
 
 export const PAPER = { environment: 'paper', dry_run: { paper: true, live: true }, manual_route: { paper: 'SIM', live: 'SIM' }, kill_switch: false }
 export const NORMAL = { state: 'NORMAL', blocks: [], halt: null }
@@ -23,7 +23,7 @@ const isCommand = ({ line }: Exchange): boolean =>
 /** A command opens or closes the pages, so the lines of the bar stand at the start and behind each one. */
 export function withBar(recording: { readonly exchanges: readonly Exchange[] }): object {
   const { exchanges } = recording
-  const bar = [['mode', PAPER], ['safety', NORMAL]] as const
+  const bar = [['mode', PAPER], ['safety', NORMAL], ['positions', { positions: [] }]] as const
   const lines = bar.flatMap(([topic, data]) => (names(exchanges, topic) ? [] : followed(topic, data)))
   return { exchanges: [...lines, ...exchanges.flatMap((one) => (isCommand(one) ? [one, ...lines] : [one]))] }
 }

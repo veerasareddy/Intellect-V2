@@ -20,7 +20,7 @@ describe('the buy and sell arrows of a trade study', () => {
   })
   it('says the quantity, the price and the time to the second when pointed at, and for the last sell why the trade ended', () => {
     const marks = optionMarks(study())
-    expect(marks.map((m) => m.title)).toEqual(['BUY 1 @ 2.40 at 09:21:10', 'BUY 1 @ 2.50 at 09:21:40', 'SELL 2 @ 3.10 at 09:43:05 · Target'])
+    expect(marks.map((m) => m.title)).toEqual(['BUY 1 @ 2.40 at 10:21:10 ET', 'BUY 1 @ 2.50 at 10:21:40 ET', 'SELL 2 @ 3.10 at 10:43:05 ET · Target'])
   })
   it('draws the instrument\'s arrows at the instrument price recorded at each fill', () => {
     expect(instrumentMarks(study()).map((m) => m.price)).toEqual([5912.4, 5912.9, 5920])

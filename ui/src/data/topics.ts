@@ -12,7 +12,7 @@ interface Copy<T> {
   readonly problem: string | null
 }
 
-interface TopicCopy<T> {
+export interface TopicCopy<T> {
   readonly get: () => Copy<T>
   /** A reader joins; the function it gets back takes it out again. */
   readonly subscribe: (told: () => void) => () => void

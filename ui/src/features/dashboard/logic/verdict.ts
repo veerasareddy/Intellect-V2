@@ -10,6 +10,8 @@ export interface VerdictInput {
   readonly brokerConnected: boolean
   /** Open positions that have no protective order, or null before the positions are heard. */
   readonly unprotected: number | null
+  /** What the top bar says holds up entries: safety state, kill switch, engine link (`shared/locks`). */
+  readonly holds: readonly Blocker[]
 }
 /** A feed that is not needed to enter a trade: the 0DTE flow is context, so it never decides the verdict. */
 const ADVISORY = /flow/i
@@ -20,8 +22,8 @@ export function scopeOf(label: string): string {
 }
 const feedBlockers = (items: readonly ReadyItem[]): Blocker[] => items.filter((i) => (i.tone === 'failed' || i.tone === 'error' || i.tone === 'loading') && !ADVISORY.test(i.label)).map((i) => ({ label: i.label, text: i.text, scope: scopeOf(i.label) }))
 /** The answer to "is it safe to trade, and if not, why not": safe when nothing blocks entries, closed when the only thing is the market being shut, otherwise not safe, with each reason and what it holds up. */
-export function verdictOf({ items, running, brokerConnected, unprotected }: VerdictInput): Verdict {
-  const blockers: Blocker[] = []
+export function verdictOf({ items, running, brokerConnected, unprotected, holds }: VerdictInput): Verdict {
+  const blockers: Blocker[] = [...holds]
   const attention = unprotected !== null && unprotected > 0 ? [`${String(unprotected)} open ${unprotected === 1 ? 'position has' : 'positions have'} no protective order`] : []
   if (!running) blockers.push({ label: 'Runtime', text: 'stopped', scope: 'everything' })
   if (!brokerConnected) blockers.push({ label: 'Broker', text: 'not connected', scope: 'every order' })

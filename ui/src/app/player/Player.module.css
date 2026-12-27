@@ -1,8 +1,8 @@
 /* The colours, type and spacing that the pages use. */
 .page { max-width: 1400px; margin: 0 auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
-/* It sticks with the top bar, which holds it (app/topbar). The z-index keeps it above the sign-in card. */
+/* Above the notices of the Dashboard, which stick to the same place. */
 .banner {
-  position: relative; z-index: 10001; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  position: sticky; top: var(--banner-height); z-index: 10001; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-4); background: var(--bg-panel-flat);
   border-bottom: 1px solid var(--gold); font-size: 12px; color: var(--text);
 }

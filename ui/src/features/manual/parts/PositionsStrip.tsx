@@ -1,4 +1,5 @@
 import type { PositionRow } from '@/data/positions'
+import { useCommandLock } from '@/shared/locks'
 import { formatMoney } from '@/shared/money'
 import { Panel } from '@/shared/Panel'
 import { PnlPill } from '@/shared/PnlPill'
@@ -10,6 +11,7 @@ const QUICK = [10, 25] as const
 interface PositionsProps { readonly symbol: string; readonly rows: readonly PositionRow[]; readonly selected: string | null; readonly busy: boolean; readonly onSelect: (tradeId: string) => void; readonly onAsk: (a: StripAction) => void }
 /** The open positions of the instrument on screen, at the bid. Click a row to select it: X exits the selected one (after asking). */
 export function PositionsStrip({ symbol, rows, selected, busy, onSelect, onAsk }: PositionsProps) {
+  const lock = useCommandLock()
   return (
     <Panel title={`Positions · ${symbol} (${String(rows.length)})`} headerRight={rows.length > 0 ? <span className={styles.hint}>X exits the highlighted row</span> : null}>
       {rows.length === 0 ? <p className={styles.empty}>No open positions on {symbol}.</p> : (
@@ -25,9 +27,9 @@ export function PositionsStrip({ symbol, rows, selected, busy, onSelect, onAsk }
                     <td><PnlPill pnl={p.pnl} text={formatMoney(p.pnl, p.currency, { sign: true })} /></td>
                     <td><span className={styles.status} data-tone={badge.tone} title={badge.detail}>{badge.text}</span></td>
                     <td className={styles.actions}>
-                      {QUICK.map((pct) => <button key={pct} type="button" disabled={busy} aria-label={`Sell ${p.trade_id} at ${String(pct)} percent above entry`} title={`Limit sell ${String(pct)}% above what it cost`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'sell-above', row: p, pct }) }}>+{pct}%</button>)}
-                      <button type="button" disabled={busy} aria-label={`Exit ${p.trade_id} at market`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'exit', row: p }) }}>Exit</button>
-                      <button type="button" disabled={busy} aria-label={`Limit exit for ${p.trade_id}`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'limit', row: p }) }}>Limit</button>
+                      {QUICK.map((pct) => <button key={pct} type="button" {...lock(busy, `Limit sell ${String(pct)}% above what it cost`)} aria-label={`Sell ${p.trade_id} at ${String(pct)} percent above entry`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'sell-above', row: p, pct }) }}>+{pct}%</button>)}
+                      <button type="button" {...lock(busy)} aria-label={`Exit ${p.trade_id} at market`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'exit', row: p }) }}>Exit</button>
+                      <button type="button" {...lock(busy)} aria-label={`Limit exit for ${p.trade_id}`} onClick={(e) => { e.stopPropagation(); onAsk({ kind: 'limit', row: p }) }}>Limit</button>
                     </td>
                   </tr>
                 )

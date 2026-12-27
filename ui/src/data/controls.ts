@@ -28,6 +28,13 @@ const safety = contractSchema<Safety>()(z.strictObject({
   state: z.enum(['NORMAL', 'DEGRADED', 'HALTED']), blocks: z.array(block), halt: halt.nullable(),
 }))
 
+// Of the positions only which trades hold something: the bar asks whether anything is open (25 §10).
+const trade = z.object({ trade_id: z.string() })
+const held = contractSchema<{ positions: { trade_id: string }[] }>()(z.object({ positions: z.array(trade) }))
+const heldChange = contractSchema<{ upsert: { trade_id: string }[]; remove: string[] }>()(
+  z.object({ upsert: z.array(trade), remove: z.array(z.string()) }),
+)
+
 /** The engine's side of the top bar, or null in a browser, where there is no engine. */
 export function controlEngine(inside: () => boolean = insideApp, transport?: Transport) {
   if (!inside()) return null
@@ -40,12 +47,20 @@ export function controlEngine(inside: () => boolean = insideApp, transport?: Tra
     (_key, listener) => bridge.subscribe('safety', { snapshot: safety, delta: safety }, listener),
     (_held, change) => change,
   )()
+  const exposed = topicCopies<readonly string[], { upsert: { trade_id: string }[]; remove: string[] }>(
+    (_key, listener) => bridge.subscribe('positions', { snapshot: held, delta: heldChange }, (event) => {
+      listener(event.kind === 'snapshot' ? { ...event, data: event.data.positions.map((one) => one.trade_id) } : event)
+    }),
+    (ids, change) => [...new Set([...ids, ...change.upsert.map((one) => one.trade_id)])].filter((id) => !change.remove.includes(id)),
+  )()
   // `confirm` is sent only after the engine asked for it.
   const asked = (confirm: boolean) => (confirm ? { confirm } : {})
   const stopBody = (token: string | null) => (token === null ? {} : { token })
   return {
     mode: modes,
     safety: safeties,
+    /** The trades that hold something. */
+    exposed,
     linkStale: () => bridge.linkStale(),
     killSwitch: (engaged: boolean, confirm = false) => bridge.command('mode.set_kill_switch', { engaged, ...asked(confirm) }, ACCEPTED).send(),
     dryRun: (at: Mode['environment'], enabled: boolean, confirm = false) =>

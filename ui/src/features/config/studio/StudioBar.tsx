@@ -1,4 +1,5 @@
 import type { DefinitionKind, DefinitionList } from '@/data/studio'
+import { useCommandLock } from '@/shared/locks'
 import { Segmented } from '@/shared/Segmented'
 import styles from './Studio.module.css'
 export type Tab = 'SCANNER' | 'STRATEGY'
@@ -11,6 +12,7 @@ interface Props {
 /** The bar above the list: Scanners or Strategies, which to show, a search, and the button that makes a new draft. The limit in use sits quietly at the end. */
 export function StudioBar({ tab, onTab, show, onShow, query, onQuery, quota, onNew }: Props) {
   const meter = tab === 'SCANNER' ? quota.scanners : quota.strategies
+  const lock = useCommandLock()
   return (
     <div className={styles.bar}>
       <div role="tablist" aria-label="Kind" className={styles.tabs}>
@@ -20,7 +22,7 @@ export function StudioBar({ tab, onTab, show, onShow, query, onQuery, quota, onN
       <Segmented label="Show" options={SHOW} value={show} onChange={onShow} />
       <input className={styles.search} type="search" aria-label="Search scanners and strategies" placeholder="Search…" value={query} onChange={(e) => { onQuery(e.target.value) }} />
       <span className={styles.quota} aria-label="Limit in use">{meter.used} of {meter.max} {tab === 'SCANNER' ? 'scanners' : 'strategies'}</span>
-      <button type="button" className={styles.primary} onClick={() => { onNew(tab === 'SCANNER' ? 'SCANNER' : 'STRATEGY') }}>{tab === 'SCANNER' ? '+ New scanner' : '+ New strategy'}</button>
+      <button type="button" className={styles.primary} {...lock()} onClick={() => { onNew(tab === 'SCANNER' ? 'SCANNER' : 'STRATEGY') }}>{tab === 'SCANNER' ? '+ New scanner' : '+ New strategy'}</button>
     </div>
   )
 }

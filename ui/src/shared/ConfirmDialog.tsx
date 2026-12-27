@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
+import { useCommandLock } from './locks'
 import styles from './ConfirmDialog.module.css'
 
 interface ConfirmDialogProps {
@@ -15,6 +16,7 @@ interface ConfirmDialogProps {
 export function ConfirmDialog({ open, title, message, confirmLabel, danger = false, onConfirm, onCancel }: ConfirmDialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
+  const lock = useCommandLock()
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
@@ -28,7 +30,7 @@ export function ConfirmDialog({ open, title, message, confirmLabel, danger = fal
       <p className={styles.message}>{message}</p>
       <div className={styles.actions}>
         <button type="button" className={styles.cancel} onClick={onCancel}>Cancel</button>
-        <button type="button" className={styles.confirm} data-danger={danger} onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" className={styles.confirm} data-danger={danger} {...lock()} onClick={onConfirm}>{confirmLabel}</button>
       </div>
     </dialog>
   )

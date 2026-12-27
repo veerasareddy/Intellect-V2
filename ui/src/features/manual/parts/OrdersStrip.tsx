@@ -1,4 +1,5 @@
 import type { WorkingOrder } from '@/data/positions'
+import { useCommandLock } from '@/shared/locks'
 import { formatMoney } from '@/shared/money'
 import { orderStatus } from '@/shared/orderStatus'
 import { Panel } from '@/shared/Panel'
@@ -8,6 +9,7 @@ import styles from './Strip.module.css'
 const px = (v: number | null, currency: string): string => (v === null ? '—' : formatMoney(v, currency))
 /** The working orders of the instrument on screen. An order that is not working any more is not listed. */
 export function OrdersStrip({ symbol, orders, busy, onAsk }: { symbol: string; orders: readonly WorkingOrder[]; busy: boolean; onAsk: (a: StripAction) => void }) {
+  const lock = useCommandLock()
   return (
     <Panel title={`Working orders · ${symbol} (${String(orders.length)})`}>
       {orders.length === 0 ? <p className={styles.empty}>No working orders on {symbol}.</p> : (
@@ -23,8 +25,8 @@ export function OrdersStrip({ symbol, orders, busy, onAsk }: { symbol: string; o
                     <td>{o.filled_qty > 0 ? `${String(o.filled_qty)}/${String(o.qty)}` : o.qty}</td><td title={`bid ${px(o.bid, o.currency)} / ask ${px(o.ask, o.currency)}`}>{px(o.limit_px, o.currency)}</td>
                     <td><span className={styles.status} data-tone={s.tone} title={s.detail}>{s.label}</span></td>
                     <td className={styles.actions}>
-                      <button type="button" disabled={busy} aria-label={`Change order on ${o.trade_id}`} onClick={() => { onAsk({ kind: 'modify', order: o }) }}>Change</button>
-                      <button type="button" disabled={busy} aria-label={`Cancel order on ${o.trade_id}`} onClick={() => { onAsk({ kind: 'cancel', order: o }) }}>Cancel</button>
+                      <button type="button" {...lock(busy)} aria-label={`Change order on ${o.trade_id}`} onClick={() => { onAsk({ kind: 'modify', order: o }) }}>Change</button>
+                      <button type="button" {...lock(busy)} aria-label={`Cancel order on ${o.trade_id}`}onClick={() => { onAsk({ kind: 'cancel', order: o }) }}>Cancel</button>
                     </td>
                   </tr>
                 )

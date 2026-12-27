@@ -78,7 +78,7 @@ test('HALTED shows its cause, and Resume asks for the password again', async ({ 
     command('safety.resume', { reauth: { password: 'not stored' } }, { reason_code: 'HALT_CONDITION_UNHEALTHY', message: 'Still unhealthy.', evidence: {} }),
   ])
   await expect(bar(page)).toContainText('HALTED')
-  await expect(page.getByText('Trading is halted since Mar 10, 10:05 ET: the database failed its check.')).toBeVisible()
+  await expect(page.getByText('Trading is halted since Mar 10, 10:05 ET: the database failed its check.', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Resume', exact: true }).click()
   await page.getByLabel('Type your password again').fill('not stored') // the word a recording has for a password
   await page.getByRole('button', { name: 'Resume trading' }).click()
@@ -92,7 +92,7 @@ test('DEGRADED names its scope and reason', async ({ page, engine }) => {
   await expect(page.getByText('SPX: The SPX feed is stale. (FEED_STALE)')).toBeVisible()
 })
 
-test('a silent engine gets a banner and every control of the page is off', async ({ page, engine }) => {
+test('a silent engine gets a banner and every command is off', async ({ page, engine }) => {
   await open(page, engine, [...followed('mode', PAPER), ...followed('safety', NORMAL)])
   await expect(page.locator('[data-link="lost"]')).toHaveCount(0)
   await page.evaluate(() => { (window as unknown as { replaySilent: boolean }).replaySilent = true })
@@ -100,7 +100,9 @@ test('a silent engine gets a banner and every control of the page is off', async
   await expect(bar(page)).toContainText('ENGINE LINK LOST')
   await expect(bar(page)).toContainText('ENVIRONMENT UNKNOWN')
   for (const name of ['Restart system', 'Shutdown system', 'Sign out']) await expect(bar(page).getByRole('button', { name })).toBeDisabled()
-  // Every button of the page below the bar, not only those of the bar.
-  const enabled = page.locator('fieldset button:enabled')
-  await expect(enabled).toHaveCount(0)
+  await expect(bar(page).getByRole('button', { name: 'Sign out' })).toHaveAttribute('title', 'The engine link is lost.')
+  // Spreads is not moved to the engine yet, so the whole page is off with the link.
+  await page.goto('/#spread-manager')
+  await expect(page.locator('fieldset button').first()).toBeDisabled()
+  await expect(page.locator('fieldset button:enabled')).toHaveCount(0)
 })

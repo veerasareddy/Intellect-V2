@@ -14,6 +14,8 @@ interface TopBarProps {
   readonly commands: Commands
   /** Why no control that needs the engine can be used; null where one can. */
   readonly hold: string | null
+  /** The same for the kill switch, which waits for nothing else. */
+  readonly killHold: string | null
   readonly username: string
   readonly signOut: () => void
   readonly onShutdown: () => void
@@ -32,7 +34,7 @@ function linkChip(hasEngine: boolean, lost: number | null): Label {
 function safetyChip(state: EngineState): Label | null {
   if (state.safety === null) return { text: 'SAFETY UNKNOWN', tone: 'warn' }
   if (state.safety.state === 'NORMAL') return null
-  return { text: state.safety.state, tone: state.safety.state === 'HALTED' ? 'live' : 'warn' }
+  return { text: state.safety.state, tone: state.safety.state === 'HALTED' ? 'halted' : 'warn' }
 }
 
 function Status({ hasEngine, state }: Pick<TopBarProps, 'hasEngine' | 'state'>) {
@@ -50,36 +52,44 @@ function Status({ hasEngine, state }: Pick<TopBarProps, 'hasEngine' | 'state'>) 
   )
 }
 
-function KillSwitch({ state, commands, hold }: Pick<TopBarProps, 'state' | 'commands' | 'hold'>) {
+function KillSwitch({ state, commands, killHold }: Pick<TopBarProps, 'state' | 'commands' | 'killHold'>) {
   const engaged = state.mode?.kill_switch
   const text = engaged === undefined ? 'Kill switch' : engaged ? 'Release kill switch' : 'Engage kill switch'
   return (
-    <button type="button" className={styles.kill} data-on={engaged === true} disabled={hold !== null || commands.busy} title={hold ?? undefined}
+    <button type="button" className={styles.kill} data-on={engaged === true} disabled={killHold !== null} title={killHold ?? undefined}
       onClick={engaged ? commands.release : commands.engage}>{text}</button>
   )
 }
 
-function DryRun({ state, commands, hold }: Pick<TopBarProps, 'state' | 'commands' | 'hold'>) {
-  const { mode } = state
+/** Why a control that waits its turn is off; null where it can be used. */
+const offWhy = ({ hold, commands }: Pick<TopBarProps, 'hold' | 'commands'>): string | null =>
+  hold ?? (commands.waiting === null ? null : `Waiting for the engine’s answer to ${commands.waiting}.`)
+
+function DryRun(props: Pick<TopBarProps, 'state' | 'commands' | 'hold'>) {
+  const { mode } = props.state
   const on = mode?.dry_run[mode.environment] ?? false
+  const why = offWhy(props)
+  const text = mode === null ? 'Dry Run unknown' : on ? 'Turn Dry Run off' : 'Turn Dry Run on'
   return (
-    <button type="button" className={styles.dry} disabled={hold !== null || commands.busy} title={hold ?? undefined}
-      onClick={() => { if (mode) commands.dryRun(mode.environment, !on) }}>{on ? 'Turn Dry Run off' : 'Turn Dry Run on'}</button>
+    <button type="button" className={styles.dry} disabled={why !== null} title={why ?? undefined}
+      onClick={() => { if (mode) props.commands.dryRun(mode.environment, !on) }}>{text}</button>
   )
 }
 
-function Session({ commands, hold, state, username, signOut, onShutdown }: TopBarProps) {
-  const off = hold !== null || commands.busy
+function Session(props: TopBarProps) {
+  const { commands, state, username, signOut, onShutdown } = props
+  const why = offWhy(props)
+  const lost = state.lost !== null
   return (
     <>
-      <button type="button" className={styles.restart} aria-label="Restart system" disabled={off} title={hold ?? 'Restart system'}
+      <button type="button" className={styles.restart} aria-label="Restart system" disabled={why !== null} title={why ?? 'Restart system'}
         onClick={() => { void commands.end('restart', null) }}><Icon name="refresh" size={13} strokeWidth={2.5} /></button>
-      <button type="button" className={styles.shutdown} aria-label="Shutdown system" disabled={off} title={hold ?? 'Shutdown system'}
+      <button type="button" className={styles.shutdown} aria-label="Shutdown system" disabled={why !== null} title={why ?? 'Shutdown system'}
         onClick={onShutdown}><Icon name="power" size={13} strokeWidth={2.5} /></button>
       <span className={styles.divider} />
       <span className={styles.avatar}>{username.charAt(0).toUpperCase()}</span>
       <span className={styles.name}>{username}</span>
-      <button type="button" className={styles.signOut} title="Sign out" aria-label="Sign out" disabled={state.lost !== null} onClick={signOut}>
+      <button type="button" className={styles.signOut} aria-label="Sign out" disabled={lost} title={lost ? (props.hold ?? undefined) : 'Sign out'} onClick={signOut}>
         <Icon name="logout" size={11} strokeWidth={2.2} />
       </button>
     </>

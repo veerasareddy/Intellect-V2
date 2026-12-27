@@ -2,6 +2,7 @@ import { useId, useState, type SyntheticEvent } from 'react'
 import { connectBroker, type Broker, type BrokerField } from '@/data/settings'
 import { isSimulated } from '@/data/source'
 import { failureText } from '@/shared/failureText'
+import { useCommandLock } from '@/shared/locks'
 import { useModal } from '@/shared/useModal'
 import styles from './ConnectDialog.module.css'
 interface Props { readonly broker: Broker; readonly onClose: () => void; readonly onDone: (text: string) => void }
@@ -26,6 +27,7 @@ function Field({ f, value, invalid, onChange }: { f: BrokerField; value: string;
 export function ConnectDialog({ broker, onClose, onDone }: Props) {
   const ref = useModal(true)
   const titleId = useId()
+  const lock = useCommandLock()
   const [values, setValues] = useState(() => initial(broker))
   const [environment, setEnvironment] = useState<'paper' | 'live'>(broker.environment ?? 'paper')
   const [stage, setStage] = useState<Stage>('form')
@@ -55,7 +57,7 @@ export function ConnectDialog({ broker, onClose, onDone }: Props) {
           <p className={styles.note}>{isSimulated() ? 'This stands in for Schwab’s own page, which opens in your browser.' : 'Approve Intellect on Schwab’s page.'}</p>
           <div className={styles.mockPage} role="group" aria-label="Schwab sign-in">
             <strong>Schwab</strong><span>Allow “Intellect Finance Lab” to see your accounts and place orders?</span>
-            <div className={styles.actions}><button type="button" className={styles.cancel} onClick={() => { setStage('form') }}>Deny</button><button type="button" className={styles.submit} onClick={() => { run(true) }}>Approve</button></div>
+            <div className={styles.actions}><button type="button" className={styles.cancel} onClick={() => { setStage('form') }}>Deny</button><button type="button" className={styles.submit} {...lock()} onClick={() => { run(true) }}>Approve</button></div>
           </div>
         </>
       ) : (
@@ -69,12 +71,12 @@ export function ConnectDialog({ broker, onClose, onDone }: Props) {
               <button type="button" aria-pressed={environment === 'paper'} onClick={() => { setEnvironment('paper') }}>Practice (paper)</button>
               <button type="button" aria-pressed={environment === 'live'} onClick={() => { setEnvironment('live') }}>Real money (live)</button>
             </div>
-            {environment === 'live' ? <small className={styles.warn}>Real money. Intellect still starts in simulation and sends nothing real until you go live on the Dashboard.</small> : null}
+            {environment === 'live' ? <small className={styles.warn}>Real money. Intellect still starts in simulation and sends nothing real until you go live.</small> : null}
           </div>
           {problem ? <p className={styles.problem} role="alert">{problem.text}</p> : null}
           <div className={styles.actions}>
             <button type="button" className={styles.cancel} onClick={onClose}>Cancel</button>
-            <button type="submit" className={styles.submit} disabled={stage === 'working'}>{stage === 'working' ? 'Connecting…' : broker.sign_in ? 'Sign in with Schwab' : 'Connect'}</button>
+            <button type="submit" className={styles.submit} {...lock(stage === 'working')}>{stage === 'working' ? 'Connecting…' : broker.sign_in ? 'Sign in with Schwab' : 'Connect'}</button>
           </div>
         </form>
       )}

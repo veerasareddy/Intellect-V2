@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import type { ReadyItem } from './readiness'
 import { scopeOf, verdictOf, type VerdictInput } from './verdict'
 const item = (label: string, tone: ReadyItem['tone'], text = 'Ready'): ReadyItem => ({ label, tone, text })
-const ok: VerdictInput = { items: [item('Price', 'ready'), item('ES Chain', 'ready'), item('SPX Bars', 'ready'), item('0DTE Flow', 'ready')], running: true, brokerConnected: true, unprotected: 0 }
+const ok: VerdictInput = { items: [item('Price', 'ready'), item('ES Chain', 'ready'), item('SPX Bars', 'ready'), item('0DTE Flow', 'ready')], running: true, brokerConnected: true, unprotected: 0, holds: [] }
 describe('the verdict at the top of the Dashboard (REQ-UI-011)', () => {
   it('is safe when every feed, the runtime, the broker and the positions are known and ready', () => {
     expect(verdictOf(ok)).toEqual({ kind: 'SAFE', headline: 'SAFE TO TRADE', lead: 'Every feed, broker and check that entries need is ready.', blockers: [], attention: [] })
+  })
+  it('is never safe while the top bar holds anything up', () => {
+    const hold = { label: 'Kill switch', text: 'on: exits and cancels still work', scope: 'every new entry' }
+    expect(verdictOf({ ...ok, holds: [hold] })).toMatchObject({ kind: 'NOT_SAFE', blockers: [hold] })
+    expect(verdictOf({ ...ok, items: [item('Market', 'closed')], holds: [hold] }).kind).toBe('NOT_SAFE')
   })
   it('names each thing that holds up entries, with what it holds up', () => {
     const v = verdictOf({ ...ok, items: [item('Price', 'ready'), item('SPX Bars', 'loading', '71% (~12m)'), item('ES Chain', 'failed', 'No data')] })

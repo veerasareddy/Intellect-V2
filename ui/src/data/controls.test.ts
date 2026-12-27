@@ -67,6 +67,20 @@ describe('controlEngine', () => {
     expect(engine?.mode.get().data).toBeNull()
   })
 
+  it('keeps which trades hold something, from the positions and their changes', () => {
+    const { at, channels } = transport()
+    const engine = controlEngine(() => true, at)
+    engine?.exposed.subscribe(() => undefined)
+    const totals = { LIVE: {}, PAPER: {}, DRY: {} }
+    channels[0]?.(message('positions', { positions: [{ trade_id: 'a', book: 'DRY' }], totals, unassigned: [] }))
+    expect(engine?.exposed.get().data).toEqual(['a'])
+    channels[0]?.({ ...message('positions', { upsert: [{ trade_id: 'b' }, { trade_id: 'a' }], remove: [], totals, unassigned: [] }), kind: 'delta', seq: 1 })
+    expect(engine?.exposed.get().data).toEqual(['a', 'b'])
+    channels[0]?.({ ...message('positions', { upsert: [], remove: ['a', 'b'], totals, unassigned: [] }), kind: 'delta', seq: 2 })
+    expect(engine?.exposed.get().data).toEqual([])
+    expect(engine?.exposed.get().current).toBe(true)
+  })
+
   it('takes the two topics as the engine sends them', () => {
     const { at, channels } = transport()
     const engine = controlEngine(() => true, at)

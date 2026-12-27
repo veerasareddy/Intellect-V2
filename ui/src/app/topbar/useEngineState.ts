@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Mode, Safety } from '@/contract/types'
 import type { ControlEngine } from '@/data/controls'
 import { SILENT_MS } from '@/data/link'
+import type { TopicCopy } from '@/data/topics'
 
 const never = () => () => undefined
 const NOTHING = { data: null, current: false, problem: null } as const
@@ -27,18 +28,25 @@ function useLostLink(engine: ControlEngine | null): number | null {
   return since === null ? null : Math.floor((now - since) / 1000)
 }
 
+function useCopy<T>(copy: TopicCopy<T> | undefined) {
+  return useSyncExternalStore(copy?.subscribe ?? never, copy?.get ?? nothing)
+}
+
 export function useEngineState(engine: ControlEngine | null) {
-  const mode = useSyncExternalStore(engine?.mode.subscribe ?? never, engine?.mode.get ?? nothing)
-  const safety = useSyncExternalStore(engine?.safety.subscribe ?? never, engine?.safety.get ?? nothing)
+  const mode = useCopy(engine?.mode)
+  const safety = useCopy(engine?.safety)
+  const exposed = useCopy(engine?.exposed)
   const lost = useLostLink(engine)
   const known = <T>(copy: { readonly data: T | null; readonly current: boolean }): T | null =>
     (lost === null && copy.current ? copy.data : null)
   return {
     mode: known<Mode>(mode),
     safety: known<Safety>(safety),
-    problem: lost === null ? (mode.problem ?? safety.problem) : null,
+    // Unknown counts as open: only a current, empty list takes the warning away.
+    exposed: engine !== null && known<readonly string[]>(exposed)?.length !== 0,
+    problem: lost === null ? (mode.problem ?? safety.problem ?? exposed.problem) : null,
     lost,
-    retry: () => { engine?.mode.retry(); engine?.safety.retry() },
+    retry: () => { engine?.mode.retry(); engine?.safety.retry(); engine?.exposed.retry() },
   }
 }
 
