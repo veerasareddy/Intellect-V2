@@ -925,6 +925,10 @@ registry! {
             Field { name: "reference", kind: Kind::Price, may_be_absent: true },
             field("allowed_pct", Kind::Percent),
         ];
+    PreflightTokenInvalid: "PREFLIGHT_TOKEN_INVALID", Risk,
+        "This order was not sent, because {cause}. The checks that you saw do not hold for it. This \
+         is the rule working. Check the order again, look at the new result and confirm it",
+        &[text("field"), text("cause")];
     // `conditions` are invariant names of 20.
     HaltConditionUnhealthy: "HALT_CONDITION_UNHEALTHY", Mode,
         "Intellect stays halted, because what halted it is still wrong. The cause stands beside \

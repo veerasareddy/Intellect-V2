@@ -674,6 +674,14 @@ impl Ledger {
         parts.filter(|(_, qty)| *qty != 0).collect()
     }
 
+    /// What no trade has of an outcome. The parts of an earlier report of it take nothing away: this
+    /// one stands in its place.
+    pub(super) fn left_of(&self, end: &ExpiryReport) -> i64 {
+        let parts = self.allocations.iter().filter_map(|it| it.part(&end.key));
+        let own = parts.filter(|part| part.key == end.key);
+        end.qty.get() + own.map(|part| part.qty).sum::<i64>()
+    }
+
     /// Whether every amount of these ends fits the journal.
     pub(super) fn can_end(&self, parts: &[Part]) -> bool {
         parts.iter().all(|part| {
@@ -694,24 +702,30 @@ impl Ledger {
     /// Closes a part of a trade at its expiry, and gives what is to be recorded for it.
     pub(super) fn end(&mut self, part: &Part) -> Vec<Event> {
         let key = &part.outcome.report.key;
-        self.outcomes.retain(|it| it.report.key != *key);
         let Some(allocation) = self.get_mut(part.trade_id) else {
             return Vec::new();
         };
         let before = allocation.work_out();
+        // It can have a part of it already, when the owner has divided the outcome.
+        let known = allocation.part(key).filter(|known| known.key == *key);
+        let known = known.map_or(0, |known| known.qty);
         allocation.put(Execution {
             source: Source::Expiry(part.ending),
             first: key.clone(),
             key: key.clone(),
             is_sell: false,
-            qty: -part.qty,
+            qty: known - part.qty,
             px: Some(part.ending.value),
             counted_px: Some(part.ending.value),
             ts: part.outcome.ts,
             posted: None,
             fees: None,
         });
-        allocation.changed(before, key)
+        let follows = allocation.changed(before, key);
+        if self.left_of(&part.outcome.report) == 0 {
+            self.outcomes.retain(|it| it.report.key != *key);
+        }
+        follows
     }
 
     /// The lot of shares that an outcome brings, and the trade that has it when only its price is
@@ -1041,6 +1055,12 @@ impl Allocation {
     /// Plus is long, minus is short.
     pub(super) fn held(&self) -> i64 {
         self.executions.iter().map(|it| it.qty).sum()
+    }
+
+    /// The same at an earlier time.
+    pub(super) fn held_at(&self, at: TsNs) -> i64 {
+        let earlier = self.executions.iter().filter(|it| it.ts.0 <= at.0);
+        earlier.map(|it| it.qty).sum()
     }
 
     /// Whether all that was bought is sold again, or the venue has taken every execution back.

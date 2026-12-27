@@ -10,12 +10,13 @@ use super::ladder::{Ladder, closes_by_itself, is_closed};
 use super::ledger::Allocation;
 use super::orders::Orders;
 use super::sell_bound::Bound;
+use super::shield::HandBack;
 use super::trade::Trades;
 use intellect_core::contract::{Deliverable, ExposureKey, OptionSeries};
 use intellect_core::id::{IdError, OrderId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::StrategyRef;
-use intellect_core::trading_types::{CancelCause, Management, StopExit};
+use intellect_core::trading_types::{CancelCause, Management, OrderMark, StopExit};
 use std::collections::HashSet;
 
 #[derive(Debug, Default)]
@@ -44,12 +45,15 @@ impl Held<'_> {
         turn.ts_ns.0 >= self.series.times.last_trade().0.saturating_sub(offset)
     }
 
-    /// Whether the window sells it. Only what ends in cash can be held for that.
+    /// Whether the window sells it.
     fn is_sold(&self, turn: &Turn) -> bool {
+        closes_by_itself(self.management) && !self.is_held_to_settlement(turn)
+    }
+
+    /// Only what ends in cash can be.
+    fn is_held_to_settlement(&self, turn: &Turn) -> bool {
         let holds = |strategy| (turn.wiring.holds_to_settlement)(strategy);
-        let is_held =
-            self.series.deliverable == Deliverable::Cash && self.strategy.is_some_and(holds);
-        closes_by_itself(self.management) && !is_held
+        self.series.deliverable == Deliverable::Cash && self.strategy.is_some_and(holds)
     }
 }
 
@@ -108,6 +112,18 @@ impl Window {
     pub(super) fn leaves_to_the_owner(&self, share: &Allocation, version: u64) -> bool {
         let is_open = self.has_opened(share, version) && share.held() > 0;
         is_open && !closes_by_itself(&share.management)
+    }
+
+    /// What the window would do to a position of the owner's that the engine managed.
+    pub(super) fn would_sell(
+        &self,
+        share: &Allocation,
+        held: &Held,
+        turn: &Turn,
+    ) -> Option<HandBack> {
+        let is_open = self.has_opened(share, held.version) && !is_closed(share, turn);
+        let due = OrderMark::LiquidationWindow;
+        (is_open && !held.is_held_to_settlement(turn)).then_some(HandBack { due: Some(due) })
     }
 
     /// Why no entry for this position is made now.

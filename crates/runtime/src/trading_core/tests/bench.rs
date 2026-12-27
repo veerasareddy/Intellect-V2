@@ -139,6 +139,8 @@ pub struct Inner {
     pub no_room_for: Cell<u32>,
     /// It always has one more thing to say.
     pub is_endless: bool,
+    /// No answer about the positions comes.
+    pub names_no_position: bool,
     /// Happens at the broker once it has said everything for the first time.
     pub then: Option<Act>,
     /// How many questions the core has asked.
@@ -212,7 +214,11 @@ impl ExecutionVenue for Probe {
                 change: ConnectionChange::HeartbeatRestored,
             },
         });
-        let event = inner.broker.next_event().or(one_more);
+        let names_none = inner.names_no_position;
+        let mut said = std::iter::from_fn(|| inner.broker.next_event());
+        let event = said
+            .find(|event| !names_none || !matches!(event.report, VenueReport::Positions { .. }));
+        let event = event.or(one_more);
         if let Some(VenueReport::Execution(report)) = event.as_ref().map(|event| &event.report) {
             inner.executions.push(report.key.clone());
         }
@@ -378,6 +384,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
         is_full: false,
         no_room_for: Cell::new(0),
         is_endless: false,
+        names_no_position: false,
         then: None,
         asked: 0,
         money_asked: 0,
@@ -690,7 +697,9 @@ fn offer_under(
 
 pub fn press(modes: &ModeController, engaged: bool) {
     let body = json!({"engaged": engaged, "confirm": true});
-    modes.set_kill_switch(command(78, body)).unwrap();
+    // Under the key of the press the release would only be its repetition.
+    let number = 780 + u32::from(engaged);
+    modes.set_kill_switch(command(number, body)).unwrap();
 }
 
 pub fn owner_command(n: u32) -> OwnerCommand {

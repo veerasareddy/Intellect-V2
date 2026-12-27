@@ -437,7 +437,7 @@ fn a_shield_has_each_of_its_settings_and_none_of_the_other_one() {
 }
 
 /// The simulator account of the test as this journal has it. `timeout`: the one of every strategy.
-fn restored(records: Vec<Record>, timeout: Option<Duration>) -> Restored {
+pub(super) fn restored(records: Vec<Record>, timeout: Option<Duration>) -> Restored {
     let registry = Registry::shipped().unwrap();
     let lent = Lent {
         series: &|id, version| {

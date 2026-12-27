@@ -575,9 +575,9 @@ impl Orders {
     ) -> Result<(), IdError> {
         let mark = match self.get(order_id).map(|it| it.created().purpose) {
             None | Some(OrderPurpose::Entry | OrderPurpose::Unknown) => None,
-            Some(OrderPurpose::Protect(_)) => Some(OrderMark::OwnerModify),
-            // Only its exit lowers an order of an exit (13 §5c, point 8).
-            Some(OrderPurpose::Exit(mark)) => Some(mark),
+            // Only the protection moves a target and only its exit an order of an exit (13 §5c,
+            // point 8).
+            Some(OrderPurpose::Protect(mark) | OrderPurpose::Exit(mark)) => Some(mark),
         };
         self.change_as(mark, order_id, (qty, price), raise, turn)
     }
@@ -627,6 +627,7 @@ impl Orders {
             terms,
             mark,
             reservation: order.reservation_with(raise),
+            adds_exposure: Some(raise.is_some()),
         };
         let record = order.tell(Event::OrderReplaceRequested(requested), turn)?;
         let expires_at = raise.map(|raise| raise.expires_at);
@@ -2000,19 +2001,13 @@ impl Order {
         self.wanted_dead.is_some() || self.state() == OrderState::CancelPending
     }
 
-    pub(super) fn created(&self) -> &OrderCreated {
+    pub fn created(&self) -> &OrderCreated {
         &self.known.created
     }
 
     /// The terms in force, as far as the venue has said.
-    pub(super) fn terms(&self) -> OrderTerms {
+    pub fn terms(&self) -> OrderTerms {
         self.known.terms
-    }
-
-    /// The price that the engine wanted last and the venue took. What the owner has made of it does
-    /// not count here.
-    pub(super) fn own_price(&self) -> OrderPrice {
-        self.known.own_price
     }
 
     /// What was approved for it when a contract could cost most, and for how many. Nobody knows
@@ -2044,6 +2039,13 @@ impl Order {
     pub(super) fn waits_for_a_change(&self) -> bool {
         let is_unsettled = self.known.is_settled() && self.sent_change().is_some();
         self.known.change.is_some() && !is_unsettled
+    }
+
+    /// Whether other terms can be wanted for it now: it works, nobody wants it dead, and no change of
+    /// it has left that the venue has not settled.
+    pub(super) fn takes_a_change(&self) -> bool {
+        let is_free = self.wanted_dead.is_none() && self.sent_change().is_none();
+        self.known.is_settled() && is_free
     }
 
     /// Whether no command can reach it any more. It can still bring a late fill then.

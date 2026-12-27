@@ -289,6 +289,11 @@ fn the_confirmation_ends_with_its_flatten_and_with_the_engine() {
     let mut goes_on = trade.copy();
     goes_on.connection(ConnectionChange::SignedIn);
     assert_eq!(goes_on.stood(), "RUNG0");
+    // Ordered once more without it, the flatten is still the confirmed one.
+    let mut again = trade.copy();
+    again.does(flatten_of(again.trade()));
+    again.connection(ConnectionChange::SignedIn);
+    assert_eq!(again.stood(), "RUNG0");
     trade.restarts();
     trade.connection(ConnectionChange::SignedIn);
     trade.bids(50);
@@ -300,6 +305,37 @@ fn the_confirmation_ends_with_its_flatten_and_with_the_engine() {
     trade.does(flatten_of(trade.trade()));
     trade.leaves();
     assert_eq!(trade.stood(), WAITS);
+}
+
+/// 19 §4: the broker had named the position, so nothing asked for the word. Over a link that is lost
+/// after it the owner can have sold there, and nobody has confirmed anything about that.
+#[test]
+fn a_confirmation_that_nothing_asked_for_counts_for_nothing() {
+    for (is_confirmed, restarts) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut trade = Leaving::covered(10, 10);
+        trade.bids(50);
+        trade.desk.syncs = true;
+        let trade_id = trade.trade();
+        assert!(!trade.desk.account.waits_for_its_position(trade_id));
+        trade.does(What::Flatten {
+            trade_id,
+            is_confirmed,
+        });
+        trade.leaves();
+        trade.connection(ConnectionChange::Lost);
+        if restarts {
+            trade.restarts();
+        }
+        trade.desk.now += 60 * SECOND;
+        trade.connection(ConnectionChange::SignedIn);
+        trade.bids(50);
+        trade.is_cancelled(2, 0);
+        assert_eq!(trade.orders.len(), 2, "{is_confirmed} {restarts}");
+        assert_eq!(trade.stood(), WAITS);
+        // Now it is asked for, and it counts.
+        assert!(trade.desk.account.waits_for_its_position(trade_id));
+        assert_eq!(trade.does(confirmed(&trade)), sells());
+    }
 }
 
 /// Nobody has asked for it, so it does not say what is held since the return.

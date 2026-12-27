@@ -75,6 +75,12 @@ pub(super) fn budget(risk_capital: Money, risk_fraction: Pct) -> Option<Money> {
     ))
 }
 
+/// What one automated trade may lose by `risk.per_trade_risk_pct`. A ticket shows it and is not
+/// checked against it (30 §6).
+pub fn budget_of_one_trade(risk_capital: Money, per_trade_risk_pct: Pct) -> Option<Money> {
+    budget(risk_capital, risk_fraction(per_trade_risk_pct, None))
+}
+
 /// The most that a position may cost: `risk.max_position_cost_pct` of the risk capital.
 pub(super) fn cost_bound(risk_capital: Money, percent: Pct) -> Option<Money> {
     let share = part(risk_capital, percent, HUNDRED_PERCENT)?;
@@ -87,7 +93,7 @@ fn part(amount: Money, share: Pct, of: i128) -> Option<i128> {
 
 /// What so many contracts cost when each fills at the limit: the whole premium, which is the most
 /// that a long option can lose. A limit of zero or less is no limit.
-pub(super) fn cost(limit: Px, qty: u32, multiplier: Multiplier) -> Option<Money> {
+pub fn cost(limit: Px, qty: u32, multiplier: Multiplier) -> Option<Money> {
     if limit.micros() <= 0 || multiplier.get() <= 0 {
         return None;
     }

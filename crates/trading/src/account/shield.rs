@@ -4,12 +4,13 @@
 //! says so, and a moved target to the protection. No order is made here (06 L11).
 
 use super::Turn;
-use super::ladder::{Exit, Ladder, age, is_closed};
+use super::ladder::{Exit, Ladder, age, is_closed, mark_of};
 use super::ledger::Allocation;
 use super::orders::{Order, Orders};
-use super::protection::{own_target, target_at};
+use super::protection::{own_target, target_at, target_in};
 use super::sell_bound::Bound;
 use super::trade::{MovedTarget, Trades};
+use super::window::Window;
 use intellect_core::config::SettingValue;
 use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::Shield as Kind;
@@ -90,6 +91,15 @@ pub(super) struct Shields {
     shields: BTreeMap<TradeId, Shield>,
     /// The last mark of the broker for each contract that is held.
     marks: HashMap<ContractId, Timed<Px>>,
+    /// Of the positions that the engine does not manage, as they were judged last.
+    hand_backs: BTreeMap<TradeId, HandBack>,
+}
+
+/// What follows at once when the owner gives a position back to the engine (13 §5c, point 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandBack {
+    /// The rule that would sell it, or the target when the price has reached that. `None`: nothing.
+    pub due: Option<OrderMark>,
 }
 
 /// The shield of one trade.
@@ -163,13 +173,16 @@ enum Verdict {
 }
 
 impl Shields {
-    /// Takes over a record of the journal, in the order of the journal (T-FSM-067).
-    pub(super) fn replay(&mut self, record: &Record) {
+    /// Takes over a record of the journal, in the order of the journal (T-FSM-067). Gives the trade
+    /// whose target it says to be moved.
+    pub(super) fn replay(&mut self, record: &Record) -> Option<TradeId> {
         match &record.event {
             Event::ShieldStateChanged(said) => {
                 let shield = self.shields.entry(said.trade_id);
                 let shield = shield.or_insert_with(Shield::new);
+                let before = shield.moves();
                 shield.replay(said, record);
+                return (shield.moves() != before).then_some(said.trade_id);
             }
             Event::ProtectionChanged(said) => {
                 let shield = self.shields.get_mut(&said.allocation.trade_id);
@@ -181,10 +194,40 @@ impl Shields {
             }
             _ => {}
         }
+        None
     }
 
     pub(super) fn shield(&self, trade_id: TradeId) -> Option<&Shield> {
         self.shields.get(&trade_id)
+    }
+
+    pub(super) fn hand_back(&self, trade_id: TradeId) -> Option<HandBack> {
+        self.hand_backs.get(&trade_id).copied()
+    }
+
+    /// Works out what the owner reads before a hand-back. It judges as `follow` would after it, and
+    /// decides nothing.
+    pub(super) fn foresees(
+        &mut self,
+        window: &Window,
+        ladder: &Ladder,
+        orders: &Orders,
+        trades: &Trades,
+        turn: &Turn,
+    ) {
+        let held = trades.ledger.all().filter(|share| share.held() > 0);
+        let of_the_owner = held.filter(|share| kind_in(&share.management).is_none());
+        let known = of_the_owner.filter_map(|share| {
+            let trade_id = share.id.trade_id;
+            let planned = &trades.first_plan(trade_id)?.management;
+            let kind = kind_in(planned).unwrap_or(Kind::Day);
+            let view = View::of(trade_id, kind, &self.marks, ladder, orders, trades, turn)?;
+            let mut shield = self.shield(trade_id).cloned().unwrap_or_else(Shield::new);
+            let due = shield.after_a_hand_back(view, target_in(planned));
+            let by_the_window = || window.would_sell(share, &trades.held(trade_id)?, turn);
+            Some((trade_id, due.or_else(by_the_window)?))
+        });
+        self.hand_backs = known.collect();
     }
 
     /// Keeps the mark of a contract that is held. Gives whether it is: otherwise nothing follows.
@@ -248,8 +291,15 @@ impl Shields {
                 view.known = exit.known().to_vec();
                 view.stands = exit.stop().is_some();
             }
+            let before = shield.moves();
             let exit = shield.follow(&view, turn)?;
-            if let Some(moved) = shield.target(&view.settings) {
+            let is_timed_out = exit.is_some_and(|(stop, _)| stop == StopExit::MaxHold);
+            let moved = shield.target(&view.settings);
+            if shield.moves() != before || is_timed_out {
+                // The newer decision wins (13 §5c).
+                trades.owner_targets.ends(trade_id);
+            }
+            if let Some(moved) = moved {
                 trades.moved.insert(trade_id, moved);
             }
             if let Some((stop, record)) = exit {
@@ -288,6 +338,40 @@ impl Shield {
             },
             stop_px: None,
             next: None,
+        }
+    }
+
+    /// What would sell the position at once under the policy of its trade. `None` while its contract
+    /// does not trade, while an exit runs, and when nobody can rule a sale out.
+    fn after_a_hand_back(&mut self, mut view: View, planned: Option<Pct>) -> Option<HandBack> {
+        if !view.is_judged {
+            return None;
+        }
+        let (level, _) = level(view.kind, &view.settings);
+        let sells = |due| Some(HandBack { due: Some(due) });
+        // A rule that only moves the target lets the next one be judged, and none comes twice.
+        let target = loop {
+            let of_the_trade = planned.map(|pct| MovedTarget {
+                pct,
+                mark: OrderMark::FillProtection,
+            });
+            let target = self.target(&view.settings).or(of_the_trade);
+            let target =
+                target.and_then(|it| Some((target_at(view.share, it.pct)?.price, it.mark)));
+            let rests = target.map(|(price, _)| price);
+            match view.judge(self.rules, self.has_moved(&view.settings), level) {
+                Verdict::Exits(stop) => return sells(mark_of(stop)),
+                Verdict::Goes(state) => self.rules = state,
+                Verdict::TimesOut => self.has_timed_out = true,
+                Verdict::Stands if view.resting == rests => break target,
+                // It rests as soon as the engine has the position, but only the one that no rule
+                // moves any more. The rescue is judged by it then.
+                Verdict::Stands => view.resting = rests,
+            }
+        };
+        match target.zip(view.price) {
+            Some(((target, mark), now)) if target <= now.price => sells(mark),
+            _ => view.is_all_known().then_some(HandBack { due: None }),
         }
     }
 
@@ -472,6 +556,23 @@ impl Shield {
     /// Whether the end of the longest hold has moved the target and sold nothing.
     const fn has_moved(&self, settings: &ShieldSettings) -> bool {
         self.has_timed_out && !matches!(settings.max_hold_action, MaxHoldAction::MarketSell)
+    }
+
+    /// The rule that says last where the target is. It needs no settings, so a restart finds the same
+    /// moment at which it became another one.
+    const fn moves(&self) -> Option<OrderMark> {
+        if self.has_timed_out {
+            return Some(OrderMark::MaxHold);
+        }
+        match self.rules {
+            ShieldState::TimeStopGreen | ShieldState::Extended => {
+                Some(OrderMark::TimeStopProfitLock)
+            }
+            ShieldState::TimeStopRed => Some(OrderMark::ShieldReprice),
+            ShieldState::SoftStopDone => Some(OrderMark::SoftStop),
+            ShieldState::ExtensionLossDone => Some(OrderMark::ExtensionLoss),
+            ShieldState::Armed | ShieldState::Exiting => None,
+        }
     }
 
     /// Where the target is now, once a rule has moved it.

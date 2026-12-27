@@ -27,6 +27,7 @@ pub mod measure;
 pub mod memory_store;
 pub mod mode_controller;
 pub mod owner;
+mod owner_commands;
 pub mod player;
 mod preview;
 mod publisher;

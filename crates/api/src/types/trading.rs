@@ -100,7 +100,7 @@ pub struct PreflightCheck {
 }
 
 /// The checks of 28 §3, and with them each rail of 30 §4 that refuses.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckName {
     VenueReady,
@@ -456,9 +456,20 @@ pub struct Position {
     pub target: Option<PositionTarget>,
     // `null` when no exit was decided.
     pub exit: Option<RunningExit>,
+    // What would follow at once if the owner gave it back to the engine now: the page says it before
+    // that is confirmed (13 §5c). `null` while the engine manages it. With the `policy`
+    // `USER_MANAGED` or `UNRESOLVED` it means that nobody can rule out a sale, never that nothing
+    // would be sold.
+    pub hand_back: Option<HandBack>,
     // An entry order of the trade can still fill.
     pub entry_working: bool,
     pub reconciling: bool,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct HandBack {
+    // The rule that would sell it, by its mark in 13 §2. `null`: none.
+    pub due: Option<Word<OrderMark>>,
 }
 
 /// The sums over the positions of one book.
@@ -669,6 +680,45 @@ pub enum ExitPrice {
     LimitPx(Text<Px>),
     // So far above the average cost; the engine works the price out. 0.25 is 25 %.
     OverCostPct(Text<Pct>),
+}
+
+/// The body of `positions.flatten`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Flatten {
+    pub trade_id: Id<TradeId>,
+    // The owner has confirmed that it goes before the broker has said what is held (13 §5c).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub position_unconfirmed: bool,
+}
+
+/// The body of `positions.flatten_all`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FlattenAll {
+    // The same, for the trades that the confirmation named and for no other.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub position_unconfirmed: Vec<Id<TradeId>>,
+}
+
+/// The answer to `positions.flatten_all`.
+#[derive(Debug, Serialize, TS)]
+pub struct AllFlattened {
+    #[serde(flatten)]
+    pub accepted: Accepted,
+    // The positions that the engine does not sell, such as a short (13 §5c). The others are sold, or
+    // wait for a cause that `exit` names.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A position with the refusal that `positions.flatten` would give for it.
+#[derive(Debug, Serialize, TS)]
+pub struct LeftOut {
+    pub trade_id: Id<TradeId>,
+    #[serde(flatten)]
+    pub reason: ShownReason,
 }
 
 /// The body of `positions.set_policy`. The engine alone sets UNRESOLVED (13 §6).
@@ -1327,6 +1377,7 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         PositionsChanged::decl(cfg),
         HeldContract::decl(cfg),
         Position::decl(cfg),
+        HandBack::decl(cfg),
         PositionTotals::decl(cfg),
         UnassignedSale::decl(cfg),
         Protections::decl(cfg),
@@ -1344,6 +1395,10 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         ExitWait::decl(cfg),
         LimitExit::decl(cfg),
         ExitPrice::decl(cfg),
+        Flatten::decl(cfg),
+        FlattenAll::decl(cfg),
+        AllFlattened::decl(cfg),
+        LeftOut::decl(cfg),
         SetPolicy::decl(cfg),
         UserManaged::decl(cfg),
         AssignExecution::decl(cfg),
@@ -1942,6 +1997,9 @@ mod tests {
                 next_try: Some(AT.to_owned()),
                 stop_stands: false,
             }),
+            hand_back: Some(HandBack {
+                due: Some(Word(OrderMark::TimeStopProfitLock)),
+            }),
             entry_working: false,
             reconciling: false,
         }
@@ -2056,6 +2114,7 @@ mod tests {
                         "next_try_ts_ns": 1_762_960_000_000_000_000_i64, "next_try": AT,
                         "stop_stands": false,
                     },
+                    "hand_back": {"due": "TIME_STOP_PROFIT_LOCK"},
                     "entry_working": false, "reconciling": false,
                 }],
                 "totals": written_totals(),
@@ -2282,6 +2341,53 @@ mod tests {
         less["qty"] = json!("3");
         let less = refused::<LimitExit>(&less);
         assert!(less.starts_with("unknown field `qty`"), "{less}");
+    }
+
+    /// ADR-0056: only the owner's confirmation lets one go before the broker has said what is held,
+    /// so nothing that is left out or misspelt counts as one.
+    #[test]
+    fn t_api_039_a_flatten_is_confirmed_only_by_its_own_words() {
+        let read = |body: Value| from_value::<Flatten>(body).unwrap();
+        let plain = read(json!({"trade_id": TRADE}));
+        assert_eq!(
+            (plain.trade_id, plain.position_unconfirmed),
+            (id(TRADE), false)
+        );
+        let confirmed = json!({"trade_id": TRADE, "position_unconfirmed": true});
+        assert!(read(confirmed).position_unconfirmed);
+        let more = refused::<Flatten>(&json!({"trade_id": TRADE, "confirmed": true}));
+        assert!(more.starts_with("unknown field `confirmed`"), "{more}");
+    }
+
+    #[test]
+    fn t_api_040_a_flatten_of_all_names_what_was_confirmed_and_what_it_left_out() {
+        let read = |body: Value| from_value::<FlattenAll>(body).unwrap();
+        assert_eq!(read(json!({})).position_unconfirmed, []);
+        let named = read(json!({"position_unconfirmed": [TRADE]}));
+        assert_eq!(named.position_unconfirmed, [id(TRADE)]);
+        let more = refused::<FlattenAll>(&json!({"trade_id": TRADE}));
+        assert!(more.starts_with("unknown field `trade_id`"), "{more}");
+
+        let reason = to_value(not_ready()).unwrap();
+        // The number of `TRADE`.
+        let command = 0x019b_76da_a87b_7f5a_875c_a9ea_93f1_ed02_u128;
+        let written = to_value(AllFlattened {
+            accepted: Accepted {
+                command_id: CommandId::from_bytes(command.to_be_bytes()).unwrap(),
+            },
+            left_out: vec![LeftOut {
+                trade_id: id(TRADE),
+                reason: not_ready(),
+            }],
+        });
+        let expected = json!({
+            "command_id": TRADE,
+            "left_out": [{
+                "trade_id": TRADE,
+                "reason_code": reason["reason_code"], "message": reason["message"],
+            }],
+        });
+        assert_eq!(written.unwrap(), expected);
     }
 
     #[test]

@@ -12,14 +12,14 @@ use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::{
     Book, ManagementPolicy, OrderRole, Shield, Side, TradeOrigin, VogOutcome,
 };
-use intellect_core::event::{EventType, ReceiptIssued, Record, StudyBars};
+use intellect_core::event::{Event, EventType, ReceiptIssued, Record, StudyBars};
 use intellect_core::id::{
     DecisionId, IdError, IdempotencyKey, OrderId, ReceiptId, TradeId, canonical_text,
 };
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::ReasonCode;
 use intellect_core::scope::{AccountRef, ExecKey};
-use intellect_core::signal_types::{ScannerRef, StrategyRef};
+use intellect_core::signal_types::{Decision, ScannerRef, StrategyRef};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{OrderMark, RejectClass, ShieldState, VenueText};
 use rusqlite::types::Type;
@@ -405,6 +405,27 @@ impl Moment<'_> {
     /// Every record of a trade with its `seq`, the oldest first (10 §2, `correlation_id`).
     pub fn records_of(&self, trade_id: &TradeId) -> Result<Vec<(u64, Record)>, ReadError> {
         records(&self.0, &super::of_correlation(), [trade_id.as_bytes()])
+    }
+
+    pub fn order(&self, order_id: &OrderId) -> Result<Option<OrderRow>, ReadError> {
+        let sql = format!("{ORDERS} WHERE order_id = ?1");
+        let found = self.all(&sql, [canonical_text(order_id.as_bytes())], order);
+        Ok(found?.pop())
+    }
+
+    /// A Decision as the journal has it, with the record's time. The table has no quote.
+    pub fn recorded_decision(
+        &self,
+        decision_id: &DecisionId,
+    ) -> Result<Option<(TsNs, Box<Decision>)>, ReadError> {
+        let key = IdempotencyKey::of(decision_id.as_bytes());
+        let found = records(&self.0, &super::by_key(), [key.as_bytes()])?;
+        Ok(found
+            .into_iter()
+            .find_map(|(_, record)| match record.event {
+                Event::DecisionRecorded(decision) => Some((record.ts_ns, Box::new(decision))),
+                _ => None,
+            }))
     }
 
     /// What the last check before the entry said of the strike (11). `None`: it was off or not

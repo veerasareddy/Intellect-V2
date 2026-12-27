@@ -10,6 +10,10 @@
 // With the path, because three test programs include this file by its own path.
 #[path = "contract_suite/decisions.rs"]
 pub mod decisions;
+#[path = "contract_suite/manual_orders.rs"]
+pub mod manual_orders;
+#[path = "contract_suite/owner_commands.rs"]
+pub mod owner_commands;
 #[path = "contract_suite/stop.rs"]
 pub mod stop;
 #[path = "contract_suite/studio.rs"]
@@ -730,6 +734,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             "Owner Profile",
             "int",
             count(1, 24, 12),
+            hot,
+        ),
+        field(
+            "manual.preflight_token_ttl_s",
+            "Owner Profile",
+            "seconds",
+            count(2, 60, 10),
             hot,
         ),
     ]);
@@ -1785,6 +1796,18 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-148",
         "T-API-149",
         "T-API-037",
+        "T-API-038",
+        "T-API-039",
+        "T-API-040",
+        "T-API-041",
+        "T-API-168",
+        "T-API-029",
+        "T-API-030",
+        "T-API-031",
+        "T-API-032",
+        "T-API-033",
+        "T-API-095",
+        "T-API-094",
         "T-API-042",
         "T-API-043",
         "T-API-044",

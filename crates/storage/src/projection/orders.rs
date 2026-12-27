@@ -358,6 +358,7 @@ pub(super) fn ask_to_replace(
         terms: _,
         mark: _,
         reservation,
+        adds_exposure: _,
     } = requested;
     let counted = Named::read(tx, order_id)?.all();
     hold(tx, order_id, counted, *reservation)?;
@@ -634,6 +635,7 @@ mod tests {
             terms: terms(qty, cents),
             mark: None,
             reservation: usd(dollars),
+            adds_exposure: None,
         })
     }
 
@@ -1626,6 +1628,7 @@ mod tests {
                 terms: terms(40, 400),
                 mark: None,
                 reservation: usd(16_000),
+                adds_exposure: None,
             }),
             Event::OrderUnknown(OrderUnknown {
                 order_id: other,

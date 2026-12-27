@@ -3,13 +3,13 @@
 
 use super::bench::*;
 use super::*;
+use crate::trading_core::manual::{Consent, Order as Ticket};
 use adapters::sim::{Call, Fault as Broken};
 use intellect_core::config::SettingValue;
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::event::DefinitionId;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::trading_types::{RejectClass, ReplaceMode, TradeSource};
-use trading::account::Order;
 
 fn fails(bench: &Bench, call: Call, how: Broken) {
     bench.venue.lock().broker.fault(call, how);
@@ -481,34 +481,71 @@ fn t_fsm_233_an_approval_ends_by_the_clock_that_says_more() {
 
 // Which commands count as exposure.
 
-/// The kill switch stops the change of an entry and lets the one of a sell go. The record does not say
-/// which way the change of an entry goes, so a lower price waits too.
+/// The kill switch stops a change that makes an entry cost more, and lets a cheaper one and that of a
+/// sell go. It is pressed after the change was taken and before it leaves.
 #[test]
 fn t_api_009_only_a_change_of_what_reduces_risk_passes_the_kill_switch() {
-    let mut bench = Bench::new();
-    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
-    let entry = bench.working(OTHER);
-    let sell = bench.filled(CALL);
-    bench.durable();
-    bench.lap();
-    assert_eq!(bench.state(sell), Some(OrderState::Acked));
-    bench.press(true);
-    let account = simulated("RUN1");
-    for (order_id, price, leaves) in [(entry, "3.60", false), (sell, "3.90", true)] {
-        let qty = bench.order(order_id).map(Order::open_qty).unwrap();
-        let what = What::Change {
-            order_id,
-            qty: qty.try_into().unwrap(),
-            price: OrderPrice::Limit(px(price)),
+    let of_an_entry = [("3.50", true), ("3.70", false)].map(|(px, leaves)| (true, px, leaves));
+    for (is_entry, price, leaves) in of_an_entry.into_iter().chain([(false, "3.90", true)]) {
+        let mut bench = Bench::new();
+        bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+        // An order of the moment in which the venue came back has to be shown by it first.
+        bench.advance(TICK);
+        let ticket = Ticket {
+            account: simulated("RUN1"),
+            contract: OTHER.parse().unwrap(),
+            qty: NonZeroU32::MIN,
+            price: OrderPrice::Limit(px("3.60")),
+            target: None,
         };
-        let step = bench.core.step(&account, what, None).unwrap();
-        assert_eq!(step.refused, None);
-        bench.core.keep(step, None);
+        let place = |core: &ToCore| core.place(owner_command(2), ticket, Consent::Quick);
+        let entry = bench.answer(place).unwrap().unwrap().order_id;
+        let sell = bench.filled(CALL);
+        bench.durable();
+        bench.lap();
+        for order_id in [entry, sell] {
+            assert_eq!(bench.state(order_id), Some(OrderState::Acked));
+        }
+        let order_id = if is_entry { entry } else { sell };
+        let terms = (Some(px(price)), None);
+        let taken = bench.answer(|core| core.modify(owner_command(1), order_id, terms));
+        assert_eq!(taken.unwrap(), Ok(()), "{price}");
+        bench.press(true);
         bench.durable();
         let inner = bench.venue.lock();
         let mut of_it = inner.sent.iter().filter(|sent| sent.order == order_id);
-        assert_eq!(of_it.any(|sent| sent.kind == "replace"), leaves);
+        let has_left = of_it.any(|sent| sent.kind == "replace");
+        assert_eq!(has_left, leaves, "{price}");
     }
+}
+
+/// More is only approved on a quote that an entry could be approved on. Less needs none.
+#[test]
+fn a_raise_on_an_old_quote_is_refused_and_a_cheaper_change_is_not() {
+    let mut bench = Bench::new();
+    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    bench.advance(TICK);
+    let ticket = Ticket {
+        account: simulated("RUN1"),
+        contract: OTHER.parse().unwrap(),
+        qty: NonZeroU32::MIN,
+        price: OrderPrice::Limit(px("3.60")),
+        target: None,
+    };
+    let place = |core: &ToCore| core.place(owner_command(2), ticket, Consent::Quick);
+    let entry = bench.answer(place).unwrap().unwrap().order_id;
+    bench.goes_on(3);
+    bench.advance(Duration::from_secs(120));
+    let mut changes = |n, price| {
+        let terms = (Some(px(price)), None);
+        let done = bench.answer(|core| core.modify(owner_command(n), entry, terms));
+        done.unwrap()
+    };
+    match changes(3, "3.70") {
+        Err(Refusal::Because(reason)) => assert_eq!(reason.code, ReasonCode::QuoteNotQualified),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(changes(4, "3.50"), Ok(()));
 }
 
 // The room at the venue.
@@ -695,7 +732,7 @@ fn the_core_lends_the_prices_of_the_market() {
     let bench = Bench::new();
     let contract: ContractId = CALL.parse().unwrap();
     let account = simulated("RUN1");
-    bench.core.world.lend(|sources| {
+    bench.core.world.lend(Action::AutomatedEntry, |sources| {
         let nbbo = (sources.nbbo)(&contract);
         assert_eq!(nbbo, Some((px("3.70"), px("3.80"))));
         let price = |holding| (sources.price)(&account, &holding);

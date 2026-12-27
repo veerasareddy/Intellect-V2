@@ -587,6 +587,66 @@ fn t_apireq_010_positions_list_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_positions_limit_exit_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_038_positions_limit_exit::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_positions_flatten_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_039_positions_flatten::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_positions_flatten_all_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_040_positions_flatten_all::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_positions_set_policy_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_041_positions_set_policy::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_positions_assign_execution_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_168_positions_assign_execution::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_preflight_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_029_orders_preflight::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_place_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_030_orders_place::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_modify_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_031_orders_modify::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_cancel_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_032_orders_cancel::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_cancel_all_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_033_orders_cancel_all::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_trace_shell() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_095_orders_trace::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_orders_owner_resolution_shell() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_094_orders_owner_resolution::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_trades_list_shell() -> Result<(), Failure> {
     contract_suite::trades::t_api_042_trades_list::<Shell>()
 }

@@ -24,21 +24,21 @@ use api::ops::transport::Topic;
 use api::read::decisions::Logged;
 use api::read::overview::{self, LossLimits};
 use api::read::trades::{
-    AccountView, Around, Rows, Seen, TradesError, receipt_history, studied, timeline,
+    AccountView, Around, Rows, Seen, TradesError, order_trace, receipt_history, studied, timeline,
 };
 use api::types::identity::Id;
 use api::types::system::{BookLoss, PerBook};
 use api::types::text::Text;
 use api::types::trading::{
-    ContractQuote, HeldProtection, Order, Orders, Portfolio, Position, Positions, PositionsChanged,
-    Protections, Receipt, ReceiptHistory, ReceiptRequest, Receipts, Trade, TradeRequest,
-    TradeStudy, TradeTimeline, Trades as TradeList, TradesRequest,
+    ContractQuote, HeldProtection, Order, OrderRequest, OrderTrace, Orders, Portfolio, Position,
+    Positions, PositionsChanged, Protections, Receipt, ReceiptHistory, ReceiptRequest, Receipts,
+    Trade, TradeRequest, TradeStudy, TradeTimeline, Trades as TradeList, TradesRequest,
 };
 use intellect_core::calendar::{ClockTime, ZoneName};
 use intellect_core::contract::ContractId;
 use intellect_core::enums::Environment;
 use intellect_core::id::{OrderId, TradeId, canonical_text};
-use intellect_core::market_types::{MarketSnapshot, Timed};
+use intellect_core::market_types::{MarketSnapshot, Quote, Timed};
 use intellect_core::num::{Multiplier, Px};
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::{Clock, TsNs};
@@ -205,17 +205,7 @@ impl Around for Surroundings<'_> {
         let chain = state.and_then(|it| it.chain.as_ref().ok());
         let options = chain.map_or(&[][..], |chain| &chain.contracts);
         let option = options.iter().find(|it| it.contract == *contract);
-        let quote = option.map(|it| it.quote).unwrap_or_default();
-        let ms = |side: Timed<_>| u64::try_from(age(&side, self.now).as_millis()).ok();
-        ContractQuote {
-            bid: quote.bid.map(|side| Text(side.value.price)),
-            ask: quote.ask.map(|side| Text(side.value.price)),
-            age_ms: [quote.bid, quote.ask]
-                .into_iter()
-                .flatten()
-                .filter_map(ms)
-                .max(),
-        }
+        shown_quote(option.map(|it| it.quote).unwrap_or_default(), self.now)
     }
 
     fn multiplier(&self, contract: &ContractId) -> Option<Multiplier> {
@@ -244,6 +234,20 @@ impl Around for Surroundings<'_> {
         let (of, class) = (contract.underlying(), contract.class());
         let series = self.registry.series(of, class, contract.expiry()).ok()?;
         series.tick_grid.tick(at)
+    }
+}
+
+/// A quote as a page shows it, with its age at this moment.
+pub(crate) fn shown_quote(quote: Quote, now: TsNs) -> ContractQuote {
+    let ms = |side: Timed<_>| u64::try_from(age(&side, now).as_millis()).ok();
+    ContractQuote {
+        bid: quote.bid.map(|side| Text(side.value.price)),
+        ask: quote.ask.map(|side| Text(side.value.price)),
+        age_ms: [quote.bid, quote.ask]
+            .into_iter()
+            .flatten()
+            .filter_map(ms)
+            .max(),
     }
 }
 
@@ -946,6 +950,26 @@ impl Trades {
         found
             .map_err(not_shown)?
             .ok_or_else(|| no_trade(trade_id.0))
+    }
+
+    /// `orders.trace`.
+    pub(crate) fn order_trace(
+        &mut self,
+        OrderRequest { order_id }: OrderRequest,
+    ) -> Result<OrderTrace, EngineError> {
+        let around = Surroundings {
+            registry: &self.from.registry,
+            market: self.now.market.as_deref(),
+            now: self.from.clock.ts_ns(),
+            environment: self.from.modes.environment(),
+        };
+        let moment = self.from.reader.moment().map_err(TradesError::from);
+        let found =
+            moment.and_then(|moment| order_trace(&moment, &order_id.0, &around, &shown_quote));
+        found.map_err(not_shown)?.ok_or_else(|| {
+            let id = canonical_text(order_id.0.as_bytes());
+            Refusal::unknown_id("order", id).into()
+        })
     }
 
     /// `receipts.get`.

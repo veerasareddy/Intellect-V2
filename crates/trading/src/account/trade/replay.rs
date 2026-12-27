@@ -7,7 +7,7 @@
 
 use super::super::ledger::{Allocation, Charged, Ledger, key_of};
 use super::super::orders::{Order, Orders};
-use super::super::settlement::{self, Judged, Outcome};
+use super::super::settlement::{self, Judged, Outcome, Part};
 use super::super::{RestoreError, receipt};
 use super::{Trade, Trades, delivered, event_of};
 use intellect_core::contract::{AllocationId, ContractId, ExposureKey, OptionSeries};
@@ -365,10 +365,17 @@ impl<'a> Replay<'a> {
 
     /// Books the ends in this contract that the journal has as booked.
     fn end_in(&mut self, exposure: &ExposureKey, ends: &[End]) {
+        while let Some(parts) = self.next_ends(exposure, ends) {
+            self.book(&parts, ends);
+        }
+    }
+
+    /// What arithmetic divides comes first, as in the running engine. Where it cannot, the owner has
+    /// said whose an outcome was, and only the record of the trade says that. `None` when nothing is
+    /// left to book.
+    fn next_ends(&self, exposure: &ExposureKey, ends: &[End]) -> Option<Vec<Part>> {
         let ledger = &self.trades.ledger;
-        let Some(series) = ledger.series_in(exposure) else {
-            return;
-        };
+        let series = ledger.series_in(exposure)?;
         let own = ends.iter().filter(|end| end.exposure == *exposure);
         // The close of then, and not the one that is known today. Only an end in shares needs it,
         // and they have it as their cost, also when what was bought has no price and no entry.
@@ -377,7 +384,20 @@ impl<'a> Replay<'a> {
         let Judged { mut parts, .. } = settlement::judge(exposure, ledger, series, close);
         // Of the others nothing was known then.
         parts.retain(|part| own.clone().any(|end| end.outcome == part.outcome.record));
-        for part in &parts {
+        if !parts.is_empty() {
+            return Some(parts);
+        }
+        own.clone().find_map(|end| {
+            let Event::AllocationChanged(changed) = &end.event else {
+                return None;
+            };
+            let said = (changed.execution.as_ref()?, changed.allocation.trade_id);
+            settlement::named(said, exposure, ledger, series, close).map(|part| vec![part])
+        })
+    }
+
+    fn book(&mut self, parts: &[Part], ends: &[End]) {
+        for part in parts {
             let ledger = &mut self.trades.ledger;
             let mut follows = ledger.end(part);
             let charged = ledger.charge_what_waited().into_iter();

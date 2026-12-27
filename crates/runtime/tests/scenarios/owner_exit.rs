@@ -5,13 +5,13 @@
 //! `Harness::watch` sees after every step that the sells at the broker never pass what is held.
 
 use crate::harness::{Buy, CALL, Crash, End, Harness, SECOND};
-use adapters::sim::Act;
+use adapters::sim::{Act, Call, Fault};
 use intellect_core::enums::Side;
 use intellect_core::id::OrderId;
 use intellect_core::trading_types::{CancelCause, OrderEnd, OrderState};
 use std::thread;
 use std::time::Duration;
-use trading::account::Policy;
+use trading::account::{Policy, What};
 
 /// 10 contracts at 4.00. Their target is 25 % above that, at 5.00.
 const ENTRY: Buy = Buy {
@@ -153,6 +153,91 @@ fn scenario_89_nothing_is_placed_after_a_takeover() {
         run.sets(entry, SYSTEM_MANAGED);
         until_it_rests(&mut run, entry, ended, 10, "5.00");
     }
+}
+
+/// The owner presses anything at any moment, while orders fill, the connection goes, answers are lost
+/// and the engine ends. `Harness::watch` sees that the sells never pass what is held. At the end
+/// what is left goes back to the engine, and is covered then or on its way out.
+#[test]
+fn scenario_89_whatever_the_owner_presses_what_is_held_is_covered_or_goes() {
+    thread::scope(|all| {
+        for first in 1..=4 {
+            all.spawn(move || (first..=SEEDS).step_by(4).for_each(presses_anything));
+        }
+    });
+}
+
+const SEEDS: u64 = 16;
+
+fn presses_anything(seed: u64) {
+    let mut any = 88_172_645_463_325_252 ^ (seed << 32);
+    let mut one_of = |count: u64| {
+        any ^= any << 13;
+        any ^= any >> 7;
+        any ^= any << 17;
+        any % count
+    };
+    let mut run = Harness::new(seed);
+    let entry = run.buy(&ENTRY);
+    let mut bought = 0;
+    for _ in 0..60 {
+        let has_sold = !run.purposes(Side::Sell).is_empty();
+        let sell = has_sold.then(|| run.newest(Side::Sell));
+        let rests = sell.filter(|id| run.state(*id) == Some(OrderState::Acked));
+        let prices = ["1.50", "3.00", "3.50", "3.90", "4.40"];
+        let price = prices[usize::try_from(one_of(5)).unwrap()];
+        let what = one_of(16);
+        // Only a failed test shows it.
+        println!(
+            "{seed}: {what} {price}, {} held {:?}",
+            run.exit(entry),
+            run.held_at_broker()
+        );
+        match what {
+            0 | 1 if bought < 10 => {
+                run.fill(entry, 5, "4.00");
+                bought += 5;
+            }
+            2 => run.flattens(entry),
+            3 => drop(run.orders(entry, |trade_id| What::Flatten {
+                trade_id,
+                is_confirmed: true,
+            })),
+            4 => run.exits_at(entry, price),
+            5 => run.sets(entry, USER_MANAGED),
+            6 => run.sets(entry, Policy::UserManaged { with_target: true }),
+            7 => run.sets(entry, Policy::ProtectionOnly),
+            8 => run.sets(entry, SYSTEM_MANAGED),
+            9 => run.stops(entry),
+            10 | 11 => match rests {
+                Some(sell) if what == 10 => run.cancel(sell, CancelCause::Owner),
+                Some(sell) if run.resting(Side::Sell).len() == 1 => run.fill(sell, 1, "3.50"),
+                _ => {}
+            },
+            12 => {
+                let fault = [Fault::NeverArrives, Fault::Unanswered][usize::from(price > "3.40")];
+                let call = [Call::Place, Call::Cancel][usize::from(price > "3.00")];
+                run.fault(call, fault);
+            }
+            13 => run.is_cut_off_for(SECOND, |run| run.flattens(entry)),
+            14 => run.restart(),
+            _ => run.bids(price),
+        }
+        run.wait(TICK * u32::try_from(one_of(12)).unwrap());
+    }
+    run.is_cut_off_for(SECOND, |_| ());
+    run.sets(entry, SYSTEM_MANAGED);
+    run.bids("3.50");
+    run.wait(300 * SECOND);
+    let held = run.held_at_broker().unwrap_or(0);
+    let sells: i64 = run.resting(Side::Sell).iter().map(|(qty, _)| qty).sum();
+    let runs = !matches!(run.exit(entry).as_str(), "—" | "DONE");
+    assert!(held >= 0, "{seed}: {held}");
+    assert!(
+        sells == held || runs,
+        "{seed}: {sells} of {held}, {}",
+        run.exit(entry)
+    );
 }
 
 /// The owner flattens until nothing is held, also again and after every end of the engine.

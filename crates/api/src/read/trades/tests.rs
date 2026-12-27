@@ -673,6 +673,7 @@ fn what_only_the_core_knows_stands_beside_the_rows() {
         hard_stop_px: Some(px(340)),
         next: Some((OrderMark::TimeStopProfitLock, Some(TsNs(52_900_000_000)))),
         exit: Some(exit),
+        hand_back: Some(Some(OrderMark::MaxHold)),
     };
     let left = NonZeroU32::new(1).unwrap();
     let view = AccountView {
@@ -688,6 +689,8 @@ fn what_only_the_core_knows_stands_beside_the_rows() {
         &before,
         &[
             ("/unassigned/0/qty", json!("4")),
+            // Nobody knows it, and that is not "nothing would be sold".
+            ("/positions/0/hand_back", Value::Null),
             ("/unassigned/0/trades/0", json(Id(trade_id(1)))),
             ("/unassigned/1/side", json!("BUY")),
             ("/unassigned/1/trades", json!([])),
@@ -709,6 +712,7 @@ fn what_only_the_core_knows_stands_beside_the_rows() {
             ("/positions/0/exit/reason", json!("HARD_STOP")),
             ("/positions/0/exit/next_try", json!("s80")),
             ("/positions/0/exit/stop_stands", json!(true)),
+            ("/positions/0/hand_back/due", json!("MAX_HOLD")),
             ("/unassigned/0/qty", json!("1")),
         ],
     );

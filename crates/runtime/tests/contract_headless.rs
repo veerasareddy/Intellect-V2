@@ -341,6 +341,66 @@ fn t_api_037_positions_list_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_038_positions_limit_exit_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_038_positions_limit_exit::<Headless>()
+}
+
+#[test]
+fn t_api_039_positions_flatten_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_039_positions_flatten::<Headless>()
+}
+
+#[test]
+fn t_api_040_positions_flatten_all_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_040_positions_flatten_all::<Headless>()
+}
+
+#[test]
+fn t_api_041_positions_set_policy_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_041_positions_set_policy::<Headless>()
+}
+
+#[test]
+fn t_api_168_positions_assign_execution_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_168_positions_assign_execution::<Headless>()
+}
+
+#[test]
+fn t_api_029_orders_preflight_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_029_orders_preflight::<Headless>()
+}
+
+#[test]
+fn t_api_030_orders_place_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_030_orders_place::<Headless>()
+}
+
+#[test]
+fn t_api_031_orders_modify_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_031_orders_modify::<Headless>()
+}
+
+#[test]
+fn t_api_032_orders_cancel_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_032_orders_cancel::<Headless>()
+}
+
+#[test]
+fn t_api_033_orders_cancel_all_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_033_orders_cancel_all::<Headless>()
+}
+
+#[test]
+fn t_api_095_orders_trace_headless() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_095_orders_trace::<Headless>()
+}
+
+#[test]
+fn t_api_094_orders_owner_resolution_headless() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_094_orders_owner_resolution::<Headless>()
+}
+
+#[test]
 fn t_api_042_trades_list_headless() -> Result<(), Failure> {
     contract_suite::trades::t_api_042_trades_list::<Headless>()
 }

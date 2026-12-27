@@ -137,6 +137,15 @@ impl Sync {
         }
     }
 
+    /// Whether the venue has shown this order since it was back. One that was made after that it has
+    /// from this connection.
+    pub(super) fn has_named(&self, order: &Order) -> bool {
+        let is_newer = self
+            .since
+            .is_none_or(|since| since.0 < order.created_at().0);
+        is_newer || self.shown.contains_key(&order.created().order_id)
+    }
+
     /// What such an order had left when it ended, by the venue and by the engine. Nothing when it
     /// was not shown working.
     fn left_at_its_end(&self, order: &Order) -> u32 {
@@ -278,7 +287,8 @@ impl Trades {
             && self.lacks_the_position(&share.exposure)
     }
 
-    fn lacks_the_position(&self, exposure: &ExposureKey) -> bool {
+    /// Whether the broker still has to name this position since a start or a return.
+    pub(super) fn lacks_the_position(&self, exposure: &ExposureKey) -> bool {
         self.sync.lacks.positions || self.sync.unnamed.contains(exposure)
     }
 

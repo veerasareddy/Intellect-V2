@@ -188,6 +188,9 @@ pub struct OrderReplaceRequested {
     pub mark: Option<OrderMark>,
     /// The higher amount of the old and the new terms, until the venue has answered (30 §5).
     pub reservation: Money,
+    /// Which way it goes: whether the new terms add exposure (08 "What counts as more"). `None`
+    /// when nobody recorded it.
+    pub adds_exposure: Option<bool>,
 }
 
 /// The change took effect.
@@ -492,8 +495,9 @@ pub(super) mod tests {
                     terms: terms(12, OrderPrice::Limit(px(410))),
                     mark: Some(OrderMark::OwnerModify),
                     reservation: usd(4_920),
+                    adds_exposure: Some(false),
                 }),
-                "019b76daa87b7f5a875ca9ea93f1ed02000c00c0bef40300010980f889d42400",
+                "019b76daa87b7f5a875ca9ea93f1ed02000c00c0bef40300010980f889d424000100",
             ),
             (
                 Event::OrderReplaced(OrderReplaced {

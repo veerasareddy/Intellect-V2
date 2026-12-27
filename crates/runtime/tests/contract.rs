@@ -367,6 +367,66 @@ fn t_api_037_positions_list_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_038_positions_limit_exit_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_038_positions_limit_exit::<InProcess>()
+}
+
+#[test]
+fn t_api_039_positions_flatten_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_039_positions_flatten::<InProcess>()
+}
+
+#[test]
+fn t_api_040_positions_flatten_all_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_040_positions_flatten_all::<InProcess>()
+}
+
+#[test]
+fn t_api_041_positions_set_policy_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_041_positions_set_policy::<InProcess>()
+}
+
+#[test]
+fn t_api_168_positions_assign_execution_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_168_positions_assign_execution::<InProcess>()
+}
+
+#[test]
+fn t_api_029_orders_preflight_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_029_orders_preflight::<InProcess>()
+}
+
+#[test]
+fn t_api_030_orders_place_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_030_orders_place::<InProcess>()
+}
+
+#[test]
+fn t_api_031_orders_modify_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_031_orders_modify::<InProcess>()
+}
+
+#[test]
+fn t_api_032_orders_cancel_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_032_orders_cancel::<InProcess>()
+}
+
+#[test]
+fn t_api_033_orders_cancel_all_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_033_orders_cancel_all::<InProcess>()
+}
+
+#[test]
+fn t_api_095_orders_trace_in_process() -> Result<(), Failure> {
+    contract_suite::manual_orders::t_api_095_orders_trace::<InProcess>()
+}
+
+#[test]
+fn t_api_094_orders_owner_resolution_in_process() -> Result<(), Failure> {
+    contract_suite::owner_commands::t_api_094_orders_owner_resolution::<InProcess>()
+}
+
+#[test]
 fn t_api_042_trades_list_in_process() -> Result<(), Failure> {
     contract_suite::trades::t_api_042_trades_list::<InProcess>()
 }

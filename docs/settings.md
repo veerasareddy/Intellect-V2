@@ -109,3 +109,4 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
 |---|---|---|---|---|---|---|
 | Stay signed in for | When you have not used Intellect for this many hours, it locks and asks for your password again. Only looking at prices and option figures does not count as use. An open trade goes on as before while it is locked. | 12 hours | 1 to 24 hours | At once | `owner.session_hours` | REQ-SEC-001 |
+| Time a checked order stays valid | The checks of an order that you enter yourself count for this long. After that Intellect refuses the order until it has checked it again. With a longer time an order can go out on checks that are already old. | 10 seconds | 2 to 60 seconds | At once | `manual.preflight_token_ttl_s` | REQ-API-006 |

@@ -1243,7 +1243,8 @@ fn t_fsm_074_a_refused_change_leads_to_the_market_order() {
         assert_eq!(trade.is_cancelled(2, 0), market);
     }
 
-    // The change of another order says nothing about this one.
+    // The change of another order says nothing about this one. That order gets the price that its
+    // owner wants by a new one.
     let mut trade = Leaving::at_the_first_rung();
     trade.enters(4, Some(250_000));
     trade.fills(3, "C", 4);
@@ -1256,7 +1257,8 @@ fn t_fsm_074_a_refused_change_leads_to_the_market_order() {
     });
     trade.leaves();
     let refused = trade.is_said(4, ReportedStatus::ChangeRefused, 0);
-    assert_eq!((refused.as_slice(), trade.stood()), (&[][..], "RUNG0"));
+    assert_eq!(refused, ["cancel 4 REPLACEMENT"]);
+    assert_eq!(trade.stood(), "RUNG0");
 }
 
 /// What the owner asks for has its own answer, also when a step of the exit falls together with it.

@@ -2,6 +2,7 @@
 //! here it is given out: a finished value that nobody asks for and nobody waits for.
 
 use super::Core;
+use crate::mode_controller::Action;
 use api::read::overview::CountedLoss;
 use api::read::trades::{AccountView, LiveExit, LivePosition};
 use intellect_core::id::{OrderId, TradeId};
@@ -30,7 +31,7 @@ impl Core {
         let (world, seats) = (&self.world, &self.seats);
         let settings = world.in_force.now();
         let settings = settings.settings();
-        (self.losses, self.capitals) = world.lend(|sources| {
+        (self.losses, self.capitals) = world.lend(Action::AutomatedEntry, |sources| {
             let losses = losses_today(seats, now.ts_ns, sources).into_iter();
             let losses = losses.map(|it| CountedLoss {
                 environment: it.environment,
@@ -84,6 +85,7 @@ fn position(account: &Account, trade_id: TradeId) -> LivePosition {
         exit: account
             .exit(trade_id)
             .map(|exit| running(exit, account.waits_for_its_position(trade_id))),
+        hand_back: account.hand_back(trade_id).map(|it| it.due),
     }
 }
 

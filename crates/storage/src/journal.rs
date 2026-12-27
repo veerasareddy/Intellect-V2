@@ -742,10 +742,14 @@ impl Row<'_> {
                 decoded(kind, &with_a_time_that_can_lack(self.payload)?)?
             }
             // The one of a shield ends before the word that its excursion is whole, so it is not.
-            // The one of an order ends before the word on the list, so nobody recorded that.
-            (EventType::ShieldStateChanged | EventType::OrderCreated, 1) => {
-                decoded(kind, &[self.payload, &[0]].concat())?
-            }
+            // The one of an order ends before the word on the list, and the one of a change before
+            // the way it goes, so nobody recorded that.
+            (
+                EventType::ShieldStateChanged
+                | EventType::OrderCreated
+                | EventType::OrderReplaceRequested,
+                1,
+            ) => decoded(kind, &[self.payload, &[0]].concat())?,
             _ => decoded(kind, self.payload)?,
         };
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
@@ -939,8 +943,8 @@ mod tests {
     use super::*;
     use crate::projection::testing::trading::created;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, OrderCreated, OwnerProfileChanged, Stream,
-        WaitsFor,
+        ConfigCause, ConfigChange, ConfigVersionApplied, OrderCreated, OrderReplaceRequested,
+        OwnerProfileChanged, Stream, WaitsFor,
     };
     use intellect_core::id::CommandId;
     use intellect_core::trading_types::ProtectionState;
@@ -1499,17 +1503,18 @@ mod tests {
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
     }
 
-    /// ADR-0057: an order from before the word on the list does not say that the list was there.
+    /// ADR-0057: an order from before the word on the list does not say that the list was there, and
+    /// a change from before its word does not say that it adds nothing.
     #[test]
-    fn a_record_of_an_order_of_the_first_version_says_nothing_about_the_list() {
+    fn a_record_of_the_first_version_says_nothing_of_what_came_later() {
         let id = uuid(1);
-        let read = |schema_version, payload: &[u8]| {
+        let read = |event_type, schema_version, payload: &[u8]| {
             let row = Row {
                 seq: 1,
                 event_id: &id,
                 stream: "acct:sim:SIM1:paper",
                 stream_seq: 1,
-                event_type: 4,
+                event_type,
                 schema_version,
                 ts_ns: 1_000,
                 mono_ns: -5,
@@ -1533,9 +1538,29 @@ mod tests {
         ] {
             let today = encoded(&of(known)).unwrap();
             let first = today.strip_suffix(word).unwrap();
-            assert_eq!(read(2, &today), Ok(of(known)));
-            assert_eq!(read(1, first), Ok(of(None)));
-            assert!(matches!(read(2, first), Err(RecordError::Payload(_))));
+            assert_eq!(read(4, 2, &today), Ok(of(known)));
+            assert_eq!(read(4, 1, first), Ok(of(None)));
+            assert!(matches!(read(4, 2, first), Err(RecordError::Payload(_))));
+        }
+        let change = |adds_exposure| {
+            Event::OrderReplaceRequested(OrderReplaceRequested {
+                order_id: created().order_id,
+                terms: created().terms,
+                mark: None,
+                reservation: created().reservation,
+                adds_exposure,
+            })
+        };
+        for (known, word) in [
+            (None, &b"\x00"[..]),
+            (Some(false), b"\x01\x00"),
+            (Some(true), b"\x01\x01"),
+        ] {
+            let today = encoded(&change(known)).unwrap();
+            let first = today.strip_suffix(word).unwrap();
+            assert_eq!(read(16, 2, &today), Ok(change(known)));
+            assert_eq!(read(16, 1, first), Ok(change(None)));
+            assert!(matches!(read(16, 2, first), Err(RecordError::Payload(_))));
         }
     }
 

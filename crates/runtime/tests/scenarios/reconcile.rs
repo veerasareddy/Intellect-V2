@@ -263,10 +263,11 @@ fn scenario_115_with_the_list_an_exit_goes_at_once() {
         run.forgives = 5 * SECOND;
         run.owner_sells(1, "9.00");
     });
-    // The one of the owner is told to nobody but in the list.
+    // The one of the owner is told to nobody but in the list. It keeps its contract.
+    let both = [one(1, "9.00"), one(3, "2.40")].concat();
     for _ in 0..20 {
         run.wait(TICK);
-        if run.resting(Side::Sell) == one(3, "2.40") {
+        if run.resting(Side::Sell) == both {
             assert_eq!(run.without_list().last(), Some(&Some(false)));
             return;
         }

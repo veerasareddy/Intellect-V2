@@ -126,6 +126,14 @@
       "ui_widget": "number",
       "unit": "seconds"
     },
+    "manual.preflight_token_ttl_s": {
+      "factor": "1",
+      "help": "The checks of an order that you enter yourself count for this long. After that Intellect refuses the order until it has checked it again. With a longer time an order can go out on checks that are already old.",
+      "label": "Time a checked order stays valid",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
     "market.feed_down_s": {
       "factor": "1",
       "help": "When no price of an instrument has come for this long, Intellect treats its feed as lost and raises an alert. A longer time means that you hear of it later.",

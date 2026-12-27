@@ -6,7 +6,7 @@
 //! and the account may never count less than what the venue can still fill.
 
 use super::super::tests::{
-    BOUGHT, raise_of, report, restarted_at, shown, step_at, terms, with_an_entry,
+    BOUGHT, changed_at, raise_of, report, restarted_at, shown, step_at, terms, with_an_entry,
 };
 use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
 use super::super::{Account, Refusal, Step, What};
@@ -346,6 +346,8 @@ enum Told {
     Nothing,
     What(What),
     Late(What),
+    /// The owner wants them for an entry, or the engine for a sell of its own.
+    OtherTerms(OrderId, u32, i64),
     Restart,
     /// What the broker holds, by now.
     Positions,
@@ -550,11 +552,7 @@ impl World {
                     let approved = raise_of(order, qty, cents, 0);
                     return Some(Told::What(What::Raise(approved)));
                 }
-                return Some(Told::What(What::Change {
-                    order_id: order.id(),
-                    qty: terms.qty,
-                    price: terms.price,
-                }));
+                return Some(Told::OtherTerms(order.id(), qty, cents));
             }
             Action::TimePasses => {
                 let waits = |wanted: &WantedDead| wanted.not_before.0 > 0;
@@ -904,6 +902,12 @@ impl Node {
             Told::Late(what) => {
                 let late = 1_000_000 * MS;
                 (next.tell(what, late, seed), late)
+            }
+            Told::OtherTerms(order_id, qty, cents) => {
+                let account = next.account.clone();
+                let (account, step) = changed_at(account, (order_id, qty, cents), seed);
+                next.account = account;
+                (step, 0)
             }
             Told::Restart => {
                 let account = Account {

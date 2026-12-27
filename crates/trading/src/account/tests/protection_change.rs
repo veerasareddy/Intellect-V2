@@ -392,8 +392,8 @@ fn t_fsm_267_a_cancel_from_the_last_session_is_no_loss() {
     trade.desk.next_session = Some(TsNs(START + SECOND));
     trade.waits(SECOND);
     trade.connection(ConnectionChange::SignedIn);
-    for number in [2, 3] {
-        assert_eq!(trade.is_cancelled(number, 0), REPAIRED);
+    for (number, placed) in [(2, PLACED), (3, REPAIRED)] {
+        assert_eq!(trade.is_cancelled(number, 0), placed);
         trade.leaves();
         trade.works(number + 1, 0);
     }
@@ -818,7 +818,12 @@ fn an_exit_ends_a_sell_that_is_being_changed() {
 fn owners() -> Guarded {
     let mut trade = Guarded::covered().in_place();
     let order_id = trade.orders[1];
-    let step = trade.desk.wants_changed(order_id, 4, 160);
+    let step = trade.desk.step(What::Change {
+        order_id,
+        qty: NonZeroU32::new(4).unwrap(),
+        price: OrderPrice::Limit(px(160)),
+    });
+    trade.reads(&step);
     trade.desk.step(What::Release(record_of(&step)));
     let changed = terms(Side::Sell, 4, 160);
     trade.does(told_of(shown(order_id, ReportSource::Stream, changed, 0)));
@@ -852,23 +857,6 @@ fn a_sell_for_the_room_is_given_up_too() {
     assert_eq!(said, ["CANNOT_PLACE 4 0 0"]);
 }
 
-/// After a price of the owner's, one of the engine's own is its own again.
-#[test]
-fn a_change_of_the_engine_after_one_of_the_owner() {
-    let mut trade = owners();
-    let asked = trade.does(heard_of(is_correction(2, fill(1, "A", 4, 124, 1))));
-    assert_eq!(asked, ["change 2 to 4 at 1.55", "COVERED 4 4 4"]);
-    trade.leaves();
-    let changed = shown(
-        trade.orders[1],
-        ReportSource::Stream,
-        terms(Side::Sell, 4, 155),
-        0,
-    );
-    assert_eq!(trade.does(told_of(changed)), Vec::<String>::new());
-    assert_eq!(trade.waits(SECOND), Vec::<String>::new());
-}
-
 /// A price that the venue refused is not in force, so it is had by cancel and place.
 #[test]
 fn a_refused_price_is_not_in_force() {
@@ -879,11 +867,12 @@ fn a_refused_price_is_not_in_force() {
     assert_eq!(refused, ["cancel 2 REPLACEMENT"]);
 }
 
-/// The owner's price is what the engine wants by now. The sell stays as it is.
+/// A corrected price of the buy moves the target of the engine, and never that of the owner (13 §5c,
+/// point 8).
 #[test]
-fn a_sell_that_has_the_wanted_price_stays() {
+fn a_correction_leaves_the_target_of_the_owner() {
     let mut trade = owners();
-    let moved = heard_of(is_correction(2, fill(1, "A", 4, 128, 1)));
-    assert_eq!(trade.does(moved), ["COVERED 4 4 4"]);
+    let moved = heard_of(is_correction(2, fill(1, "A", 4, 124, 1)));
+    assert_eq!(trade.does(moved), Vec::<String>::new());
     assert_eq!(trade.last().desired.as_ref().unwrap().price, px(160));
 }

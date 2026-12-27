@@ -22,6 +22,7 @@ use crate::owner::recovery::{self, When};
 use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
+use crate::owner_commands::OwnerCommands;
 use crate::player::desk::{OfRun, Running, Trading};
 use crate::player::{
     self, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
@@ -32,6 +33,7 @@ use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
 use crate::trades::{self, Newest, Shown, Sources, Trades};
 use crate::trading_core;
+use crate::trading_core::owner::Word;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_request};
 use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
@@ -52,7 +54,9 @@ use api::types::studio::{
 };
 use api::types::system::{DashboardSummary, SafetyResume, StopRequest};
 use api::types::text::NoFields;
-use api::types::trading::{JournalEvent, RecentEvents};
+use api::types::trading::{
+    AssignExecution, Flatten, JournalEvent, LimitExit, RecentEvents, SetPolicy,
+};
 use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
@@ -120,6 +124,7 @@ pub struct Engine {
     /// The session that is played, `None` after a normal start.
     loaded: Option<Loaded>,
     control: Mutex<Control>,
+    commands: OwnerCommands,
     previews: preview::Previews,
     stop: Arc<PlannedStop>,
     left: Left,
@@ -270,6 +275,7 @@ impl Engine {
             market: seen.clone(),
             core: to_core.clone(),
         };
+        let commands = OwnerCommands::new(of_trading.clone(), modes.clone());
         let stop = Arc::new(PlannedStop::new(Around {
             modes: modes.clone(),
             registry: Arc::clone(&registry),
@@ -357,6 +363,7 @@ impl Engine {
             ended: OnceLock::new(),
             loaded,
             control: Mutex::default(),
+            commands,
             previews: preview::Previews::of(dir.path().to_owned()),
             stop,
             left,
@@ -612,6 +619,41 @@ impl Engine {
             Some("positions.list") => {
                 let NoFields {} = read_request(request)?;
                 return written(&self.trades.ask(Trades::positions)??);
+            }
+            Some("positions.limit_exit") => return self.owner_orders::<LimitExit>(request),
+            Some("positions.flatten") => return self.owner_orders::<Flatten>(request),
+            Some("positions.set_policy") => return self.owner_orders::<SetPolicy>(request),
+            Some("positions.assign_execution") => {
+                return self.owner_orders::<AssignExecution>(request);
+            }
+            Some("positions.flatten_all") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.flatten_all(command)?);
+            }
+            Some("orders.preflight") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&*self.commands.preflight(command)?);
+            }
+            Some("orders.place") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.place(command)?);
+            }
+            Some("orders.modify") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.modify(command)?);
+            }
+            Some("orders.cancel") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.cancel(command)?);
+            }
+            Some("orders.cancel_all") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.cancel_all(command)?);
+            }
+            Some("orders.trace") => return self.of_trades(request, Trades::order_trace),
+            Some("orders.owner_resolution") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.commands.resolve(&self.owner, command)?);
             }
             Some("portfolio.summary") => {
                 let NoFields {} = read_request(request)?;
@@ -945,6 +987,14 @@ impl Engine {
     {
         let request = read_request(request)?;
         written(&self.trades.ask(move |trades| answer(trades, request))??)
+    }
+
+    fn owner_orders<B: DeserializeOwned + Into<Word>>(
+        &self,
+        request: Value,
+    ) -> Result<String, EngineError> {
+        let command = CommandEnvelope::<B>::read(request)?;
+        written(&self.commands.order(command)?)
     }
 
     fn dashboard(&self) -> Result<DashboardSummary, EngineError> {
@@ -2824,10 +2874,10 @@ pub(crate) mod tests {
         let refusal = send(&engine, &call("config.section", json!({"section": "None"})));
         let text = ReasonCode::UnknownId.entry().text;
         assert_eq!(refusal["message"], text.replace("{kind}", "section"));
-        let refusal = send(&engine, &call("orders.place", json!({})));
+        let refusal = send(&engine, &call("orders.unknown", json!({})));
         assert_eq!(
             refusal["evidence"]["problem"],
-            "no operation `orders.place`"
+            "no operation `orders.unknown`"
         );
     }
 
@@ -2909,7 +2959,7 @@ pub(crate) mod tests {
         }
         engine.unsubscribe(of(Place::Core)).unwrap();
         engine.unsubscribe(of(Place::Market)).unwrap();
-        for call in ["subscribe", "resync", "orders.place"] {
+        for call in ["subscribe", "resync", "orders.unknown"] {
             assert_eq!(refuse(call), not_logged_in(call));
         }
         for call in ["unsubscribe", "heartbeat"] {
@@ -3348,7 +3398,7 @@ pub(crate) mod tests {
         // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364";
+            let hash = b"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f";
             let root = find(content, hash) / 4096 + 1;
             for _ in 0..2 {
                 remove_newest(content, root);
@@ -3512,7 +3562,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "99f74d4b4b758ae0ed77e7ec16d796f89bfa16e4acce8a16d88c5b4bec4e1508";
+        let key = "a8a35a8e82c64ddcc32eeda669a3067cbb912f41db139eba6e207f25a727f50d";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

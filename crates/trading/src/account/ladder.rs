@@ -1131,7 +1131,7 @@ impl Exit {
     }
 }
 
-const fn mark_of(stop: StopExit) -> OrderMark {
+pub(super) const fn mark_of(stop: StopExit) -> OrderMark {
     match stop {
         StopExit::HardStop => OrderMark::HardStop,
         StopExit::MaxHold => OrderMark::MaxHold,

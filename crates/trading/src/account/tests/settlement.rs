@@ -610,6 +610,137 @@ fn outcomes_of_two_kinds_are_not_divided_among_two_trades() {
     assert_eq!(cycle.posts(), posts);
 }
 
+/// What each trade holds.
+fn held(cycle: &Cycle) -> Vec<i64> {
+    let ledger = &cycle.desk.account.trades.ledger;
+    ledger.all().map(|share| share.held()).collect()
+}
+
+/// The outcomes that no trade has, and how much of each.
+fn open_ends(cycle: &Cycle) -> Vec<(String, u32)> {
+    let open = cycle.desk.account.unassigned();
+    open.map(|(key, qty)| (key.native_exec_id().to_owned(), qty.get()))
+        .collect()
+}
+
+fn is_of(cycle: &Cycle, id: &str, trade: usize) -> What {
+    What::AssignSale {
+        exec_key: key(id, 1),
+        trade_id: cycle.trades[trade],
+    }
+}
+
+fn exercised_so_many(id: &str, qty: i64) -> ExpiryReport {
+    let cash = i128::from(qty) * -50_000;
+    end(SPY_CALL, id, qty, exercised(cash, Some(50_300)))
+}
+
+/// 19 §4, 09 §5a, ADR-0051 point 6: the owner says which trade had which. What is left for the other
+/// one needs no second word.
+#[test]
+fn the_owner_says_which_trade_was_exercised_and_which_was_not() {
+    for (id, trade) in [("X1", 0), ("X2", 1)] {
+        let mut cycle = two_pending(SPY_CALL);
+        cycle.does(told_end(exercised_so_many("X1", 2)));
+        cycle.does(told_end(end(SPY_CALL, "X2", 3, ExpiryOutcome::Worthless)));
+        assert_eq!(
+            open_ends(&cycle),
+            [("X1".to_owned(), 2), ("X2".to_owned(), 3)]
+        );
+        cycle.desk.restart();
+        let step = cycle.desk.step(is_of(&cycle, id, trade));
+        assert_eq!(step.refused, None);
+        cycle.reads(&step);
+        let mut posts = cycle.posts();
+        posts.sort();
+        let expected = [
+            "SETTLEMENT X1.1: Cr CASH 100000, Cr POS 800, Dr POS:STK:SPY 100600, Dr PNL:REALIZED 200",
+            "SETTLEMENT X2.1: Dr CASH 0, Cr POS 1500, Dr PNL:REALIZED 1500",
+        ];
+        assert_eq!(posts, expected);
+        assert_eq!((held(&cycle), open_ends(&cycle)), (vec![0, 0], vec![]));
+        cycle.desk.restart();
+        assert_eq!(held(&cycle), [0, 0]);
+        // Nobody can say it twice.
+        let step = cycle.desk.step(is_of(&cycle, id, trade));
+        assert_eq!(
+            super::sell_bound::refused(&step).code,
+            ReasonCode::UnknownId
+        );
+    }
+}
+
+/// 19 §4: it takes at most what the trade holds, and for the rest the question stays open. The
+/// shares of the whole outcome are one position from the first word on.
+#[test]
+fn what_is_left_of_an_outcome_waits_for_the_next_word() {
+    let mut cycle = holding(SPY_CALL, 2, 400);
+    for (number, qty) in [(2, 3), (3, 1)] {
+        cycle.enters_with(intent_in(SPY_CALL, u32::try_from(qty).unwrap()));
+        fills(&mut cycle, number, &format!("B{number}"), qty, 500);
+    }
+    cycle.waits(CLOSE / SECOND);
+    cycle.does(told_end(exercised_so_many("X1", 4)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 2, ExpiryOutcome::Worthless)));
+    let mut stock = Vec::new();
+    for (trade, left, open) in [
+        (
+            0,
+            vec![0, 3, 1],
+            vec![("X1".to_owned(), 2), ("X2".to_owned(), 2)],
+        ),
+        (2, vec![0, 0, 0], vec![]),
+    ] {
+        let step = cycle.desk.step(is_of(&cycle, "X1", trade));
+        assert_eq!(step.refused, None);
+        let of_stock = step.records.iter().filter_map(|it| match &it.event {
+            Event::AllocationChanged(it) => match it.allocation.exposure.holding {
+                Holding::DeliveredStock(_) => Some(it.open_qty.get()),
+                Holding::Contract(_) => None,
+            },
+            _ => None,
+        });
+        stock.extend(of_stock);
+        assert_eq!((held(&cycle), open_ends(&cycle)), (left.clone(), open));
+        cycle.desk.restart();
+        assert_eq!(held(&cycle), left);
+        // The same report again takes nothing back.
+        let again = cycle.desk.step(told_end(exercised_so_many("X1", 4)));
+        assert_eq!(again.records, []);
+    }
+    assert_eq!(stock, [400]);
+}
+
+/// ADR-0051, point 6: while the numbers do not fit nothing is booked, whoever says whose it is. Nor
+/// for a trade of another contract, or for one that holds nothing any more.
+#[test]
+fn an_outcome_that_does_not_fit_is_of_nobody() {
+    let is_refused = |cycle: &mut Cycle, id: &str, trade: usize| {
+        let step = cycle.desk.step(is_of(cycle, id, trade));
+        assert_eq!(
+            super::sell_bound::refused(&step).code,
+            ReasonCode::UnknownId
+        );
+        assert_eq!(step.records, []);
+    };
+    let mut cycle = two_pending(SPY_CALL);
+    cycle.does(told_end(exercised_so_many("X1", 2)));
+    is_refused(&mut cycle, "X1", 0);
+    // The settlement price is not known, so nobody knows the value.
+    let unpriced = end(SPY_CALL, "X2", 3, exercised(-150_000, None));
+    cycle.does(told_end(unpriced));
+    is_refused(&mut cycle, "X2", 1);
+    assert_eq!(held(&cycle), [2, 3]);
+
+    let mut cycle = two_pending(SPY_CALL);
+    cycle.does(told_end(exercised_so_many("X1", 2)));
+    cycle.does(told_end(end(SPY_CALL, "X2", 3, ExpiryOutcome::Worthless)));
+    is_refused(&mut cycle, "X3", 0);
+    cycle.does(is_of(&cycle, "X1", 0));
+    is_refused(&mut cycle, "X1", 0);
+    assert_eq!(held(&cycle), [0, 0]);
+}
+
 /// A lot that was sold too much is on the other side, and the broker has reported nothing of it.
 #[test]
 fn an_outcome_closes_only_lots_of_its_own_side() {

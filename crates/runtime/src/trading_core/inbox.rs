@@ -2,19 +2,26 @@
 //! so none can push another one out, and the core takes them in its order (04 §4).
 
 use super::entry::Offer;
+use super::manual::{Consent, Order, Placed};
+use super::owner::{LeftOut, Word};
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use crate::trades::Newest;
 use api::read::trades::AccountView;
+use api::types::trading::Preflight;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
+use intellect_core::num::Px;
+use intellect_core::reason::Reason;
 use intellect_core::scope::VenueId;
 use intellect_core::signal_types::Decision;
+use intellect_core::time::TsNs;
 use intellect_core::trading_types::CancelCause;
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::mem;
+use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -63,6 +70,35 @@ pub(super) enum Request {
         command: OwnerCommand,
         order_id: OrderId,
         cause: CancelCause,
+        answer: SyncSender<Result<(), Refusal>>,
+    },
+    Owner {
+        command: OwnerCommand,
+        word: Word,
+        answer: SyncSender<Result<LeftOut, Refusal>>,
+    },
+    LeftOut {
+        at: TsNs,
+        answer: SyncSender<LeftOut>,
+    },
+    Check {
+        order: Order,
+        answer: SyncSender<Result<Box<Preflight>, Reason>>,
+    },
+    Place {
+        command: OwnerCommand,
+        order: Order,
+        consent: Consent,
+        answer: SyncSender<Result<Placed, Reason>>,
+    },
+    Modify {
+        command: OwnerCommand,
+        order_id: OrderId,
+        terms: (Option<Px>, Option<NonZeroU32>),
+        answer: SyncSender<Result<(), Refusal>>,
+    },
+    CancelAll {
+        command: OwnerCommand,
         answer: SyncSender<Result<(), Refusal>>,
     },
     /// What is open at every venue.
@@ -258,7 +294,10 @@ impl ToCore {
         self.0.put(|places| places.is_to_end = true);
     }
 
-    fn ask<A>(&self, request: impl FnOnce(SyncSender<A>) -> Request) -> Result<A, Stopped> {
+    pub(super) fn ask<A>(
+        &self,
+        request: impl FnOnce(SyncSender<A>) -> Request,
+    ) -> Result<A, Stopped> {
         let (answer, answered) = sync_channel(1);
         self.wait_for_room(|places| &mut places.requests, request(answer))?;
         answered.recv().map_err(|_| Stopped)

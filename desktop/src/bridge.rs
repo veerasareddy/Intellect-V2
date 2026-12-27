@@ -116,7 +116,7 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 /// The operations that can check a password or a code, or write to the secret store: those whose
 /// body has a field for one, which a test compares. Signing out does neither.
-const ENTRIES: [&str; 10] = [
+const ENTRIES: [&str; 11] = [
     "owner.create",
     "owner.confirm_recovery_code",
     "owner.set_password",
@@ -127,6 +127,7 @@ const ENTRIES: [&str; 10] = [
     "config.rollback",
     "safety.resume",
     "studio.restore",
+    "orders.owner_resolution",
 ];
 
 /// The operations that are answered each on a thread of its own: those of the planned stop, and the
