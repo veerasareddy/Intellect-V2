@@ -170,8 +170,8 @@ const FIGURES_OF_THE_DAY: [&str; 3] = [
 
 /// The Trade Story page asks again when one of these has news, and lets them go when it is left.
 const STORY_TOPICS: [&str; 2] = [
-    r#"{"op":"subscribe","topics":["trades","decisions","scanners"]}"#,
-    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners"]}"#,
+    r#"{"op":"subscribe","topics":["trades","decisions","scanners","mode"]}"#,
+    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners","mode"]}"#,
 ];
 
 /// What the Trade Story page asks before it knows an id.
