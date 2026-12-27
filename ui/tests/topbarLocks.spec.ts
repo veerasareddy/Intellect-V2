@@ -54,8 +54,11 @@ test('a refusal and the lost link are in sight from further down the page', asyn
   const replay = await signedIn(page, engine, [...usual, command('mode.set_dry_run', { environment: 'paper', enabled: false }, refused), ...usual])
   await page.goto('/#config')
   await page.mouse.move(700, 600)
-  await page.mouse.wheel(0, 700)
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
+  // The page is short until its settings are there.
+  await expect.poll(async () => {
+    await page.mouse.wheel(0, 700)
+    return page.evaluate(() => window.scrollY)
+  }).toBeGreaterThan(100)
   await bar(page).getByRole('button', { name: 'Turn Dry Run off' }).click()
   await expect(page.getByText('The paper account is not linked')).toBeInViewport()
   await silence(page)
