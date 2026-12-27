@@ -14,7 +14,8 @@ use std::fmt;
 /// cannot show. That part stands at each name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
-    /// The order is an entry. The wish alone is enough (08, "A wanted cancel").
+    /// The order is an entry, or a buy that was found and that the owner ends (13 §1, ADR-0058). The
+    /// wish alone is enough (08, "A wanted cancel").
     CancelsEntry,
     /// The quantity is within the attributable long.
     SellsWithinLong,
@@ -26,7 +27,7 @@ pub enum Ground {
     EndsExcess,
     /// The protective sell no longer fits the open quantity.
     FitsProtection,
-    /// The new price is lower than the price in force.
+    /// The new price is lower than the price in force, and one of the four rules has decided it.
     LowersStop,
     /// The owner asked for it, and the engine sent the sell.
     OwnerCancelsSell,
@@ -39,6 +40,10 @@ pub enum Ground {
     Latches,
     EngagesKillSwitch,
     MarksPlannedStop,
+    /// The engine's own order was found at the broker while the journal is dead, and only memory
+    /// knows it. An exit that is decided, the excess rule or the owner ends it, and that cancel comes
+    /// in the same append after it (ADR-0058).
+    NamesFoundOrder,
     /// Only memory knows the trade, its contracts are held already, and the record that needs it
     /// comes in the same append after it.
     NamesHeldTrade,
@@ -62,7 +67,11 @@ impl Admitted {
         }
     }
 
-    pub(super) fn is_latch(&self) -> bool {
+    pub fn record(&self) -> &Record {
+        &self.0
+    }
+
+    pub fn is_latch(&self) -> bool {
         matches!(self.0.event, Event::ModeChanged(ModeChanged::Halted(_)))
     }
 
@@ -77,9 +86,7 @@ fn fits(ground: Ground, event: &Event) -> bool {
             let is_of_a_sell = |cause| {
                 matches!(
                     cause,
-                    CancelCause::OwnerTakesOver { .. }
-                        | CancelCause::ExcessRule
-                        | CancelCause::CameBack
+                    CancelCause::OwnerTakesOver { .. } | CancelCause::ExcessRule
                 )
             };
             matches!(event, Event::OrderCancelRequested(cancel) if !is_of_a_sell(cancel.cause))
@@ -92,15 +99,19 @@ fn fits(ground: Ground, event: &Event) -> bool {
         Ground::EndsExcess => cancels(event, |cause| {
             matches!(cause, CancelCause::ExcessRule | CancelCause::CameBack)
         }),
-        Ground::LowersStop => changes(event, Side::Sell, |mark| {
-            matches!(
-                mark,
-                OrderMark::SoftStop
-                    | OrderMark::TimeStopProfitLock
-                    | OrderMark::ExtensionLoss
-                    | OrderMark::MaxHold
-            )
-        }),
+        // Where the venue changes no order in place, its cancel comes first (13 §3, ADR-0058).
+        Ground::LowersStop => {
+            cancels(event, |cause| cause == CancelCause::Replacement)
+                || changes(event, Side::Sell, |mark| {
+                    matches!(
+                        mark,
+                        OrderMark::SoftStop
+                            | OrderMark::TimeStopProfitLock
+                            | OrderMark::ExtensionLoss
+                            | OrderMark::MaxHold
+                    )
+                })
+        }
         Ground::OwnerCancelsSell => cancels(event, |cause| {
             matches!(
                 cause,
@@ -120,6 +131,10 @@ fn fits(ground: Ground, event: &Event) -> bool {
         Ground::MarksPlannedStop => {
             matches!(event, Event::ModeChanged(ModeChanged::PlannedStop { .. }))
         }
+        Ground::NamesFoundOrder => matches!(
+            event,
+            Event::OrderCreated(created) if created.purpose == OrderPurpose::Unknown
+        ),
         Ground::NamesHeldTrade => matches!(
             event,
             Event::TradePlanned(trade)
@@ -202,7 +217,7 @@ mod tests {
     use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
     use intellect_core::trading_types::{HaltCause, OrderTerms};
 
-    const GROUNDS: [Ground; 17] = [
+    const GROUNDS: [Ground; 18] = [
         Ground::CancelsEntry,
         Ground::SellsWithinLong,
         Ground::BuysShortBack,
@@ -217,6 +232,7 @@ mod tests {
         Ground::Latches,
         Ground::EngagesKillSwitch,
         Ground::MarksPlannedStop,
+        Ground::NamesFoundOrder,
         Ground::NamesHeldTrade,
         Ground::OwnerTakesOver,
         Ground::MarksFlatten,
@@ -267,10 +283,11 @@ mod tests {
             (CancelCause::PlatformStopping, vec![1]),
             (CancelCause::StrategyNotActive, vec![1]),
             (CancelCause::EntryRemainder, vec![1]),
-            (CancelCause::Replacement, vec![1, 4, 6, 9, 10]),
+            (CancelCause::Replacement, vec![1, 4, 6, 7, 9, 10]),
             (CancelCause::StopLadder, vec![1, 4, 6, 9, 10]),
             (CancelCause::ExcessRule, vec![4, 5, 6, 9, 10]),
-            (CancelCause::CameBack, vec![4, 5, 6, 9, 10]),
+            // An entry can come back after its end too (08 T-FSM-312).
+            (CancelCause::CameBack, vec![1, 4, 5, 6, 9, 10]),
         ] {
             assert_eq!(rows(&cancel(cause, false)), expected, "{cause}");
             let of_an_entry = expected.iter().filter(|row| **row == 1).copied();
@@ -288,9 +305,9 @@ mod tests {
             (OrderPurpose::Protect(mark), Side::Sell, vec![2]),
             (OrderPurpose::Exit(mark), Side::Sell, vec![2]),
             (OrderPurpose::Exit(mark), Side::Buy, vec![3]),
-            // One that the engine only found at the broker.
-            (OrderPurpose::Unknown, Side::Sell, vec![]),
-            (OrderPurpose::Unknown, Side::Buy, vec![]),
+            // One that the engine only found at the broker. It comes with its cancel (ADR-0058).
+            (OrderPurpose::Unknown, Side::Sell, vec![15]),
+            (OrderPurpose::Unknown, Side::Buy, vec![15]),
         ] {
             let created = OrderCreated {
                 purpose,
@@ -344,8 +361,8 @@ mod tests {
         };
         let external = trading::external(planned.trade_id);
         assert_eq!(rows(&Event::TradePlanned(planned)), [0; 0]);
-        assert_eq!(rows(&Event::TradePlanned(continued)), [15]);
-        assert_eq!(rows(&Event::TradePlanned(external)), [15]);
+        assert_eq!(rows(&Event::TradePlanned(continued)), [16]);
+        assert_eq!(rows(&Event::TradePlanned(external)), [16]);
     }
 
     #[test]
@@ -358,7 +375,7 @@ mod tests {
             })
         };
         let taken_over = Management::UserManaged { target_pct: None };
-        assert_eq!(rows(&changed(taken_over, None)), [16]);
+        assert_eq!(rows(&changed(taken_over, None)), [17]);
         let of_a_fill = Some(trading::exec("E1", 1));
         assert_eq!(rows(&changed(taken_over, of_a_fill)), [0; 0]);
         let handed_back = trading::planned().management;
@@ -389,7 +406,7 @@ mod tests {
         for event in testing::examples() {
             let expected = match &event {
                 Event::ModeChanged(ModeChanged::Halted(_)) => vec![12],
-                Event::ProtectionChanged(_) => vec![17],
+                Event::ProtectionChanged(_) => vec![18],
                 _ => vec![],
             };
             assert_eq!(rows(&event), expected, "{event:?}");

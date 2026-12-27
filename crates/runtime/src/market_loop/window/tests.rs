@@ -20,21 +20,24 @@ fn bars(count: i64) -> Vec<Bar> {
 #[test]
 fn t_study_003_the_window_has_the_bar_of_each_fill() {
     for (count, fills, expected) in [
-        (50, [205, 251], Some((17, 28))),
+        (50, [205, 251], Some((17, 28, true))),
         // A fill at the first moment of a bar belongs to it.
-        (50, [200, 250], Some((17, 28))),
-        (50, [199, 249], Some((16, 27))),
-        (50, [205, 205], Some((17, 23))),
+        (50, [200, 250], Some((17, 28, true))),
+        (50, [199, 249], Some((16, 27, true))),
+        (50, [205, 205], Some((17, 23, true))),
         // There are no more on either side.
-        (24, [15, 235], Some((0, 24))),
+        (24, [15, 235], Some((0, 24, false))),
+        // The last one that it needs is there, and before that it is not.
+        (28, [205, 251], Some((17, 28, true))),
+        (27, [205, 251], Some((17, 27, false))),
         // The bar of the last fill has not closed yet.
-        (21, [205, 251], Some((17, 21))),
+        (21, [205, 251], Some((17, 21, false))),
         (0, [205, 251], None),
     ] {
         let found = cut(&bars(count), fills.map(TsNs), [3, 2]);
-        let ends = found.map(|bars| {
+        let ends = found.map(|(bars, has_all)| {
             let at = |bar: Option<&Bar>| bar.unwrap().ts.0 / 10;
-            (at(bars.first()), at(bars.last()) + 1)
+            (at(bars.first()), at(bars.last()) + 1, has_all)
         });
         assert_eq!(ends, expected, "{count} {fills:?}");
     }

@@ -11,9 +11,8 @@
 //! same step from the fill, the quote of a held contract or the timer that causes them.
 //! The exits of the owner will be requests, and all their commands leave by the same release.
 //!
-//! No order goes to a real broker before M1-49 is in: until then an exit without a durable record
-//! does not leave after the journal has failed. M1-49 puts the emergency log into
-//! `Core::withdraw_without_a_record` and into the answer of `Core::can_record`.
+//! When the journal fails, `failing` hands what reduces risk to the emergency log. A core without one
+//! records nothing from then on, and nothing leaves.
 //!
 //! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
 //! more, not even that it has failed, and the core would wait for its word without an end.
@@ -21,6 +20,7 @@
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod by_hand;
 mod entry;
+mod failing;
 mod inbox;
 mod link;
 mod release;
@@ -32,23 +32,24 @@ mod values;
 mod view;
 
 pub use entry::Offer;
-pub(crate) use inbox::OpenAtStop;
 pub use inbox::{NotRecorded, NotTaken, Stopped, ToCore};
+pub(crate) use inbox::{Observed, OpenAtStop};
 pub use trace::OrderTrace;
 pub(crate) use trace::stamp;
 pub(crate) use turns::OnThisThread;
 pub use turns::{Pace, Turns, start_played};
 
 use crate::config_authority::{InForce, SeenVenue};
-use crate::mode_controller::{Action, ModeController};
+use crate::failure::Failure;
+use crate::mode_controller::{Action, ModeController, does_not_commit};
 use adapters::sim::SimBroker;
 use adapters::venue::ExecutionVenue;
 use api::read::overview::CountedLoss;
 use entry::Terms;
-use inbox::{Inbox, Planned, Request, WAITING};
+use inbox::{Inbox, Named, Planned, Request, WAITING};
 use intellect_core::calendar::SessionDate;
 use intellect_core::config::Settings;
-use intellect_core::contract::{ContractId, Holding, OptionSeries};
+use intellect_core::contract::{ContractId, Deliverable, Holding, OptionSeries, Settlement};
 use intellect_core::definition::StrategyId;
 use intellect_core::event::{
     BrokerFact, DefinitionId, Event, ExecutionCorrected, Record, Stream, VenueStateChanged,
@@ -56,7 +57,7 @@ use intellect_core::event::{
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{EventId, IdError, IdSource, IdempotencyKey, OrderId};
 use intellect_core::market_types::{MarketSnapshot, OptionState, Unqualified};
-use intellect_core::num::{Money, Px};
+use intellect_core::num::{CurrencyCode, Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{Stage, StrategyRef};
@@ -67,7 +68,7 @@ use intellect_core::trading_types::{
 };
 use link::Link;
 use market::registry::{self, Registry};
-use release::Held;
+use release::{Held, Place};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::mem;
@@ -75,10 +76,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use storage::journal::{Answer, JournalError, JournalWriter};
+use storage::journal::{Answer, JournalWriter};
 use trace::{Made, Traces};
 use trading::account::{
-    Account, AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring,
+    Account, AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Why, Wiring,
 };
 use trading::risk::Now;
 use trading::risk::approve::{RiskAuthority, Seat, Sources};
@@ -91,6 +92,9 @@ const EVENTS: usize = 256;
 
 /// The timer (04 §4).
 const TICK: Duration = Duration::from_millis(100);
+
+/// How often it says what it knows of the invariants, in nanoseconds (20).
+const OBSERVES: i64 = 1_000_000_000;
 
 /// How long an account waits. These settings are not in the manifest yet, so these are their shipped
 /// values of 18, in the order of the fields.
@@ -112,6 +116,14 @@ pub trait Venue: ExecutionVenue {
     /// What the market shows. The simulator fills by nothing else.
     fn list(&mut self, series: &OptionSeries, fees: &FeeSchedule);
     fn show(&mut self, state: &OptionState);
+
+    /// The series that the engine has to settle for it. A broker settles by itself and reports it
+    /// (31 §5a), so only the simulator has any.
+    fn to_settle(&self) -> Vec<OptionSeries> {
+        Vec::new()
+    }
+
+    fn settle(&mut self, _: &OptionSeries, _: Px) {}
 }
 
 impl Venue for SimBroker {
@@ -126,6 +138,16 @@ impl Venue for SimBroker {
 
     fn show(&mut self, state: &OptionState) {
         self.quote(state);
+    }
+
+    fn to_settle(&self) -> Vec<OptionSeries> {
+        self.held()
+    }
+
+    fn settle(&mut self, series: &OptionSeries, price: Px) {
+        if let Err(error) = Self::settle(self, &series.class, series.expiry, price) {
+            tracing::error!("a series is not settled: {error}");
+        }
     }
 }
 
@@ -221,12 +243,17 @@ struct Core {
     durable_seq: u64,
     /// The last record that the journal has taken.
     taken_seq: u64,
-    /// The journal takes nothing more, so nothing that is decided from here on leaves.
+    /// The journal takes nothing more. What reduces risk goes on with its record in the emergency log.
     has_failed: bool,
+    failure: Failure,
     next_tick: MonoNs,
     /// When the last step of an account began.
     begun: MonoNs,
     traces: Traces,
+    /// What it has named for the alerts last.
+    named: Named,
+    /// When it observes again.
+    observes_at: MonoNs,
 }
 
 /// Starts the thread. It ends when `ToCore::stop` was called, or by a fault, which halts.
@@ -337,12 +364,13 @@ impl Core {
                  nobody knows how long it may wait"
             );
         }
-        let can_record = self.can_record();
+        let records = (self.can_record(), self.has_failed);
         let (ids, venue) = (&mut *self.ids, &mut *self.venue);
-        let resumed = wired(&self.world, ids, venue, can_record, |wiring| {
+        let resumed = wired(&self.world, ids, venue, records, |wiring| {
             restored.resume(ts_ns, mono_ns, wiring)
         });
         let (account, step) = resumed?;
+        self.failure.stand(account.flattening());
         self.seats.push(match capital {
             None => Seat::new(account, ts_ns),
             Some(capital) => Seat::dry(account, capital, ts_ns),
@@ -355,14 +383,18 @@ impl Core {
         let nothing = MarketSnapshot {
             at: parts.clock.ts_ns(),
             instruments: Vec::new(),
+            is_day_over: false,
         };
         let mut values = Values::new(parts.settings).ok_or(Fault::NotKnown)?;
         parts.holding.into_iter().for_each(|it| values.hold(it));
         Ok(Self {
+            failure: Failure::new(inbox.emergency()),
             inbox,
             next_tick: parts.clock.mono_ns(),
             begun: parts.clock.mono_ns(),
             traces: Traces::default(),
+            named: Named::default(),
+            observes_at: parts.clock.mono_ns(),
             clock: parts.clock,
             ids: parts.ids,
             durable_seq: parts.journal.durable_seq(),
@@ -418,7 +450,9 @@ impl Core {
             self.answered(answer)?;
             has_worked = true;
         }
+        has_worked |= self.hear_of_the_file()?;
         has_worked |= self.release(is_read)?;
+        self.append();
 
         for _ in 0..WAITING {
             is_read = self.hear(&mut left)?;
@@ -454,19 +488,56 @@ impl Core {
             self.every(self.now(), || What::Tick)?;
         }
         self.hand_over();
+        self.append();
         self.tell_the_pages();
         // Last, so that it hears of everything that this lap has decided.
         if let Some(answer) = self.inbox.stop_asks() {
             let _ = answer.send(self.at_stop());
         }
+        self.name_the_exits();
+        self.observe(now);
         Ok(has_worked || left < EVENTS)
+    }
+
+    /// No record says what an exit waits for, so the core leaves it for the alerts (17 §1). It waits
+    /// for nobody who reads it.
+    fn name_the_exits(&mut self) {
+        let accounts = self.seats.iter().map(Seat::account);
+        let exits: Vec<_> = accounts.flat_map(Account::open_exits).collect();
+        if exits != self.named.exits {
+            self.named.exits = exits;
+            self.inbox.names(self.named.clone());
+        }
+    }
+
+    /// For the invariants of 20, once a second. It changes nothing here, whatever it finds.
+    fn observe(&mut self, now: MonoNs) {
+        if now.0 < self.observes_at.0 {
+            return;
+        }
+        self.observes_at = MonoNs(now.0.saturating_add(OBSERVES));
+        let accounts = self.seats.iter().map(Seat::account);
+        let kept_open = accounts.flat_map(Account::not_flat);
+        let late_fills = kept_open.filter(|it| matches!(it.why, Why::LateFill(_)));
+        let late_fills = u64::try_from(late_fills.count()).unwrap_or(u64::MAX);
+        let cap = self.world.in_force.now().settings().risk_capital_cap;
+        let over = self
+            .world
+            .lend(|sources| RiskAuthority.over_capital(cap, &self.seats, sources));
+        let none = Money::from_micros(0, CurrencyCode::Usd);
+        let over_capital = over.map_or(Some(none), |over| over.by);
+        self.inbox.observes(Observed {
+            at: now,
+            late_fills,
+            over_capital,
+        });
     }
 
     /// Wants each entry dead that may stay no longer. It is asked in each lap and not only at a
     /// change, so none is missed. `false`: there was none.
     fn end_entries(&mut self) -> Result<bool, Fault> {
-        // After the journal has failed no cancel has a record, so none could leave.
-        if self.has_failed {
+        // Without a record no cancel could leave.
+        if self.has_failed && !self.can_record() {
             return Ok(false);
         }
         // First the reasons that last longer than a stop, which the owner can take back.
@@ -508,7 +579,9 @@ impl Core {
                 .into_iter()
                 .collect(),
             is_comparing: link.is_connected() && !is_ready,
-            has_unwritten: !self.unwritten.is_empty() || !self.waiting.is_empty(),
+            has_unwritten: !self.unwritten.is_empty()
+                || !self.waiting.is_empty()
+                || self.failure.waits(),
         }
     }
 
@@ -565,7 +638,16 @@ impl Core {
             return self.goes_on(received);
         }
         tracing::error!("a report of {account:?} is about no account of this engine");
+        self.names_a_stranger(account);
         Ok(())
+    }
+
+    /// A report on an account that the core does not have counts nowhere, and the owner hears of it.
+    fn names_a_stranger(&mut self, account: AccountRef) {
+        if !self.named.strangers.contains(&account) {
+            self.named.strangers.push(account);
+            self.inbox.names(self.named.clone());
+        }
     }
 
     /// Gives the same to every account.
@@ -617,6 +699,7 @@ impl Core {
         match answer {
             Answer::Durable(seq) => {
                 self.durable_seq = self.durable_seq.max(seq);
+                self.failure.is_durable(self.durable_seq);
                 let now = self.clock.mono_ns();
                 for held in &self.waiting {
                     if let Some(order_id) = held.creates.filter(|_| held.is_durable(seq)) {
@@ -627,27 +710,11 @@ impl Core {
             }
             Answer::Failed { durable_seq, error } => {
                 self.durable_seq = self.durable_seq.max(durable_seq);
+                self.failure.is_durable(self.durable_seq);
                 self.journal_failed(&error);
                 Ok(())
             }
         }
-    }
-
-    /// 10 §2: the platform halts, and nothing more goes to the journal. The release comes next in
-    /// this lap: it withdraws every entry and every command whose record is not durable, and lets
-    /// an exit go whose record is. What the venue says is still booked, in memory.
-    fn journal_failed(&mut self, error: &JournalError) {
-        if self.has_failed {
-            return;
-        }
-        tracing::error!(
-            "the journal has failed: {error}. An exit whose record it has still leaves. Every other \
-             one, protection included, has no record in this build and is not sent. What rests at \
-             the broker stays there"
-        );
-        self.has_failed = true;
-        self.world.modes.halt(HaltCause::JournalAppendFailures);
-        self.unwritten.clear();
     }
 
     fn do_request(&mut self, request: Request) -> Result<(), Fault> {
@@ -665,6 +732,9 @@ impl Core {
             Request::Open(answer) => {
                 let _ = answer.send(self.open());
             }
+            Request::Resume(record, answer) => {
+                self.failure.resumes(record, answer, does_not_commit());
+            }
         }
         Ok(())
     }
@@ -675,7 +745,7 @@ impl Core {
         order_id: OrderId,
         cause: CancelCause,
     ) -> Result<Result<(), Refusal>, Fault> {
-        if self.has_failed {
+        if self.has_failed && !self.can_record() {
             // The cancel could not leave, and the owner has to know that.
             return Ok(Err(Refusal::Because(halted())));
         }
@@ -775,6 +845,9 @@ impl Core {
                 }
             }
             self.disqualify_what_left(&market);
+            if market.is_day_over && !self.world.market.is_day_over {
+                self.settle_the_day(&market);
+            }
             self.world.market = market;
         }
         for state in &quotes {
@@ -794,6 +867,22 @@ impl Core {
             if state.qualified.is_ok() && !listed.contains(contract) {
                 Arc::make_mut(state).qualified = Err(Unqualified::Unconfirmed);
                 self.venue.show(state);
+            }
+        }
+    }
+
+    /// The data of a played day have ended, so the simulator settles what is held over its expiry
+    /// (09 §5a). Without a price nothing is made up, and the trade stays in
+    /// `EXPIRY_PENDING_SETTLEMENT`.
+    fn settle_the_day(&mut self, market: &MarketSnapshot) {
+        for series in self.venue.to_settle() {
+            match closing_value(&series, market) {
+                Ok(price) => self.venue.settle(&series, price),
+                Err(why) => tracing::warn!(
+                    "what is held of {} {} waits for its settlement: {why}",
+                    series.class,
+                    series.expiry
+                ),
             }
         }
     }
@@ -851,9 +940,9 @@ impl Core {
         let at = at.ok_or(Fault::NotKnown)?;
         let seat = self.seats.remove(at);
         self.begun = self.clock.mono_ns();
-        let can_record = self.can_record();
+        let records = (self.can_record(), self.has_failed);
         let (ids, venue) = (&mut *self.ids, &mut *self.venue);
-        let stepped = wired(&self.world, ids, venue, can_record, |wiring| {
+        let stepped = wired(&self.world, ids, venue, records, |wiring| {
             seat.step(input, wiring)
         });
         let (seat, step) = stepped?;
@@ -861,9 +950,13 @@ impl Core {
         Ok(step)
     }
 
-    /// Whether a record that is made now goes into the journal at once.
+    /// Whether a record that is made now goes at once into the journal, or into the emergency log
+    /// when the journal has failed.
     fn can_record(&self) -> bool {
-        self.unwritten.is_empty() && !self.has_failed
+        match self.has_failed {
+            true => self.failure.can_record(self.clock.mono_ns()),
+            false => self.unwritten.is_empty(),
+        }
     }
 
     /// Takes over what a step has made. Its records are one item of the journal, and what they hold
@@ -882,12 +975,9 @@ impl Core {
         if matches!(refused, Some(Refusal::Unbalanced(_))) {
             self.world.modes.halt(HaltCause::LedgerUnbalancedEntries);
         }
-        // After the journal has failed there is nowhere to write them, and nothing of them may leave:
-        // the next release withdraws what they hold.
-        if self.has_failed {
-            let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
-            self.waiting.extend(held);
-            return;
+        self.failure.sees(&records);
+        if self.has_failed && !self.failure.commits() {
+            return self.keep_without_the_journal(records, &mut terms);
         }
         if records.is_empty() {
             return;
@@ -917,14 +1007,17 @@ impl Core {
             let Ok(seqs) = self.journal.hand_over(item.clone()) else {
                 return;
             };
-            self.taken_seq = seqs.end.saturating_sub(1).max(self.taken_seq);
+            let last = seqs.end.saturating_sub(1);
+            self.taken_seq = last.max(self.taken_seq);
             for (seq, record) in seqs.zip(item) {
                 let mut waiting = self.waiting.iter_mut();
                 if let Some(held) = waiting.find(|held| held.record == record.event_id) {
-                    held.seq = Some(seq);
+                    held.place = Place::Journal(seq);
                 }
             }
-            self.unwritten.pop_front();
+            if let Some(item) = self.unwritten.pop_front() {
+                self.failure.handed_over(last, item);
+            }
         }
     }
 }
@@ -1042,7 +1135,7 @@ fn wired<T>(
     world: &World,
     ids: &mut dyn IdSource,
     venue: &mut dyn Venue,
-    can_record: bool,
+    (can_record, only_less_risk): (bool, bool),
     act: impl FnOnce(&mut Wiring) -> T,
 ) -> T {
     act(&mut Wiring {
@@ -1062,8 +1155,32 @@ fn wired<T>(
         liquidation_offset: &|version| world.values.liquidation_offset(version),
         holds_to_settlement: &|strategy| world.values.holds(strategy),
         can_record,
+        only_less_risk,
         waits: WAITS,
     })
+}
+
+/// The settlement price of a series on a played day that is over: the last value of its index, if
+/// that is from the settlement time or later. Otherwise why there is none.
+fn closing_value(series: &OptionSeries, market: &MarketSnapshot) -> Result<Px, &'static str> {
+    if series.deliverable != Deliverable::Cash {
+        return Err(
+            "it is settled in shares at the official close, and the last trade of a played day is \
+             not that",
+        );
+    }
+    if series.settlement != Settlement::Pm {
+        return Err("it settles by the opening prices, and a played day does not have that value");
+    }
+    let mut states = market.instruments.iter();
+    let state = states.find(|it| it.instrument == series.underlying.into());
+    let last = state.and_then(|state| state.last);
+    let last = last.filter(|last| {
+        let at = last.source_ts.unwrap_or(last.recv_ts);
+        series.times.settlement().0 <= at.0
+    });
+    let last = last.ok_or("the played day has no value of its index from after the close")?;
+    Ok(last.value.price)
 }
 
 /// Whether it is good enough for an entry is not asked here: a stop goes by the bid and its age (13

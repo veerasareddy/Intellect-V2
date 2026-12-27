@@ -5,7 +5,7 @@ import type { DecisionView } from '@engine/contract/live'
 import { instrument } from '@engine/fixtures/instruments'
 import { parseContractId } from '@engine/contract/contractId'
 import { engine, iso, ref } from './adapter'
-import { reasonText } from './story'
+import { reasonText } from './reasonText'
 type Kind = 'QTY_ROUNDED' | 'CAP_APPLIED' | 'PARTIAL_FILL' | 'RAIL_REFUSED' | 'ENTRY_MISSED'
 interface Deviation {
   id: string; kind: Kind; ts: string; decision_id: string; trade_id: string | null; plan: string; currency: string

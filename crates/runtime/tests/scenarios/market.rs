@@ -107,6 +107,7 @@ pub fn spy_at(registry: &Registry, bid: &str, ask: &str, at: TsNs) -> MarketSnap
     MarketSnapshot {
         at,
         instruments: vec![Arc::new(spy)],
+        is_day_over: false,
     }
 }
 

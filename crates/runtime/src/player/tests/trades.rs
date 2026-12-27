@@ -3,12 +3,13 @@
 //! The sample day and its strategy are as they are shipped. No test here changes a rule, a limit or
 //! a setting so that something happens.
 
+mod hung;
 mod logged;
 pub(crate) mod short;
 mod shown;
 
 use super::*;
-use crate::engine::tests::loaded_as;
+use crate::engine::tests::{alerts_are_written, hold_the_alerts, loaded_as};
 use crate::market_loop::Drive;
 use crate::market_loop::tests::time_of;
 use crate::run_modes::RunResult;
@@ -237,15 +238,19 @@ pub(crate) fn story(records: &[Record]) -> Vec<String> {
                     execution.qty.get(),
                     execution.px
                 ),
+                BrokerFact::Expiry { report, .. } => {
+                    format!("ExecutionConfirmed of the expiry of {}", report.qty.get())
+                }
                 other => panic!("{other:?}"),
             },
             Event::LedgerEntryPosted(it) => match &it.kind {
                 EntryKind::Fill(_) => "LedgerEntryPosted of the fill".to_owned(),
                 EntryKind::Fee(_) => "LedgerEntryPosted of the fees".to_owned(),
+                EntryKind::Settlement { .. } => "LedgerEntryPosted of the settlement".to_owned(),
                 other => panic!("{other:?}"),
             },
             Event::CommissionReported(it) => {
-                let exchange = dollars(it.0.exchange.unwrap());
+                let exchange = it.0.exchange.map_or("no more".to_owned(), dollars);
                 format!(
                     "CommissionReported {} and {exchange}",
                     dollars(it.0.commission)

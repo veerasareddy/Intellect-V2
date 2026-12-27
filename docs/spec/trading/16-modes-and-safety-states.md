@@ -166,7 +166,8 @@ the broker.
 | Kill switch | Platform | `KILL_SWITCH` |
 | Boot not finished | Platform | `PLATFORM_NOT_READY` |
 | The planned stop runs (08 §Platform mode) | Platform | `PLATFORM_STOPPING` |
-| Free disk space at or below the critical limit of `disk_free_mb` (20) | Platform | `DISK_SPACE_LOW` |
+| Free disk space at or below the critical limit of `disk_free_mb` (20), or not measured (25 §9, ADR-0058) | Platform | `DISK_SPACE_LOW` |
+| The mode UNATTENDED_ALWAYS_ON is chosen and its requirements are not met (25 §10, ADR-0058) | Platform | `UNATTENDED_REQUIREMENTS_UNMET` |
 | The file under the name of the instance lock is no longer the one that this process holds (21 §3, ADR-0056); until the next start | Platform | `INSTANCE_LOCK_LOST` |
 
 **Two causes that are narrower than they look (ADR-0044).** A quote that is not execution-qualified always

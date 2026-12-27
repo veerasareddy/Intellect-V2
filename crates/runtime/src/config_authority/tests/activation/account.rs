@@ -93,6 +93,7 @@ impl Desk {
             liquidation_offset: &|_| Duration::ZERO,
             holds_to_settlement: &|_| false,
             can_record: true,
+            only_less_risk: false,
             waits: Waits {
                 ack_timeout: wait,
                 replace_gap: wait,

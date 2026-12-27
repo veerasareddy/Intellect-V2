@@ -189,6 +189,53 @@ fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt()
     }
 }
 
+// What the invariants of 20 see.
+
+#[test]
+fn req_a_022_the_core_leaves_what_its_accounts_hold_against_a_limit() {
+    let mut bench = Bench::new();
+    let observed = |bench: &mut Bench| {
+        bench.goes_on(10);
+        bench.to_core.observed().unwrap().unwrap()
+    };
+    let nothing = Money::from_micros(0, CurrencyCode::Usd);
+    bench.filled(CALL);
+    assert_eq!(observed(&mut bench).over_capital, Some(nothing));
+    // The account has lost what the position can lose.
+    let money = bench.money_of(&simulated("RUN1"), 100);
+    bench.core.heard(money).unwrap();
+    let over = observed(&mut bench).over_capital.unwrap();
+    assert!(over.micros() > 0, "{over:?}");
+    let last = observed(&mut bench);
+    assert_eq!(last.late_fills, 0);
+    // It says when it has said so.
+    assert_eq!(last.at, bench.clock.mono_ns());
+}
+
+/// An amount that nobody knows is not one of zero.
+#[test]
+fn req_a_022_the_core_says_so_when_the_money_behind_a_trade_is_unknown() {
+    let (mut bench, run, _) = in_dry_run();
+    let money = bench.money_of(&run, 50_000);
+    bench.core.heard(money).unwrap();
+    let mut offer = bench.offer(CALL);
+    offer.account = run.clone();
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    let observed = |bench: &mut Bench| {
+        bench.core.observes_at = MonoNs(0);
+        bench.core.observe(bench.clock.mono_ns());
+        bench.to_core.observed().unwrap().unwrap().over_capital
+    };
+    let nothing = Money::from_micros(0, CurrencyCode::Usd);
+    assert_eq!(observed(&mut bench), Some(nothing));
+    // The simulator holds the order, and the account with the capital is gone.
+    let seats = &mut bench.core.seats;
+    seats.retain(|seat| *seat.account().named() != run);
+    assert_eq!(observed(&mut bench), None);
+}
+
 // Other orders, the plan and the session.
 
 #[test]

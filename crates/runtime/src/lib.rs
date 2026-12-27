@@ -19,6 +19,9 @@ pub mod config_authority;
 pub mod contract_suite;
 pub mod definitions;
 pub mod engine;
+mod failure;
+mod health;
+mod invariants;
 pub mod log;
 mod market_loop;
 #[cfg(feature = "measure")]
@@ -26,6 +29,7 @@ pub mod measure;
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod memory_store;
 pub mod mode_controller;
+mod notify;
 pub mod owner;
 pub mod player;
 mod preview;

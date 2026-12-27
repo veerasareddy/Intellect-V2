@@ -5,12 +5,14 @@
 //! change that lowers what can happen counts at once, one that allows more only when it is durable.
 //! So a slow or a failed journal never holds the kill switch or a halt up.
 //!
-//! The limit until M1-49 writes `emergency.log`: a change that got no record is lost at a restart,
-//! which then finds the freer state from before it. The log names each such change.
+//! While the journal cannot commit, the trading core writes what lowers what can happen into the
+//! emergency log. Without a core a change that got no record is lost at a restart, which then finds
+//! the freer state from before it. The log names each such change.
 //!
 //! It is called on the threads of the callers, never through the core, which can wait for the
 //! journal. Nobody waits while the state is locked.
 
+mod failing;
 mod gate;
 mod permits;
 mod state;
@@ -18,6 +20,7 @@ mod stopping;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub(crate) use failing::does_not_commit;
 pub use permits::Action;
 
 use crate::engine::{EngineError, SubscriberId, Subscription};
@@ -121,8 +124,31 @@ impl ModeController {
     /// it adds nothing.
     pub fn halt(&self, cause: HaltCause) {
         let mut state = self.lock();
+        state.unchecked.retain(|one| *one != cause);
         state.halt(cause, &*self.0.clock);
         self.settle(&mut state);
+    }
+
+    /// The check of this cause could not be done, which halts like the cause itself (20).
+    pub(crate) fn halt_unchecked(&self, cause: HaltCause) {
+        let mut state = self.lock();
+        if !state.unhealthy.contains(&cause) {
+            state.halt(cause, &*self.0.clock);
+            state.unchecked.push(cause);
+        }
+        self.settle(&mut state);
+    }
+
+    /// The check of this cause was done and found nothing. That makes it healthy only when nobody
+    /// has found the cause itself. The halt stays until the owner's Resume.
+    pub(crate) fn passes(&self, cause: HaltCause) {
+        let mut state = self.lock();
+        let unchecked = state.unchecked.iter().position(|one| *one == cause);
+        if let Some(at) = unchecked {
+            state.unchecked.remove(at);
+            state.unhealthy.retain(|one| *one != cause);
+            self.settle(&mut state);
+        }
     }
 
     /// Halts when a record could not be made or read. A part of the engine that stops for good says
@@ -178,6 +204,12 @@ impl ModeController {
 
     pub(crate) fn safety(&self) -> Safety {
         self.settled().safety(&self.0.registry)
+    }
+
+    /// Every cause since the last Resume, also one that has no record yet.
+    pub(crate) fn halt_causes(&self) -> Vec<HaltCause> {
+        let halts = self.settled().effective().halts;
+        halts.into_iter().map(|(cause, _)| cause).collect()
     }
 
     /// `mode.set_kill_switch`. It is engaged in every state and without a question; a release asks.
@@ -310,6 +342,9 @@ impl ModeController {
         password: Result<(), Reason>,
         halts: u64,
     ) -> Result<Accepted, EngineError> {
+        if let Some(accepted) = self.resume_through_the_core(id, key, &password, halts)? {
+            return Ok(accepted);
+        }
         let change = Change {
             operation: "safety.resume",
             events: vec![(key, Event::ModeChanged(ModeChanged::Resume))],

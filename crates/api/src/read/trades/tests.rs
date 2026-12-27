@@ -299,13 +299,16 @@ fn nothing_is_an_empty_list_and_no_error() {
     let rows = rows(vec![]);
     let around = Fake(None);
     let seen = seen(&rows, &around);
-    assert_eq!(json(seen.trades().unwrap()), json!({ "trades": [] }));
+    assert_eq!(
+        json(seen.trades().unwrap()),
+        json!({ "trades": [], "more": false })
+    );
     assert_eq!(json(seen.orders().unwrap()), json!({ "orders": [] }));
     assert_eq!(json(seen.receipts().unwrap()), json!({ "receipts": [] }));
     let protections = json!({ "protections": [] });
     assert_eq!(json(seen.protections().unwrap()), protections);
     assert!(seen.first_trade().unwrap().is_none());
-    assert!(seen.study(None, None).unwrap().is_none());
+    assert!(seen.study(None, None, None).unwrap().is_none());
     let positions = json(seen.positions().unwrap());
     let zero = usd_text("0.00");
     check(
@@ -1193,7 +1196,7 @@ fn a_study_has_the_fills_and_no_expiry() {
     fills.push(fill("E4", Side::Sell, 1, -100));
     fills[4].at = TsNs(90);
     let around = Fake(None);
-    let study = seen(&rows, &around).study(Some(VogOutcome::Go), None);
+    let study = seen(&rows, &around).study(Some(VogOutcome::Go), Some("x".to_owned()), None);
     let study = json(study.unwrap().unwrap());
     assert_eq!(study["fills"].as_array().unwrap().len(), 3);
     check(
@@ -1204,6 +1207,9 @@ fn a_study_has_the_fills_and_no_expiry() {
             ("/fills/2/px", json!("4.20")),
             ("/fills/0/instrument_px", Value::Null),
             ("/vog", json!("GO")),
+            ("/currency", json!("USD")),
+            ("/time_zone", json!("America/New_York")),
+            ("/trigger", json!("x")),
             ("/charts", Value::Null),
         ],
     );
@@ -1375,4 +1381,13 @@ fn a_trade_of_a_strategy_is_open_from_its_first_fill_to_its_end() {
     ]);
     let expected = [("spx_a".to_owned(), 2), ("spx_b".to_owned(), 1)];
     assert_eq!(rows.open_by_strategy(), BTreeMap::from(expected));
+}
+
+#[test]
+fn t_api_042_and_055_a_full_page_says_whether_others_follow() {
+    for (there, given, more) in [(0, 0, false), (2, 2, false), (3, 2, true)] {
+        let read = |limit| Ok((0..there).take(limit).collect());
+        let (rows, follows): (Vec<u8>, bool) = page(2, read).unwrap();
+        assert_eq!((rows.len(), follows), (given, more), "{there}");
+    }
 }

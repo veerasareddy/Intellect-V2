@@ -46,7 +46,6 @@ export type Manual = z.infer<typeof manual>
 export type ChainRowView = NonNullable<Manual['chain']>['rows'][number]
 export type OptionView = z.infer<typeof option>
 export type InstrumentTab = Manual['instruments'][number]
-export type Bars = z.infer<typeof bars>
 export type Preflight = z.infer<typeof preflight>
 export type PreflightCheck = z.infer<typeof check>
 type Placed = z.infer<typeof placed>
@@ -67,8 +66,6 @@ export const fetchManual = (symbol: string | null, broker: string | null) => {
   const query = [symbol === null ? '' : `symbol=${encodeURIComponent(symbol)}`, broker === null ? '' : `broker=${encodeURIComponent(broker)}`].filter((q) => q !== '').join('&')
   return getJson(query === '' ? '/api/manual' : `/api/manual?${query}`, manual)
 }
-export const fetchBars = (symbol: string, timeframe: string, contractId: string | null) =>
-  getJson(`/api/manual/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}${contractId === null ? '' : `&contract_id=${encodeURIComponent(contractId)}`}`, bars)
 export const runPreflight = (ticket: TicketRequest): Promise<ApiResult<Preflight>> => postJson('/api/orders/preflight', { ...ticket, side: 'BUY' }, preflight)
 /** Places the order the owner confirmed: the ticket as it was checked, the quantity the engine worked out for it, and the token it gave (or quick mode). */
 export const placeOrder = (ticket: TicketRequest, qty: number, how: { readonly token: string } | { readonly quick: true }): Promise<ApiResult<Placed>> =>

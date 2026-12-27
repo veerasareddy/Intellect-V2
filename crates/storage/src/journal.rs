@@ -36,6 +36,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// The checkpoint threshold of production, in frames of the write-ahead log: the value the owner
 /// confirmed on the measurement of M0 (ADR-0031 step 7, D-62).
@@ -201,8 +202,30 @@ impl<R> JournalWriter<R> {
     /// After any error nothing of the item was taken and no number is used. An item without a
     /// record needs no room.
     pub fn hand_over(&self, records: Vec<R>) -> Result<Range<u64>, JournalError> {
+        self.hand_over_if(|_| true, records)
+    }
+
+    /// The same for one who has to look at what a replay has left out, before anything new follows.
+    /// `replayed` is what they have seen, and with more replays than that it is refused.
+    pub fn hand_over_since(
+        &self,
+        replayed: u64,
+        records: Vec<R>,
+    ) -> Result<Range<u64>, JournalError> {
+        self.hand_over_if(|done| done == replayed, records)
+    }
+
+    fn hand_over_if(
+        &self,
+        is_seen: impl FnOnce(u64) -> bool,
+        records: Vec<R>,
+    ) -> Result<Range<u64>, JournalError> {
         let mut handover = locked(&self.handover);
         let open = self.open(&mut handover)?;
+        // None can begin or end from here on.
+        if !is_seen(self.replayed()) {
+            return Err(JournalError::Replaying);
+        }
         let first = open.next_seq.unwrap_or_else(|| self.durable_seq() + 1);
         let seqs = first..first + records.len() as u64;
         if !records.is_empty() {
@@ -265,17 +288,33 @@ impl<R> JournalWriter<R> {
         locked(&self.progress.state).durable_seq
     }
 
+    /// How many replays are done. A `seq` that was given out before the last one and was not durable
+    /// then can be that of another record now.
+    pub fn replayed(&self) -> u64 {
+        locked(&self.progress.state).replayed
+    }
+
     /// Waits until the record with this `seq` is durable. An error says that it is not and that
     /// this writer will not commit it. After `Commit` a restart shows whether it is in the file.
     ///
     /// Ask before a replay: that one uses the numbers of the lost records again.
     pub fn wait_durable(&self, seq: u64) -> Result<(), JournalError> {
-        self.progress.wait_for(|state| {
-            if state.durable_seq >= seq {
-                return Some(Ok(()));
-            }
-            state.end.as_ref().map(|end| Err(end.error()))
-        })
+        self.progress.wait_for(|state| state.stored(seq))
+    }
+
+    /// The same, but it waits no longer than `at_most`. `None`: it is not known yet, because the
+    /// commit is slow or hangs.
+    pub fn wait_durable_for(
+        &self,
+        seq: u64,
+        at_most: Duration,
+    ) -> Option<Result<(), JournalError>> {
+        let state = locked(&self.progress.state);
+        let waits = |state: &mut State| state.stored(seq).is_none();
+        let changed = &self.progress.changed;
+        let waited = changed.wait_timeout_while(state, at_most, waits);
+        let (state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        state.stored(seq)
     }
 
     /// Refuses new records from now on when `seq` is the last record that was handed over: then no
@@ -341,6 +380,18 @@ struct State {
     end: Option<End>,
     /// A replay waits or runs.
     replays: bool,
+    /// How many are done.
+    replayed: u64,
+}
+
+impl State {
+    /// Whether the record with this `seq` is durable. `None` while that can still change.
+    fn stored(&self, seq: u64) -> Option<Result<(), JournalError>> {
+        if self.durable_seq >= seq {
+            return Some(Ok(()));
+        }
+        self.end.as_ref().map(|end| Err(end.error()))
+    }
 }
 
 #[derive(Clone)]
@@ -366,6 +417,7 @@ impl Progress {
             durable_seq,
             end: None,
             replays: false,
+            replayed: 0,
         };
         Self {
             state: Mutex::new(state),
@@ -610,6 +662,7 @@ impl<P: Project> Writer<P> {
                 durable_seq: last,
                 end: None,
                 replays: false,
+                replayed: state.replayed + 1,
             }
         });
         self.replays = false;
@@ -1849,6 +1902,31 @@ mod tests {
         }
     }
 
+    /// The disk hangs, and then the commit fails or is done.
+    #[test]
+    fn a_wait_with_a_limit_ends_while_the_commit_hangs() {
+        let short = Duration::from_millis(1);
+        let long = Duration::from_secs(60);
+        for is_done in [true, false] {
+            let temp = Temp::new(&format!("limit-{is_done}"));
+            let (writer, at, word) = gated(&temp, 4, 2);
+            writer.append(record(1)).unwrap();
+            writer.wait_durable_for(1, long).unwrap().unwrap();
+            writer.append(record(2)).unwrap();
+            assert_eq!([next(&at), next(&at)], [1, 2]);
+            assert!(writer.wait_durable_for(2, short).is_none());
+            // What is known already needs no time.
+            writer.wait_durable_for(1, Duration::ZERO).unwrap().unwrap();
+            word.send(is_done).unwrap();
+            let end = writer.wait_durable_for(2, long).unwrap();
+            if is_done {
+                end.unwrap();
+            } else {
+                assert_error(end, REFUSED);
+            }
+        }
+    }
+
     #[test]
     fn a_failed_commit_reaches_every_caller_and_nothing_is_committed_after_it() {
         let temp = Temp::new("failed");
@@ -1975,10 +2053,14 @@ mod tests {
         mark(&tx, &record(1)).unwrap();
         tx.commit().unwrap();
 
-        assert_eq!(writer.durable_seq(), 0);
+        assert_eq!((writer.durable_seq(), writer.replayed()), (0, 0));
         let seqs = replay(&writer, 1..3).recv().unwrap();
         assert_eq!(seqs, [1, 2]);
-        assert_eq!(writer.durable_seq(), 2);
+        assert_eq!((writer.durable_seq(), writer.replayed()), (2, 1));
+        // Who has not seen the replay yet hands nothing over.
+        let late = writer.hand_over_since(0, vec![record(3)]);
+        assert_eq!(late.unwrap_err().to_string(), REPLAYING);
+        assert_eq!(writer.hand_over_since(1, vec![]).unwrap(), 3..3);
         writer.shutdown().unwrap();
         assert_eq!(committed(&temp), [[1, 2]; 2]);
     }

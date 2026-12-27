@@ -7,6 +7,7 @@
 use super::*;
 use crate::engine::{Parts, Records, Starting};
 use crate::market_loop::RunEnded;
+use crate::market_loop::tests::until;
 use crate::player::desk::{OfRun, Trading};
 use crate::player::tests::trades::{
     ONE, SETTLED, played_by_the_player, receipts, story, until_then, usd,
@@ -22,10 +23,11 @@ use intellect_core::market_types::MarketSnapshot;
 use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::{Decision, Gate, Outcome};
 use intellect_core::time::{TsNs, VirtualClock};
-use intellect_core::trading_types::PlatformMode;
+use intellect_core::trading_types::{HaltCause, PlatformMode};
 use serde_json::{from_value, json};
 use std::collections::HashSet;
 use std::sync::LazyLock;
+use std::thread;
 use storage::instance::InstanceLock;
 use storage::sql_for_tests::hold;
 use trading::account::Account;
@@ -158,7 +160,7 @@ fn dry_run(session: Session, until: i64) -> RunResult {
     let registry = Arc::new(Registry::shipped().unwrap());
     let (time, begin) = (Arc::clone(&prepared.time), prepared.time.ts_ns());
     let clock = Arc::clone(&time) as Arc<dyn Clock>;
-    let (jobs, _) = sync_channel(1);
+    let ((jobs, _), (to_notify, _)) = (sync_channel(1), ToNotify::new());
     let to_core = ToCore::default();
     let records = Records::open(
         InstanceLock::take(&dir).unwrap(),
@@ -166,7 +168,7 @@ fn dry_run(session: Session, until: i64) -> RunResult {
         &Starting::of(None),
         &clock,
         Box::new(SeededIds::new(33)),
-        (&jobs, to_core.clone()),
+        (&jobs, &to_notify, to_core.clone()),
         Vec::new(),
     );
     let records = records.unwrap();
@@ -205,8 +207,9 @@ fn dry_run(session: Session, until: i64) -> RunResult {
     let journal = Arc::clone(&records.journal);
     let day = (prepared.into_day(), journal, reader as _);
     let in_force = records.authority.in_force();
-    let is_whole = market_loop::play_through(day, registry, clock, in_force, parts.session);
-    assert!(!is_whole);
+    let (session, modes) = (parts.session, Some(parts.modes));
+    let through = market_loop::play_through(day, registry, clock, in_force, session, modes);
+    assert_eq!(through, Through::EndedEarly);
     to_core.stop();
     core.join().unwrap();
     records.journal.shutdown().unwrap();
@@ -377,9 +380,20 @@ fn a_result_has_every_record_and_says_what_it_was_made_from() {
     assert!(matches!(first.event, Event::ConfigVersionApplied(_)));
     let halts = |it: &Record| matches!(it.event, Event::ModeChanged(ModeChanged::Halted(_)));
     assert!(!BACKTEST.records.iter().any(halts));
-    // The last bar of the day at which something fires closes at 13:34.
-    let (first, last) = (first.ts_ns.0, BACKTEST.records.last().unwrap().ts_ns.0);
-    assert_eq!((last - first) / 60_000_000_000, 4 * 60 + 5);
+    // The last bar of the day at which something fires closes at 13:34. At 14:00 the last trade has
+    // the bars that its study needs.
+    let last = BACKTEST.records.last().unwrap();
+    assert!(matches!(last.event, Event::TradeWindowCaptured(_)));
+    assert_eq!(last.ts_ns.0 - first.ts_ns.0, (4 * 60 + 31) * 60_000_000_000);
+    let windows = BACKTEST.records.iter().filter_map(|it| match &it.event {
+        Event::TradeWindowCaptured(window) => Some(window.trade_id),
+        _ => None,
+    });
+    let trades = BACKTEST.records.iter().filter_map(|it| match &it.event {
+        Event::TradePlanned(planned) => Some(planned.trade_id),
+        _ => None,
+    });
+    assert_eq!(windows.collect::<Vec<_>>(), trades.collect::<Vec<_>>());
     let made = &BACKTEST.made_from;
     let sum = sample().text.trim_end().rsplit(' ').next();
     let shown = serde_json::to_value(made).unwrap();
@@ -424,6 +438,29 @@ fn a_run_whose_records_are_not_all_stored_has_no_result() {
     let expected = "the records of the run are not complete: ";
     assert!(why.starts_with(expected), "{why}");
     drop(held);
+}
+
+/// The commit hangs, the journal is latched for it, and the day goes on. Then the commit is done
+/// after all: every record is there, and some can stand at another moment than in the next run.
+#[test]
+fn a_run_that_did_not_wait_for_a_commit_has_no_result_also_when_it_came_later() {
+    let run = begun();
+    let (time, began) = (Arc::clone(&run.0.2.time), run.0.2.time.ts_ns());
+    let journal = Arc::clone(&run.0.0.journal);
+    run.0.1.modes.halt(HaltCause::JournalAppendFailures);
+    let stored = journal.hand_over(Vec::new()).unwrap().start - 1;
+    journal.wait_durable(stored).unwrap();
+    let held = hold(&run.0.2.dir).unwrap();
+    let frees = thread::spawn(move || {
+        until(|| time.ts_ns().0 > began.0 + 2_000_000_000);
+        assert_eq!(journal.durable_seq(), stored);
+        assert!(journal.hand_over(Vec::new()).unwrap().start > stored + 1);
+        drop(held);
+    });
+    let why = why(finished_while_held(run));
+    frees.join().unwrap();
+    let expected = "the records of the run are not complete: the day did not wait for a commit";
+    assert_eq!(why, expected);
 }
 
 #[test]

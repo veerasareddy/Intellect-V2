@@ -246,6 +246,56 @@ fn t_api_145_topic_safety_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_073_alerts_inbox_headless() -> Result<(), Failure> {
+    contract_suite::t_api_073_alerts_inbox::<Headless>()
+}
+
+#[test]
+fn t_api_074_alerts_ack_headless() -> Result<(), Failure> {
+    contract_suite::t_api_074_alerts_ack::<Headless>()
+}
+
+#[test]
+fn t_api_162_topic_alerts_headless() -> Result<(), Failure> {
+    contract_suite::t_api_162_topic_alerts::<Headless>()
+}
+
+#[test]
+fn t_api_079_health_summary_headless() -> Result<(), Failure> {
+    contract_suite::t_api_079_health_summary::<Headless>()
+}
+
+#[test]
+fn t_api_080_health_invariants_headless() -> Result<(), Failure> {
+    contract_suite::t_api_080_health_invariants::<Headless>()
+}
+
+#[test]
+fn t_api_081_health_latency_headless() -> Result<(), Failure> {
+    contract_suite::t_api_081_health_latency::<Headless>()
+}
+
+#[test]
+fn t_api_082_doctor_run_headless() -> Result<(), Failure> {
+    contract_suite::t_api_082_doctor_run::<Headless>()
+}
+
+#[test]
+fn t_api_083_doctor_report_headless() -> Result<(), Failure> {
+    contract_suite::t_api_083_doctor_report::<Headless>()
+}
+
+#[test]
+fn t_api_163_topic_health_headless() -> Result<(), Failure> {
+    contract_suite::t_api_163_topic_health::<Headless>()
+}
+
+#[test]
+fn t_api_164_topic_latency_headless() -> Result<(), Failure> {
+    contract_suite::t_api_164_topic_latency::<Headless>()
+}
+
+#[test]
 fn t_api_007_system_restart_headless() -> Result<(), Failure> {
     contract_suite::stop::t_api_007_system_restart::<Headless>()
 }

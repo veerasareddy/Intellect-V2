@@ -312,6 +312,13 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 assert_eq!(apply(&engine, 104, &found["draft_hash"]), done(104));
                 json!({"command_id": found["command_id"]})
             }
+            // The changes of the settings have made some.
+            "alerts.ack" => {
+                alerts_are_written(&engine);
+                let inbox = super::send(&engine, &call("alerts.inbox", json!({"before": null})));
+                send(json!({"alert_id": inbox["alerts"][0]["alert_id"]}))
+            }
+            "doctor.run" => send(json!({})),
             "mode.set_dry_run" => send(json!({"environment": "paper", "enabled": true})),
             "mode.set_kill_switch" => {
                 assert_eq!(

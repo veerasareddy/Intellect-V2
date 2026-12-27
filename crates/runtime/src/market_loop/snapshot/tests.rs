@@ -577,6 +577,7 @@ fn snapshot_of(held: &Held) -> MarketSnapshot {
     MarketSnapshot {
         at: books.now,
         instruments: states.collect(),
+        is_day_over: false,
     }
 }
 

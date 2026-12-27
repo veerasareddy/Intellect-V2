@@ -9,8 +9,9 @@ import { kindText, sessionName, stateText } from './words'
 import styles from './Player.module.css'
 
 const UNKNOWN = 'Intellect cannot tell whether a sample day is being played.'
-/** Each page that reads the played day from the engine joins this sentence (33 §5). */
-const EXAMPLES = 'Only Options, and the chart and the chain on Manual, show this day. Other trading figures are examples.'
+/** Every page that reads the played day from the engine, and what of it does (33 §5): the next one is one more word. */
+const SHOWS_THE_DAY = ['Options', 'Trade Story', 'the chart and the chain on Manual']
+const EXAMPLES = `Only ${new Intl.ListFormat('en-US').format(SHOWS_THE_DAY)} show this day. Other trading figures are examples.`
 
 function Loaded({ player, loaded }: { player: Player; loaded: LoadedSession }) {
   return (

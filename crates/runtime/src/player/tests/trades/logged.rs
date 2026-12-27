@@ -3,6 +3,7 @@
 use super::shown::{ask, at_last};
 use super::*;
 use crate::engine::tests::in_the_trades;
+use intellect_core::num::Px;
 use serde_json::Map;
 
 const MINUTE_MS: i64 = 60_000;
@@ -96,7 +97,7 @@ fn without_ids(mut of: Value) -> Value {
         it.remove("trade_id");
     };
     for list in of.as_object_mut().unwrap().values_mut() {
-        for item in list.as_array_mut().unwrap() {
+        for item in list.as_array_mut().into_iter().flatten() {
             let item = item.as_object_mut().unwrap();
             one(item);
             if let Some(decision) = item.get_mut("decision").and_then(Value::as_object_mut) {
@@ -150,6 +151,9 @@ fn t_api_158_and_159_the_sample_day_gives_the_same_tape_and_the_same_decisions_t
             scanner["last_signal"],
             its.first().map_or(Value::Null, |it| it["at"].clone())
         );
+        // In the words of the catalogue, not by its type.
+        let trigger = scanner["trigger"].as_str().unwrap();
+        assert!(["EMA crosses EMA", "Price move in points"].contains(&trigger));
         // Nobody records what a scanner says that no strategy listens to.
         let today = scanner["signals_today"].as_u64();
         assert!(today.is_some() || its.is_empty(), "{id}");
@@ -254,6 +258,14 @@ fn the_statistics_are_those_of_the_receipts(engine: &Engine) -> Value {
 /// `all` is the newest first.
 fn is_filtered(engine: &Engine, all: &[Value]) {
     let list = |request: Value| ask(engine, "decisions.list", request)["decisions"].take();
+    // A full list says whether others follow.
+    for (op, is_cut) in [("decisions.list", true), ("signals.tape", true)] {
+        let more = |limit: usize| ask(engine, op, json!({"limit": limit}))["more"].take();
+        assert_eq!(
+            (more(all.len() - 1), more(all.len())),
+            (json!(is_cut), json!(false))
+        );
+    }
     let approved = list(json!({"outcome": "APPROVED", "limit": 200}));
     let expected: Vec<_> = all
         .iter()
@@ -297,9 +309,32 @@ fn is_told_whole(engine: &Engine, all: &[Value], records: &[Record]) {
         let conditions = detail["signal"].as_array().unwrap();
         assert_eq!(conditions.len(), signal.conditions.len());
         assert_eq!(detail["bars"], signal.bar_count);
+        is_the_market(&detail, decision);
         assert_eq!(
             detail["trace"].as_array().unwrap().len(),
             decision.trace.len()
         );
     }
+}
+
+/// What the page is told of the market and of the strike is what the record holds.
+fn is_the_market(detail: &Value, decision: &Decision) {
+    let Judged::Signal { proposal, .. } = &decision.judged else {
+        panic!("not of a signal");
+    };
+    let Some(proposal) = proposal else {
+        assert_eq!(detail["market"], Value::Null);
+        return;
+    };
+    let (told, market) = (&detail["market"], proposal.market);
+    let text = |px: Option<Px>| json!(px.map(|px| px.to_string()));
+    assert_eq!(told["underlying"], text(market.underlying));
+    assert_eq!(told["bid"], text(market.quote.bid.map(|it| it.value.price)));
+    let delta = market.greeks.and_then(|it| it.value.delta).unwrap();
+    assert_eq!(told["greeks"]["delta"], delta.to_string());
+    let ema = decision.strike.and_then(|it| it.ema_21);
+    assert_eq!(
+        detail["readings"]["ema_21"],
+        json!(ema.map(|it| it.to_string()))
+    );
 }

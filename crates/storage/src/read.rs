@@ -1,6 +1,12 @@
 //! The read side: read-only connections (10 §1) and what other crates read through them. Under the
 //! write-ahead log a reader never blocks the writer.
 
+mod alerts;
+mod faults;
+
+pub use alerts::{AlertedOrder, StoredAlert};
+pub use faults::{Broken, Fault};
+
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
@@ -362,6 +368,8 @@ enum Cause {
     Definitions(rusqlite::Error),
     Journal(rusqlite::Error),
     Trading(rusqlite::Error),
+    Alerts(rusqlite::Error),
+    Books(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
         seq: u64,
@@ -387,6 +395,8 @@ impl fmt::Display for ReadError {
             }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
             Cause::Trading(error) => write!(f, "cannot read the decisions and trades: {error}"),
+            Cause::Alerts(error) => write!(f, "cannot read the alerts: {error}"),
+            Cause::Books(error) => write!(f, "cannot check the books: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
             Cause::NotARecord { seq, error } => write!(
                 f,

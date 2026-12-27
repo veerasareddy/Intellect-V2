@@ -37,7 +37,7 @@ impl Gate<'_> {
 
 /// No strategy version has a live approval, because no command of this build gives one. So each one
 /// runs in Dry Run in the live environment, whatever the switch says (DRY-11).
-fn automated_book(modes: &Modes) -> Book {
+pub(super) fn automated_book(modes: &Modes) -> Book {
     match (modes.environment, modes.dry_run.paper) {
         (Environment::Paper, false) => Book::Paper,
         (Environment::Paper, true) | (Environment::Live, _) => Book::Dry,

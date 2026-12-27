@@ -732,6 +732,7 @@ fn t_api_140_a_run_is_on_paper_and_the_simulator_and_the_modes_of_the_owner_come
         "dry_run": {"paper": true, "live": true},
         "manual_route": {"paper": "SIM", "live": "SIM"},
         "kill_switch": false,
+        "automated_book": "DRY",
     });
     let kill_switch = |engine: &Engine, n, engaged| {
         let body = json!({"engaged": engaged, "confirm": true});
@@ -805,6 +806,8 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     names.sort();
     // The copy of the owner's database is gone.
     let expected = [
+        "alerts",
+        "emergency.log",
         "instance.lock",
         "intellect.db",
         "market.db",
@@ -883,11 +886,13 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     let new = json!({"password": password, "password_again": password});
     let created = send(&engine, &command(1, "owner.create", new));
     assert!(created["recovery_code"].is_string(), "{created}");
-    // Files that no engine of this milestone writes yet.
+    // No run may even read these, so what they hold makes no difference to it.
     fs::write(temp.0.market_db(), "the bars of the owner").unwrap();
-    fs::write(temp.0.path().join("emergency.log"), "the last words").unwrap();
     leaves(&engine, 2, the_load());
     let restart = engine.shutdown_for_restart();
+    let emergency = temp.0.path().join("emergency.log");
+    let laid_out = fs::read(&emergency).unwrap();
+    fs::write(&emergency, "the last words").unwrap();
     let before = content(temp.0.path());
 
     let engine = begin(restart);
@@ -925,7 +930,10 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     assert_eq!(content(temp.0.path()), before);
     until(|| !folder.path().exists());
 
-    // The next start goes on where the owner was. It is not the sign-in of the run.
+    // The next start goes on where the owner was. It is not the sign-in of the run. It reads the
+    // emergency log, so that has to be a whole one again.
+    fs::write(&emergency, laid_out).unwrap();
+    let before = content(temp.0.path());
     let engine = begin(Restart::Normal);
     let normal = send(&engine, &command(9, "player.control", action("PLAY")));
     assert_eq!(code(&normal), "NOT_LOGGED_IN");

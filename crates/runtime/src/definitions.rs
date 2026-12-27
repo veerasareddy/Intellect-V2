@@ -320,6 +320,14 @@ impl Definitions {
         }
     }
 
+    /// The names of the conditions, by their types.
+    pub fn labels(&self) -> BTreeMap<String, String> {
+        let rules = self.rules.catalogue.rules().iter();
+        rules
+            .map(|rule| (rule.rule_type.clone(), rule.label.clone()))
+            .collect()
+    }
+
     /// The templates of this build, each with the definition that was made from it last.
     pub fn templates(&self) -> Vec<StudioTemplate> {
         let shown = self.templates.iter().map(|template| {

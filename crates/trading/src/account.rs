@@ -23,6 +23,7 @@ mod settlement;
 mod shield;
 #[cfg(test)]
 mod tests;
+mod told;
 mod trade;
 mod window;
 
@@ -32,14 +33,16 @@ pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use owner_exit::{LimitAt, Policy};
+pub use protection::LessRisk;
 pub use sell_bound::BoundSource;
 pub use shield::{MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
+pub use told::OpenExit;
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
 use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
-    ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
+    AllocationId, ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
 };
 use intellect_core::definition::StrategyId;
 use intellect_core::enums::{Book, Shield as ShieldKind, Side};
@@ -267,6 +270,9 @@ pub struct Wiring<'a> {
     pub holds_to_settlement: &'a dyn Fn(&StrategyRef) -> bool,
     /// Whether the journal or `emergency.log` takes records now (08 T-FSM-278).
     pub can_record: bool,
+    /// Only `emergency.log` takes records, so a protective sell that still fits keeps its price
+    /// unless a rule lowers it (10 §2).
+    pub only_less_risk: bool,
     pub waits: Waits,
 }
 
@@ -406,6 +412,11 @@ impl Restored {
         &self.without_a_timeout
     }
 
+    /// As the records tell it, before the first step.
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
     /// Where this build works out something else than the records say. The account goes on with the
     /// quantities of the executions and with the money of the records.
     pub fn differences(&self) -> &[Difference] {
@@ -479,7 +490,7 @@ impl Account {
             trades.read(&record, &orders)?;
             protection.replay(&record);
             shields.replay(&record);
-            ladder.replay(&record);
+            ladder.replay(&record, &orders);
         }
         let (trades, differences) = trades.done();
         let without_a_timeout =
@@ -519,6 +530,19 @@ impl Account {
             let strategy = self.trades.strategy_of(made.trade_id);
             (made.order_id, strategy.map(|own| &own.id))
         })
+    }
+
+    /// What makes the end or the change of this protective sell less risk now. `None`: nothing does,
+    /// and `emergency.log` does not take its record (10 §2).
+    pub fn why_replaced(&self, order_id: OrderId) -> Option<LessRisk> {
+        let order = self.orders.get(order_id)?;
+        let newest = self.trades.chain(order.created().trade_id).last()?;
+        protection::why_replaced(order, self.trades.ledger.get(*newest)?, &self.trades)
+    }
+
+    /// The shares whose last record says that a flatten of the owner stands.
+    pub fn flattening(&self) -> impl Iterator<Item = &AllocationId> {
+        self.protection.flattening()
     }
 
     /// The last exit of a trade, also after its end. After a restart only what the owner has ordered
@@ -682,6 +706,12 @@ impl Account {
         let counted = turn.step.records.len();
         self.trades.follow(&mut self.orders, turn)?;
         let Self { orders, trades, .. } = self;
+        orders.say_no_old_word(|trade_id| {
+            let newest = trades.chain(trade_id).last()?;
+            let exit = trades.exits.get(newest);
+            let flattens = exit.is_some_and(|exit| exit.exits.flatten);
+            Some((trades.ledger.get(*newest)?.management, flattens))
+        });
         // The shields come first: they start an exit, or say where a target is.
         let ladder = &mut self.ladder;
         let by_a_shield = self.shields.follow(ladder, orders, trades, turn)?;

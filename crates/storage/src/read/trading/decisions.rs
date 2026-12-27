@@ -4,16 +4,21 @@
 //! these answers. An id of a Decision begins with the time of its signal, so the order of the ids is
 //! that of the time.
 
-use super::{Moment, ReadError, ReasonRow, TradeId, canonical_text, first_id, id, ts, word, wrong};
+use super::super::by_key;
+use super::{
+    Moment, ReadError, ReasonRow, TradeId, canonical_text, first_id, id, records, ts, word, wrong,
+};
 use intellect_core::contract::ContractId;
 use intellect_core::definition::{DefinitionVersion, ScannerId};
 use intellect_core::enums::{Book, DefinitionState, VogOutcome};
-use intellect_core::id::DecisionId;
+use intellect_core::event::{Event, Record};
+use intellect_core::id::{DecisionId, IdempotencyKey};
 use intellect_core::num::Px;
 use intellect_core::rule::{LookAt, TimeFrame};
 use intellect_core::scope::InstrumentId;
 use intellect_core::signal_types::{
-    Gate, GroupKind, ScannerRef, SignalOn, Stamp, StrategyRef, Verdict,
+    EntryMarket, Gate, GroupKind, Judged, ScannerRef, SignalOn, Stamp, StrategyRef, StrikeState,
+    Verdict,
 };
 use intellect_core::time::TsNs;
 use rusqlite::{Row, params};
@@ -43,6 +48,8 @@ pub struct DecisionRow {
     pub strategy: Option<StrategyRef>,
     pub instrument: InstrumentId,
     pub contract: Option<ContractId>,
+    /// `None`: no strike was chosen.
+    pub strike: Option<StrikeState>,
     pub outcome: String,
     pub judged: JudgedRow,
     pub trace: Vec<Stamp>,
@@ -115,7 +122,8 @@ pub struct ScannerRow {
 }
 
 const DECISIONS: &str = "SELECT decision_id, ts_ns, book, scanner_id, scanner_version, \
-     strategy_id, strategy_version, instrument, contract_id, outcome, gates_json, trace_json \
+     strategy_id, strategy_version, instrument, contract_id, outcome, gates_json, trace_json, \
+     strike_json \
      FROM decisions";
 
 impl Moment<'_> {
@@ -123,7 +131,7 @@ impl Moment<'_> {
     pub fn decisions(
         &self,
         asked: &DecisionsAsked,
-        limit: u32,
+        limit: usize,
     ) -> Result<Vec<DecisionRow>, ReadError> {
         let sql = format!(
             "{DECISIONS} WHERE (?1 IS NULL OR decision_id < ?1) \
@@ -148,6 +156,27 @@ impl Moment<'_> {
         Ok(self.with_their_trades(found)?.pop())
     }
 
+    /// What the market looked like when it was decided. No table has it, so this reads the record.
+    /// `None`: the signal pipeline ended it, or there is no such Decision.
+    pub fn market_of(&self, decision_id: &DecisionId) -> Result<Option<EntryMarket>, ReadError> {
+        let key = IdempotencyKey::of(decision_id.as_bytes());
+        let found = records(&self.0, &by_key(), [key.as_bytes()])?.pop();
+        let Some((
+            _,
+            Record {
+                event: Event::DecisionRecorded(decision),
+                ..
+            },
+        )) = found
+        else {
+            return Ok(None);
+        };
+        Ok(match decision.judged {
+            Judged::Signal { proposal, .. } => proposal.map(|it| it.market),
+            Judged::Manual(ticket) => Some(ticket.market),
+        })
+    }
+
     /// The first trade of each. A late fill can have opened another one after it (09 §3).
     fn with_their_trades(&self, mut rows: Vec<DecisionRow>) -> Result<Vec<DecisionRow>, ReadError> {
         let ids = rows
@@ -165,6 +194,13 @@ impl Moment<'_> {
             row.trade_id = trades.get(row.decision_id.as_bytes()).copied();
         }
         Ok(rows)
+    }
+
+    /// What a version of a scanner says.
+    pub fn scanner_body(&self, scanner: &ScannerRef) -> Result<Option<String>, ReadError> {
+        let sql = "SELECT body_json FROM definition_versions WHERE id = ?1 AND version = ?2";
+        let values = params![scanner.id.to_string(), scanner.version.get()];
+        Ok(self.all(sql, values, |row| row.get(0))?.pop())
     }
 
     /// By their names. The signals are counted from this time on.
@@ -199,6 +235,8 @@ fn decision(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
     let scanner = super::definition(row, 3)?;
     let strategy = super::definition(row, 5)?;
     let of = |(id, version): (_, DefinitionVersion)| ScannerRef { id, version };
+    let strike: Option<String> = row.get(12)?;
+    let strike = strike.map(|text| serde_json::from_str(&text)).transpose();
     Ok(DecisionRow {
         decision_id: id(row, 0, DecisionId::from_bytes)?,
         at: TsNs(row.get(1)?),
@@ -210,11 +248,12 @@ fn decision(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
         outcome: row.get(9)?,
         judged: read_json(row, 10)?,
         trace: read_json(row, 11)?,
+        strike: strike.map_err(|error| wrong(12, error))?,
         trade_id: None,
     })
 }
 
-fn read_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
+pub(super) fn read_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
     let text: String = row.get(column)?;
     serde_json::from_str(&text).map_err(|error| wrong(column, error))
 }

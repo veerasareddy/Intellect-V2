@@ -50,8 +50,9 @@ pub struct Difference {
 pub(in crate::account) struct Replay<'a> {
     lent: &'a Lent<'a>,
     trades: Trades,
-    /// The plan of a trade, until its order says in which contract it is.
-    planned: Option<TradePlanned>,
+    /// The plans of trades whose order has not said yet in which contract they are. The record of an
+    /// order that never left can have been lost with its commit, and then its plan stays here.
+    planned: Vec<TradePlanned>,
     /// The trades that only hold delivered shares.
     of_shares: Vec<TradeId>,
     /// The sells with whose cancel the owner has taken a position over.
@@ -76,7 +77,7 @@ impl<'a> Replay<'a> {
         Self {
             lent,
             trades: Trades::default(),
-            planned: None,
+            planned: Vec::new(),
             of_shares: Vec::new(),
             taken_over: HashSet::new(),
             expected: Vec::new(),
@@ -98,7 +99,7 @@ impl<'a> Replay<'a> {
             Event::LedgerEntryPosted(entry) if entry.trade_id.is_none() => return Ok(()),
             // No fact did it: somebody else manages the position from here on.
             Event::AllocationChanged(changed) if changed.execution.is_none() => {
-                let worked_out = self.managed(changed.allocation.trade_id, changed.management);
+                let worked_out = self.managed(changed);
                 self.compare(id, Some(&record.event), worked_out);
                 return Ok(());
             }
@@ -113,7 +114,7 @@ impl<'a> Replay<'a> {
                 if planned.source == TradeSource::External && planned.continuation_of.is_none() =>
             {
                 self.of_shares.push(planned.trade_id);
-                self.planned = Some(planned.clone());
+                self.planned.push(planned.clone());
                 return Ok(());
             }
             Event::TradeStateChanged(changed) if self.of_shares.contains(&changed.trade_id) => {
@@ -129,8 +130,10 @@ impl<'a> Replay<'a> {
                 let is_known = self.trades.go_on(planned.clone()).is_some();
                 return is_known.then_some(()).ok_or(RestoreError::NoSuchTrade(id));
             }
-            Event::TradePlanned(planned) => self.planned = Some(planned.clone()),
+            Event::TradePlanned(planned) => self.planned.push(planned.clone()),
             Event::OrderCreated(created) => return self.ordered(created, id),
+            // Without an order it has bought nothing.
+            Event::TradeStateChanged(changed) if self.has_no_order(changed.trade_id) => {}
             Event::TradeStateChanged(changed) => {
                 let (trade, ledger) = self.trade(changed.trade_id, id)?;
                 trade.stand(changed.state.clone(), record.ts_ns, ledger);
@@ -188,8 +191,9 @@ impl<'a> Replay<'a> {
 
     /// The first order of a trade says in which contract it is.
     fn ordered(&mut self, created: &OrderCreated, record: EventId) -> Result<(), RestoreError> {
-        let is_its = |planned: &mut TradePlanned| planned.trade_id == created.trade_id;
-        if let Some(planned) = self.planned.take_if(is_its) {
+        let is_its = |planned: &TradePlanned| planned.trade_id == created.trade_id;
+        if let Some(at) = self.planned.iter().position(is_its) {
+            let planned = self.planned.remove(at);
             self.of_shares
                 .retain(|trade_id| *trade_id != planned.trade_id);
             let contract = &created.contract;
@@ -201,10 +205,21 @@ impl<'a> Replay<'a> {
         Ok(())
     }
 
-    fn managed(&mut self, trade_id: TradeId, management: Management) -> Option<Event> {
+    fn has_no_order(&self, trade_id: TradeId) -> bool {
+        self.planned.iter().any(|it| it.trade_id == trade_id)
+    }
+
+    /// Of the owner's takeover only the word counts. Out of `emergency.log` its quantities can rest
+    /// on fills that no record has yet (10 §2, ADR-0057).
+    fn managed(&mut self, recorded: &AllocationChanged) -> Option<Event> {
         self.nothing_follows();
-        let share = self.trades.ledger.get_mut(trade_id)?;
-        Some(Event::AllocationChanged(share.is_managed_by(management)))
+        let share = self.trades.ledger.get_mut(recorded.allocation.trade_id)?;
+        let worked_out = share.is_managed_by(recorded.management);
+        let is_a_takeover = matches!(recorded.management, Management::UserManaged { .. });
+        Some(Event::AllocationChanged(match is_a_takeover {
+            true => recorded.clone(),
+            false => worked_out,
+        }))
     }
 
     /// The cancel with which the owner has taken a position over says the policy too: it is the

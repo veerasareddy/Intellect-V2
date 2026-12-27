@@ -4,7 +4,7 @@ use crate::projection::testing::trading::{
     order_fill, order_id, planned, px, receipt, state, trade_id, usd, with_order,
 };
 use crate::projection::testing::{self, Db};
-use intellect_core::event::{Event, ExecutionConfirmed, TradePlanned};
+use intellect_core::event::{Event, ExecutionConfirmed, TradePlanned, TradeWindowCaptured};
 use intellect_core::reason::ReasonCode;
 use intellect_core::scope::UnderlyingId;
 use intellect_core::time::MonoNs;
@@ -657,6 +657,41 @@ fn the_window_the_strike_check_and_the_names_are_read() {
     assert_eq!(names.values().collect::<Vec<_>>(), ["Calls"]);
 }
 
+/// 10 §3c: a trade gets its window once, when it is final, and a spread has no study.
+#[test]
+fn a_final_trade_waits_for_its_window_until_it_has_one() {
+    let mut db = with_trades([0x13, 0x12, 0x14, 0x15]);
+    let ends = |number: u64, state: &str, structure: &str| {
+        let id = canonical_text(trade_of(number).as_bytes());
+        format!(
+            "UPDATE trades SET state = '{state}', structure = '{structure}' WHERE trade_id = '{id}'"
+        )
+    };
+    change(&db, &ends(0x12, "CLOSED_FINAL", "SINGLE"));
+    change(&db, &ends(0x13, "CLOSED_FINAL", "SINGLE"));
+    change(&db, &ends(0x14, "EXPIRY_PENDING_SETTLEMENT", "SINGLE"));
+    change(&db, &ends(0x15, "CLOSED_FINAL", "VERTICAL"));
+    let waiting = |db: Db| {
+        let mut reader = Reader(db.db);
+        let waiting = reader.moment().unwrap().without_window().unwrap();
+        (waiting, reader.0)
+    };
+    let seq = db.seq;
+    let (found, connection) = waiting(db);
+    assert_eq!(found, [trade_of(0x12), trade_of(0x13)]);
+    db = Db {
+        db: connection,
+        seq,
+    };
+    let captured = Event::TradeWindowCaptured(TradeWindowCaptured {
+        trade_id: trade_of(0x12),
+        instrument_bars: StudyBars::of(&[]),
+        option_bars: StudyBars::of(&[]),
+    });
+    db.apply(captured).unwrap();
+    assert_eq!(waiting(db).0, [trade_of(0x13)]);
+}
+
 /// 09 §2: a gain is a credit and a fee is a debit. What a purchase books is no result.
 #[test]
 fn the_result_of_an_account_is_its_gains_less_its_fees() {
@@ -745,4 +780,42 @@ fn an_answer_reads_all_its_tables_at_one_moment() {
     assert_eq!(count(&reader.moment().unwrap()), 1);
     drop((reader, writer));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// REQ-CFG-009 and -010: what was in force at the decision, and every change since.
+#[test]
+fn t_api_044_a_trade_has_its_config_receipt_with_the_changes_after_the_decision() {
+    let db = with_order();
+    change(
+        &db,
+        "UPDATE config_receipts SET adjustments_json = json_insert(adjustments_json, '$[#]', \
+         json('{\"field\":\"target_px\",\"configured\":\"4.12\",\"applied\":\"4.20\",\
+         \"reason_code\":\"ADJUSTED_TO_TICK\"}'))",
+    );
+    let receipt = read(db, |it| it.config_receipt(&trade_id())).unwrap();
+    assert_eq!(receipt.config_version, 43);
+    assert_eq!(receipt.config_hash.len(), 64);
+    let capital = &receipt.resolved["risk_capital"];
+    assert_eq!(
+        (&capital.value, capital.source.as_str()),
+        (&serde_json::json!("5000.00"), "account equity")
+    );
+    assert_eq!(receipt.waiting, ["instrument.SPX.strike_window"]);
+    let changed: Vec<_> = receipt
+        .adjustments
+        .iter()
+        .map(|it| {
+            (
+                it.field.as_str(),
+                it.configured.as_str().unwrap(),
+                it.reason_code,
+            )
+        })
+        .collect();
+    let expected = [
+        ("target_pct", "0.25", ReasonCode::OutOfScope),
+        ("target_px", "4.12", ReasonCode::AdjustedToTick),
+    ];
+    assert_eq!(changed, expected);
+    assert!(read(with_order(), |it| it.config_receipt(&trade_of(0x77))).is_none());
 }

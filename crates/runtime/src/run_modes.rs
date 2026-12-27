@@ -10,8 +10,9 @@
 pub(crate) mod tests;
 
 use crate::engine::{self, Begun};
-use crate::market_loop;
 use crate::market_loop::day::Bars;
+use crate::market_loop::{self, Through};
+use crate::notify::ToNotify;
 use crate::player::{NotLoaded, Prepared, RunNote, Session};
 use api::envelope::Refusal;
 use api::types::market::StartCapital;
@@ -60,9 +61,9 @@ fn run(session: Session, start_capital: StartCapital) -> Result<RunResult, Backt
 fn begin(prepared: Prepared, bars: Bars) -> Result<(Begun, Arc<Registry>), Why> {
     let registry = Arc::new(Registry::shipped().map_err(Why::Registry)?);
     let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;
-    // No page waits for a record.
-    let (jobs, _) = sync_channel(1);
-    let begun = engine::begin(prepared, bars, &jobs, &clock, &registry);
+    // No page waits for a record, and nobody is there to be alerted.
+    let ((jobs, _), (to_notify, _)) = (sync_channel(1), ToNotify::new());
+    let begun = engine::begin(prepared, bars, (&jobs, &to_notify), &clock, &registry);
     Ok((begun.map_err(Why::NotBegun)?, registry))
 }
 
@@ -75,13 +76,15 @@ fn finish(begun: Begun, registry: Arc<Registry>) -> Result<RunResult, BacktestEr
     let (journal, in_force) = (Arc::clone(&records.journal), records.authority.in_force());
     let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;
     let day = (prepared.into_day(), Arc::clone(&journal), reader);
-    let is_whole = market_loop::play_through(day, registry, clock, in_force, parts.session);
+    let (session, modes) = (parts.session, Some(parts.modes));
+    let through = market_loop::play_through(day, registry, clock, in_force, session, modes);
     // First, because a run with a failed journal goes on to the end of its day in HALTED.
     journal.shutdown().map_err(Why::Journal)?;
-    if !is_whole {
-        return Err(Why::EndedEarly.into());
+    match through {
+        Through::Whole => RunResult::read(&dir),
+        Through::EndedEarly => Err(Why::EndedEarly.into()),
+        Through::NotStored => Err(Why::NotStored.into()),
     }
-    RunResult::read(&dir)
 }
 
 impl RunResult {
@@ -108,6 +111,8 @@ enum Why {
     EndedEarly,
     /// Not everything that was decided is in the records.
     Journal(JournalError),
+    /// The day went on while a commit hung, and that commit came too late.
+    NotStored,
     NoNote(io::Error),
     NotOpened(OpenError),
     NotRead(ReadError),
@@ -123,11 +128,13 @@ impl fmt::Display for BacktestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let begin = "the run cannot begin";
         let records = "the records of the run cannot be read";
+        let not_complete = "the records of the run are not complete";
         match &self.0 {
             Why::Registry(error) => write!(f, "{begin}: {error}"),
             Why::NotBegun(error) => write!(f, "{begin}: {error}"),
             Why::EndedEarly => f.write_str("the run ended before its session did"),
-            Why::Journal(error) => write!(f, "the records of the run are not complete: {error}"),
+            Why::Journal(error) => write!(f, "{not_complete}: {error}"),
+            Why::NotStored => write!(f, "{not_complete}: the day did not wait for a commit"),
             Why::NoNote(error) => write!(f, "what the run was made from cannot be read: {error}"),
             Why::NotOpened(error) => write!(f, "{records}: {error}"),
             Why::NotRead(error) => write!(f, "{records}: {error}"),

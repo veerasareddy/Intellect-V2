@@ -1,2 +1,6 @@
 .list { margin: 0; padding: 0; list-style: none; }
+.folded { margin: 0 0 10px; }
+.folded > summary { cursor: pointer; padding: 6px 0 6px 40px; font: 600 12px var(--font-ui); color: var(--text-muted); }
+.folded > summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.folded > .list { margin-top: 8px; }
 .none { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }

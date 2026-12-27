@@ -168,6 +168,13 @@ impl Owner {
         (owner, words)
     }
 
+    /// Whether the store takes, gives back and deletes an item (25 §9). It can wait for a person.
+    pub fn check_store(&self) -> Result<(), StoreError> {
+        let answer = self.sign_in().calls.check()?;
+        let answer = answer.recv_timeout(self.store.patience());
+        answer.unwrap_or(Err(StoreError::NoAnswer))
+    }
+
     /// Ends the thread that watches the store. It waits for nothing.
     pub fn stop(&self) {
         self.tell(Word::Stop);

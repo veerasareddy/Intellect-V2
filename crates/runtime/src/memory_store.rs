@@ -21,4 +21,10 @@ impl SecretStore for MemoryStore {
         items.insert(name.to_owned(), item.text().to_owned());
         Ok(())
     }
+
+    fn delete(&self, name: &str) -> Result<(), StoreError> {
+        let mut items = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        items.remove(name);
+        Ok(())
+    }
 }

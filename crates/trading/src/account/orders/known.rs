@@ -419,6 +419,11 @@ impl Known {
         self.0.raised = None;
     }
 
+    /// The record of the cancel that said the wish is not kept.
+    pub(super) const fn wish_has_no_record(&mut self) {
+        self.0.wish = None;
+    }
+
     /// The same for one that the venue may have taken: what it raised counts on.
     #[cfg(test)]
     pub(super) const fn change_is_gone(&mut self) {

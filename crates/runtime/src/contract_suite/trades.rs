@@ -96,7 +96,7 @@ pub fn t_api_042_trades_list<T: Transport>() -> Result<(), Failure> {
     for request in [json!({}), every] {
         same(
             &page.request("trades.list", request)?,
-            json!({"trades": []}),
+            json!({"trades": [], "more": false}),
         )?;
     }
     for wrong in [
@@ -148,7 +148,7 @@ pub fn t_api_153_topic_protection<T: Transport>() -> Result<(), Failure> {
 }
 
 pub fn t_api_154_topic_trades<T: Transport>() -> Result<(), Failure> {
-    is_silent::<T>("t-api-154", "trades", json!({"trades": []}))
+    is_silent::<T>("t-api-154", "trades", json!({"trades": [], "more": false}))
 }
 
 pub fn t_api_155_topic_receipts<T: Transport>() -> Result<(), Failure> {

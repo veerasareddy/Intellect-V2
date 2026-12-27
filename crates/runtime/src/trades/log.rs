@@ -14,7 +14,7 @@ use api::types::text::NoFields;
 use intellect_core::id::{DecisionId, canonical_text};
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::TsNs;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use storage::read::trading::Moment;
 
@@ -38,11 +38,12 @@ pub(super) struct LogMessages {
 impl LogMessages {
     pub(super) fn of(
         logged: &Logged,
+        labels: &BTreeMap<String, String>,
         around: &super::Surroundings<'_>,
     ) -> Result<Self, TradesError> {
         Ok(Self {
             decisions: logged.decisions(around)?,
-            scanners: logged.scanners(around),
+            scanners: logged.scanners(labels, around),
             tape: logged.tape(around)?,
         })
     }
@@ -126,7 +127,7 @@ impl Trades {
         let now = self.from.clock.ts_ns();
         let [midnight, _] = self.day_at(now).unwrap_or([now, now]);
         let logged = self.logged(|moment| Logged::of_scanners(moment, midnight))?;
-        Ok(logged.scanners(&self.around(now)))
+        Ok(logged.scanners(&self.from.labels, &self.around(now)))
     }
 
     /// `signals.tape`.

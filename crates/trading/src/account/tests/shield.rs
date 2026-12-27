@@ -75,7 +75,7 @@ pub(super) fn day(_: u64, _: Kind) -> ShieldSettings {
     }
 }
 
-fn with_extension_loss(version: u64, kind: Kind) -> ShieldSettings {
+pub(super) fn with_extension_loss(version: u64, kind: Kind) -> ShieldSettings {
     ShieldSettings {
         extension_loss: Some(percent(8)),
         ..day(version, kind)
@@ -89,7 +89,7 @@ fn without_extension(version: u64, kind: Kind) -> ShieldSettings {
     }
 }
 
-fn with_breakeven(version: u64, kind: Kind) -> ShieldSettings {
+pub(super) fn with_breakeven(version: u64, kind: Kind) -> ShieldSettings {
     ShieldSettings {
         max_hold_action: MaxHoldAction::BreakevenPlus,
         ..day(version, kind)
@@ -179,7 +179,7 @@ fn exit(trade: &Leaving) -> Option<(StopExit, bool)> {
 }
 
 /// The old target ends, and the new one works.
-fn target_moves(trade: &mut Leaving, number: usize) -> Vec<String> {
+pub(super) fn target_moves(trade: &mut Leaving, number: usize) -> Vec<String> {
     assert_eq!(trade.leaves(), NOTHING);
     let placed = trade.is_cancelled(number, 0);
     trade.arrives(number + 1);
@@ -1421,6 +1421,12 @@ fn t_fsm_272_an_old_rung_stays_until_every_stop_rule_is_judged() {
     let mut ageless = trade.copy();
     ageless.desk.market_time = |_, _| None;
     assert_eq!(ageless.bids(49), NOTHING);
+
+    // Only `emergency.log` takes records, and not this one (10 §2). It works on, and a stop has it.
+    let mut unrecorded = trade.copy();
+    unrecorded.desk.only_less_risk = true;
+    assert_eq!(unrecorded.bids(49), NOTHING);
+    assert_eq!(unrecorded.bids(48), takes_over);
 
     // No rule asks for it any more.
     assert_eq!(trade.bids(49), ["cancel 3 REPLACEMENT"]);

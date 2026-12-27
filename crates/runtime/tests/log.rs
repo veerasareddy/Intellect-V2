@@ -269,9 +269,17 @@ mod tests {
         let clock = clock();
         let mut expected = "before\n".to_owned();
         let mut logged = |lines: &str| {
-            expected.push_str(lines);
-            let found = fs::read_to_string(&file).unwrap();
-            assert_eq!(without_the_market(&found), expected);
+            let mut lines: Vec<_> = lines.split_inclusive('\n').collect();
+            let found = without_the_market(&fs::read_to_string(&file).unwrap());
+            // Who looks first at a journal that has failed halts the platform, so this line can
+            // stand before that of the command.
+            if lines.iter().any(|line| line.contains("the platform halts")) {
+                let new = found.strip_prefix(expected.as_str()).unwrap();
+                let place = |line: &&str| new.find(*line);
+                lines.sort_by_key(place);
+            }
+            expected.extend(lines);
+            assert_eq!(found, expected);
         };
 
         log::start(&dir, Arc::clone(&clock) as _).unwrap();

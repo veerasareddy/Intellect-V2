@@ -84,6 +84,7 @@ fn nobody_knows_the_market_when_its_reader_has_ended() {
     let snapshot = Arc::new(MarketSnapshot {
         at: TsNs(NOW),
         instruments: Vec::new(),
+        is_day_over: false,
     });
     assert!(shown.take(Arc::clone(&snapshot), Vec::new()).is_ok());
     assert!(Arc::ptr_eq(&market.get().unwrap(), &snapshot));

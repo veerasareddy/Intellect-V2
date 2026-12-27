@@ -3,7 +3,7 @@
 //! One function for each event. The journal writer calls it in the transaction of the record, and a
 //! rebuild calls the same one after it has copied the row.
 
-mod alerts;
+pub(crate) mod alerts;
 mod config;
 mod decisions;
 mod definitions;

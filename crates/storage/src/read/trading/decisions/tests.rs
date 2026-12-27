@@ -30,7 +30,7 @@ fn three() -> Db {
     db
 }
 
-fn asked(db: Db, asked: DecisionsAsked, limit: u32) -> Vec<DecisionId> {
+fn asked(db: Db, asked: DecisionsAsked, limit: usize) -> Vec<DecisionId> {
     let rows = read(db, |it| it.decisions(&asked, limit));
     rows.iter().map(|row| row.decision_id).collect()
 }
@@ -229,6 +229,14 @@ fn t_api_054_a_scanner_has_its_last_signal_and_each_signal_counts_once() {
         assert_eq!(row.last_signal, Some(TsNs(200)));
         assert_eq!(row.signals_since, expected);
         assert!(row.is_heard);
+        // The version that is applied is the one that the board shows, and there is no later one.
+        let of = |version| {
+            let version = DefinitionVersion::new(version).unwrap();
+            let id = row.id.clone();
+            it.scanner_body(&ScannerRef { id, version }).unwrap()
+        };
+        assert_eq!(of(1).as_ref(), Some(&row.body));
+        assert_eq!(of(9), None);
     }
 }
 
@@ -256,4 +264,39 @@ fn only_a_scanner_that_was_applied_is_there_and_it_says_whether_it_is_heard() {
     ] {
         assert_eq!(rows(steps[..count].to_vec()), expected, "{count}");
     }
+}
+
+#[test]
+fn t_api_056_the_market_of_a_decision_is_that_of_its_record() {
+    // Each record under the key that the engine gives it.
+    let kept = || {
+        let mut db = Db::new();
+        for (event, number) in testing::decisions().into_iter().zip(3..) {
+            let mut record = db.next(event);
+            record.idempotency_key = IdempotencyKey::of(&testing::id(number));
+            db.apply_record(record).unwrap();
+        }
+        db
+    };
+    let market = |number| read(kept(), |it| it.market_of(&decision_id(number)));
+    let of_owner = market(5).unwrap();
+    assert_eq!(of_owner.at, TsNs(110));
+    assert_eq!(of_owner.underlying, Some(Px::from_micros(610_250_000)));
+    // The signal pipeline ended the one, and nobody knows the other.
+    assert!(market(4).is_none() && market(9).is_none());
+}
+
+#[test]
+fn t_api_055_a_decision_says_how_its_strike_stood() {
+    let strike = |number| {
+        read(three(), |it| it.decision(&decision_id(number)))
+            .unwrap()
+            .strike
+    };
+    let of_strike = strike(3).unwrap();
+    assert_eq!(of_strike.ema_8.unwrap().millionths(), 4_100_001);
+    assert_eq!(of_strike.moxy_up, Some(false));
+    assert_eq!(of_strike.moxy_above_zero, None);
+    assert_eq!(of_strike.candles.unwrap().of, 3);
+    assert!(strike(4).is_none());
 }

@@ -7,6 +7,7 @@
 //! and bars never see the clock of the computer. Only the driver knows how much time has gone by.
 
 mod books;
+mod capture;
 mod chart;
 pub(crate) mod day;
 mod needed;
@@ -21,6 +22,8 @@ pub(crate) mod tests;
 
 use crate::config_authority::InForce;
 use crate::engine::{Job, Owned, Subscription, ToThread};
+use crate::health::FeedNow;
+use crate::mode_controller::ModeController;
 use crate::owner::session::SharedSession;
 use crate::player::{Loaded, Prepared, SEED};
 use adapters::feed::Next;
@@ -37,16 +40,18 @@ use api::types::market::{
 use api::types::system::ReadinessItem;
 use api::types::text::{NoFields, Text, Word};
 use books::Books;
+use capture::Captures;
 use chart::Chart;
 use day::{Bars, Scratch, ToPlay};
 use intellect_core::config::LANE_VOG_MIN_BARS;
 use intellect_core::event::{Event, Record, Stream};
-use intellect_core::id::{EventId, IdempotencyKey, SeededIds};
-use intellect_core::market_types::{FeedEvent, FeedMessage, FeedQualityChanged, SeriesKey};
+use intellect_core::id::{EventId, IdempotencyKey, SeededIds, TradeId, canonical_text};
+use intellect_core::market_types::{FeedEvent, FeedMessage, SeriesKey};
 use intellect_core::num::Pct;
 use intellect_core::reason::Reason;
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
+use intellect_core::trading_types::HaltCause;
 use market::bars::BarLimits;
 use market::quotes::FeedLimits;
 use market::registry::Registry;
@@ -59,6 +64,7 @@ use std::io;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -126,6 +132,34 @@ pub(crate) struct Market {
     /// `None` without a loaded session, and after a fault. Then nothing is known and every feed is
     /// down.
     run: Option<Run>,
+    gives_up: GivesUp,
+}
+
+/// When nobody waits any more for a commit of the run. A preview has nobody who says it.
+#[derive(Default)]
+struct GivesUp {
+    modes: Option<ModeController>,
+    is_ending: Arc<AtomicBool>,
+}
+
+impl GivesUp {
+    /// The engine ends, or the journal is known to hang or to have failed.
+    fn is_so(&self) -> bool {
+        let of_the_journal = |(cause, _)| cause == HaltCause::JournalAppendFailures;
+        let mut latched = self.modes.iter().flat_map(ModeController::latched);
+        self.is_ending.load(Ordering::SeqCst) || latched.any(of_the_journal)
+    }
+}
+
+/// How far the day of a backtest or of a preview came.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Through {
+    Whole,
+    /// The reader has ended before the day did.
+    EndedEarly,
+    /// It went on without the commit of something that was decided. Also when that came later, the
+    /// records are not those of another run of this day.
+    NotStored,
 }
 
 /// The session that is loaded, and how it goes on. A fault of the run does not end it: only a
@@ -153,8 +187,11 @@ struct Run {
     time: Arc<VirtualClock>,
     /// The last message of the day has been taken in.
     is_over: bool,
+    /// Every wait for the commits of the run has ended well. After one that did not nobody waits.
+    is_stored: bool,
     store: Store,
     records: Records,
+    captures: Captures,
     /// Behind all that writes in it.
     _folder: Arc<Scratch>,
 }
@@ -185,10 +222,17 @@ pub(crate) struct Threads {
     ended: Receiver<Infallible>,
     /// The first panic after which the market thread went on.
     panics: Receiver<Panic>,
+    is_ending: Arc<AtomicBool>,
 }
 
 type Panic = Box<dyn Any + Send>;
-type Played = (Prepared, Bars, Arc<JournalWriter>, Box<dyn Reader>);
+type Played = (
+    Prepared,
+    Bars,
+    Arc<JournalWriter>,
+    Box<dyn Reader>,
+    Option<ModeController>,
+);
 
 /// Starts the market thread, and for a session that was loaded the writer of its bars. The first
 /// job is the first moment of the day, so every answer has it. `Reader` judges what the day shows.
@@ -205,8 +249,11 @@ pub(crate) fn start(
     let (told, panics) = sync_channel(1);
     let mut store = None;
     let mut reader = None;
-    if let Some((prepared, bars, journal, signals)) = session_to_play {
+    let mut gives_up = GivesUp::default();
+    let is_ending = Arc::clone(&gives_up.is_ending);
+    if let Some((prepared, bars, journal, signals, modes)) = session_to_play {
         reader = Some(signals);
+        gives_up.modes = modes;
         let (to_store, writes) = Store::new();
         let alive = alive.clone();
         let load: Job<Market> = Box::new(|market| market.load(prepared, to_store, journal));
@@ -224,6 +271,7 @@ pub(crate) fn start(
     }
     let mut market = Market::new(reader, registry, clock, in_force, session);
     market.not_loaded = not_loaded;
+    market.gives_up = gives_up;
     let threads = Threads {
         market: thread::Builder::new()
             .name("market".to_owned())
@@ -234,12 +282,13 @@ pub(crate) fn start(
         store,
         ended,
         panics,
+        is_ending,
     };
     Ok((ToThread::new(jobs), threads))
 }
 
 /// Plays the whole day of a backtest or of a preview on the thread of the caller, as fast as it goes
-/// (33 §4), and ends all that read it. `false`: the reader has ended before the day did.
+/// (33 §4), and ends all that read it. `modes` are those of the run, if it has any.
 ///
 /// Nobody reads the bars of a run later, and no page shows them here, so they are not written.
 pub(crate) fn play_through(
@@ -248,17 +297,29 @@ pub(crate) fn play_through(
     clock: Arc<dyn Clock>,
     in_force: InForce,
     session: SharedSession,
-) -> bool {
+    modes: Option<ModeController>,
+) -> Through {
     let mut market = Market::new(Some(reader), registry, clock, in_force, session);
+    market.gives_up.modes = modes;
     let (nowhere, _) = Store::new();
     market.begin(day, nowhere, journal);
     while market.run.as_ref().is_some_and(|run| !run.is_over) {
         market.go_on(TsNs(i64::MAX));
     }
-    market.run.is_some()
+    match market.run {
+        None => Through::EndedEarly,
+        Some(run) if !run.is_stored => Through::NotStored,
+        Some(_) => Through::Whole,
+    }
 }
 
 impl Threads {
+    /// The engine begins to end. The market waits for no commit any more, so it can still answer
+    /// those that end before it.
+    pub(crate) fn wait_for_no_commit(&self) {
+        self.is_ending.store(true, Ordering::SeqCst);
+    }
+
     /// Waits for both of them after the market thread was told to end, but not for ever: what is
     /// left behind then harms nobody. The error is a panic, also when something hangs after it.
     pub(crate) fn wait(self) -> thread::Result<()> {
@@ -300,11 +361,13 @@ impl Run {
             books: Books::new(Box::new(feed), registry, &catalogue, limits, began),
             time,
             is_over: false,
+            is_stored: true,
             store,
             records: Records {
                 journal,
                 ids: SeededIds::new(SEED + 1),
             },
+            captures: Captures::of(folder.path()),
             _folder: folder,
         };
         run.record();
@@ -348,37 +411,95 @@ impl Run {
     /// The changes of the feeds go into the journal of the run.
     fn record(&mut self) {
         for change in mem::take(&mut self.books.changes) {
-            match self.records.append(change, &*self.time) {
+            let (instrument, to) = (change.instrument, change.to);
+            let key = format!("FEED {instrument} {to} {}", self.time.ts_ns().0);
+            let event = Event::FeedQualityChanged(change);
+            let replayed = self.records.journal.replayed();
+            let records = &mut self.records;
+            match records.append(replayed, event, &key, None, &*self.time) {
                 // The engine is ending, and the run with it.
                 Ok(()) | Err(JournalError::Stopped) => {}
                 Err(error) => tracing::error!("a change of a feed has no record: {error}"),
             }
         }
     }
+
+    /// The bars around each final trade go into the journal, once.
+    fn capture(&mut self) {
+        // First, so that the other number is not from before a replay that nobody has seen.
+        let replayed = self.records.journal.replayed();
+        let durable_seq = self.records.journal.durable_seq();
+        let now = self.time.ts_ns();
+        let known = (durable_seq, replayed);
+        for captured in self.captures.due(known, &self.books, now) {
+            let trade_id = captured.trade_id;
+            let id = canonical_text(trade_id.as_bytes());
+            let event = Event::TradeWindowCaptured(captured);
+            let key = format!("WINDOW {id}");
+            match self
+                .records
+                .append(replayed, event, &key, Some(trade_id), &*self.time)
+            {
+                Ok(()) | Err(JournalError::Stopped) => self.captures.is_done(trade_id),
+                // It goes again at the next second. A journal that has failed can come back with the
+                // owner's Resume, and until then its halt says what is wrong.
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 impl Records {
-    /// Never waits.
-    fn append(&mut self, change: FeedQualityChanged, time: &dyn Clock) -> Result<(), JournalError> {
+    /// Waits for the commit of all that was decided up to here. The core waits only for what an
+    /// order needs, so the last state of a trade can still be on its way, and [`Run::capture`] would
+    /// find the trade at another moment of the day each time.
+    ///
+    /// Only for a run, a live feed never waits. `false`: not all of it is stored, and there is no
+    /// use in waiting. Whoever handed a record over hears of its failure.
+    fn are_stored(&self, gives_up: &GivesUp) -> bool {
+        // An item without a record needs no room, and its number is that of the next record.
+        let Ok(next) = self.journal.hand_over(Vec::new()) else {
+            return false;
+        };
+        let last = next.start.saturating_sub(1);
+        loop {
+            if let Some(stored) = self.journal.wait_durable_for(last, TICK) {
+                return stored.is_ok();
+            }
+            if gives_up.is_so() {
+                return false;
+            }
+        }
+    }
+
+    /// Never waits. `replayed`: the replays of the journal after which this was decided. After one
+    /// more it is refused, because the tables can have it by now.
+    fn append(
+        &mut self,
+        replayed: u64,
+        event: Event,
+        key: &str,
+        trade: Option<TradeId>,
+        time: &dyn Clock,
+    ) -> Result<(), JournalError> {
         let ts_ns = time.ts_ns();
         let Ok(event_id) = EventId::draw(&mut self.ids, ts_ns) else {
             // A seeded source has an id for each moment that a time stamp can name.
-            tracing::error!("a change of a feed has no record, because it got no id");
+            tracing::error!("{key} has no record, because it got no id");
             return Ok(());
         };
-        let (instrument, to) = (change.instrument, change.to);
-        let key = format!("FEED {instrument} {to} {}", ts_ns.0);
-        self.journal.append(Record {
+        let record = Record {
             event_id,
             stream: Stream::Market,
             ts_ns,
             mono_ns: time.mono_ns(),
             causation_id: None,
-            correlation_id: None,
+            correlation_id: trade.map(Into::into),
             idempotency_key: IdempotencyKey::of(key.as_bytes()),
-            event: Event::FeedQualityChanged(change),
-        })?;
-        Ok(())
+            event,
+        };
+        let taken = self.journal.hand_over_since(replayed, vec![record]);
+        taken.map(drop)
     }
 }
 
@@ -440,6 +561,7 @@ impl Market {
             player: None,
             not_loaded: None,
             run: None,
+            gives_up: GivesUp::default(),
         }
     }
 
@@ -560,8 +682,16 @@ impl Market {
     /// afterwards.
     fn hand_over(&mut self) {
         let (now, before) = (self.now(), self.clock.mono_ns());
+        let is_over = self.run.as_ref().is_some_and(|run| run.is_over);
         let books = self.run.as_mut().map(|run| &mut run.books);
-        let taken = self.snapshots.publish(books, now);
+        let taken = self.snapshots.publish(books, now, is_over);
+        if let Some(run) = &mut self.run
+            && run.is_stored
+            && !run.records.are_stored(&self.gives_up)
+        {
+            tracing::warn!("the played day goes on, and not all of its records are stored");
+            run.is_stored = false;
+        }
         let waited = self.clock.mono_ns().0.saturating_sub(before.0);
         if let Some(player) = &mut self.player
             && let Some((_, mono)) = &mut player.playing
@@ -607,6 +737,13 @@ impl Market {
         // What closed is judged on the market of its moment, before another message comes.
         if has_closed {
             self.hand_over();
+        }
+        // Behind it, so that all trades of the moment before are stored: a day gives this record at
+        // the same moment however fast it is played.
+        if let Some(run) = &mut self.run
+            && (has_closed || !matches!(taken, Taken::Message(_)))
+        {
+            run.capture();
         }
         Some(taken)
     }
@@ -749,6 +886,17 @@ impl Market {
             self.history_readiness(NoFields {})?,
         );
         Ok(overview::readiness(&feeds, &history))
+    }
+
+    /// For the invariants and the ages of Diagnostics.
+    pub(crate) fn feeds(&self) -> Vec<FeedNow> {
+        use InstrumentId::{Qqq, Spx, Spy, Vix};
+        let feed = |instrument| FeedNow {
+            instrument,
+            quality: topics::quality(self.books(), instrument),
+            age_ms: topics::age_of_last(self.books(), instrument, self.now()),
+        };
+        [Spx, Spy, Qqq, Vix].map(feed).into()
     }
 
     pub(crate) fn feed_health(&self, NoFields {}: NoFields) -> Result<FeedHealth, Refusal> {

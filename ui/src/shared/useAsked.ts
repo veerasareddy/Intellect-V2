@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 /** What a question to the engine ends in, declared here so that `shared` needs no data import. */
-type Reply<T> =
+export type Reply<T> =
   | { readonly kind: 'answer'; readonly data: T }
   | { readonly kind: 'refused'; readonly refusal: { readonly message: string } }
   | { readonly kind: 'bridge_error'; readonly message: string }
@@ -19,12 +19,12 @@ export interface Asked<T> {
   readonly problem: string | null
 }
 
-const NOTHING: Asked<never> = { data: null, at: 0, problem: null }
+export const NOTHING: Asked<never> = { data: null, at: 0, problem: null }
 
 /** A question that is open this many intervals long is taken as not answered. */
-const PATIENCE = 3
+export const PATIENCE = 3
 
-const why = (reply: Exclude<Reply<unknown>, { readonly kind: 'answer' }>): string => {
+export const why = (reply: Exclude<Reply<unknown>, { readonly kind: 'answer' }>): string => {
   if (reply.kind === 'refused') return `Intellect refused to answer: ${reply.refusal.message}`
   return reply.kind === 'unfit' ? 'The answer of Intellect did not fit what was asked.' : 'Intellect gave no answer that this page can read.'
 }

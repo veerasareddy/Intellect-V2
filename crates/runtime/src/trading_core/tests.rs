@@ -1,8 +1,10 @@
 //! The laps of the core one by one, on a real journal and the simulated broker. No test waits for a
 //! clock.
 
+mod alerts;
 pub(crate) mod bench;
 mod exits;
+mod failing;
 mod link;
 mod planned_stop;
 mod release;
@@ -32,6 +34,7 @@ use intellect_core::trading_types::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError, channel};
+use storage::journal::JournalError;
 use storage::read::Reader;
 use trading::account::{Account, NotClosed};
 
@@ -949,7 +952,7 @@ fn a_full_journal_keeps_the_order_and_nothing_is_approved_meanwhile() {
         "{kinds:?}"
     );
     let order = bench.core.waiting[0].record;
-    assert_eq!(bench.core.waiting[0].seq, None);
+    assert_eq!(bench.core.waiting[0].place, Place::Nowhere);
 
     let offer = bench.offer(OTHER);
     let second = bench.hands_over(offer).unwrap();

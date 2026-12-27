@@ -1,12 +1,19 @@
-// Choosing a strike for the chart: the strikes of one side, the one nearest the money to start on, and what the state of its history means in words.
-import type { StrikeEntry, StrikeList } from '@/data/strikes'
-export type Side = 'CALL' | 'PUT'
-export const onSide = (list: StrikeList, side: Side): readonly StrikeEntry[] => list.strikes.filter((s) => s.side === side)
-/** The strike nearest the money, or the first one when two are as near. */
-export function nearest(list: StrikeList, side: Side): StrikeEntry | null {
-  return [...onSide(list, side)].sort((a, b) => Math.abs(a.strike - list.atm) - Math.abs(b.strike - list.atm) || a.strike - b.strike)[0] ?? null
+// Choosing a strike for the chart: the strikes of one side, the one at the money to start on, and what
+// the state of its history means in words.
+import type { StrikeHistory, Strikes } from '@/contract/types'
+
+export type Side = StrikeHistory['side']
+export const onSide = (list: Strikes, side: Side): readonly StrikeHistory[] => list.strikes.filter((s) => s.side === side)
+
+const atMoney = (s: StrikeHistory, atm: string | null): boolean => atm !== null && Number(s.strike) === Number(atm)
+
+/** The strike the engine calls at the money, or the first one while it names none. */
+export function starting(list: Strikes, side: Side): StrikeHistory | null {
+  const own = onSide(list, side)
+  return own.find((s) => atMoney(s, list.atm_strike)) ?? own[0] ?? null
 }
-const STATE_TEXT: Readonly<Record<StrikeEntry['state'], string>> = {
+
+const STATE_TEXT: Readonly<Record<StrikeHistory['state'], string>> = {
   COMPLETE: 'Complete history',
   FILLING: 'History is still being filled',
   GAPPED: 'History has a gap that is being repaired',
@@ -14,14 +21,10 @@ const STATE_TEXT: Readonly<Record<StrikeEntry['state'], string>> = {
   VENDOR_UNAVAILABLE: 'The data vendor has no history for it',
   UNFILLED: 'No history yet',
 }
-export const stateText = (s: StrikeEntry['state']): string => STATE_TEXT[s]
-/** Where a strike sits against the money, for the picker: "5955 (at the money)", "5960", "5900 · Listed late". */
-export function optionLabel(s: StrikeEntry, atm: number, step: number): string {
-  const money = Math.abs(s.strike - atm) < step / 2 ? ' (at the money)' : ''
-  return `${String(s.strike)}${money}${s.state === 'COMPLETE' ? '' : ` · ${s.state === 'LISTED_LATE' ? 'listed late' : s.state.toLowerCase().replace('_', ' ')}`}`
-}
-/** The gap between neighbouring strikes of the list. */
-export const stepOf = (list: StrikeList): number => {
-  const xs = [...new Set(list.strikes.map((s) => s.strike))].sort((a, b) => a - b)
-  return xs.length < 2 ? 1 : Math.min(...xs.slice(1).map((x, i) => x - (xs[i] ?? x)))
+export const stateText = (s: StrikeHistory['state']): string => STATE_TEXT[s]
+
+/** Where a strike sits against the money, for the picker: "5955 (at the money)", "5960", "5900 · listed late". */
+export function optionLabel(s: StrikeHistory, atm: string | null): string {
+  const money = atMoney(s, atm) ? ' (at the money)' : ''
+  return `${String(Number(s.strike))}${money}${s.state === 'COMPLETE' ? '' : ` · ${s.state.toLowerCase().replaceAll('_', ' ')}`}`
 }

@@ -2,7 +2,6 @@
 // V2 engine's own commands, so every rule (preflight, protection, ledger, wealth) is the V2 one.
 import * as A from './adapter'
 import { analyticsWire } from './analytics'
-import { contextWire } from './context'
 import { portfolioWire } from './portfolio'
 import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
@@ -11,7 +10,6 @@ import { handleSpreads } from './spreadCommands'
 import { handleSettings } from './settingsCommands'
 import { handleStudio } from './studioCommands'
 import { handleWealth } from './wealthCommands'
-import { decisionWire, scannerWire, storyWire, tapeWire } from './story'
 import { studyWire } from './tradeStudy'
 import { EXPIRY } from '@engine/market'
 import healthFull from './fixtures/health_full.json'
@@ -64,28 +62,11 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   // ── manual orders ──
   // ── spreads ──
   // ── portfolio, wealth, trades ──
-  if (GET && path === '/api/trades') return ok(A.trades())
   if (GET && path === '/api/portfolio') return ok(portfolioWire())
   if (GET && path === '/api/analytics') return ok(analyticsWire(q.get('range'), q.get('book')))
-  if (GET && path === '/api/market/context') { const wire = contextWire((q.get('symbol') ?? E.focus).toUpperCase()); return wire ? ok(wire) : fail(404, 'That instrument is not watched, or has no option chain.') }
   if (GET && path === '/api/positions') return ok(positionsWire())
   const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
-  if (GET && path === '/api/scanners') return ok({ scanners: A.engine.scannersView().map(scannerWire) })
-  if (GET && path === '/api/signals/tape') return ok({ tape: A.engine.tape.slice(0, Number(q.get('limit') ?? 50)).map(tapeWire) })
-  if (GET && path === '/api/decisions') {
-    const outcome = q.get('outcome'), scanner = q.get('scanner')
-    const all = A.engine.decisions.filter((d) => (!outcome || d.outcome === outcome) && (!scanner || d.source === scanner))
-    return ok({ decisions: all.slice(0, Number(q.get('limit') ?? 100)).map(decisionWire), total: all.length })
-  }
-  if (GET && path.startsWith('/api/decisions/')) {
-    const found = A.engine.decisions.find((d) => d.decisionId === decodeURIComponent(path.slice('/api/decisions/'.length)))
-    return found ? ok({ decision: decisionWire(found) }) : fail(404, 'No such decision')
-  }
-  if (GET && path.startsWith('/api/trades/') && path.endsWith('/story')) {
-    const story = storyWire(decodeURIComponent(path.slice('/api/trades/'.length, -'/story'.length)))
-    return story ? ok(story) : fail(404, 'No such trade')
-  }
   if (GET && path.startsWith('/api/trades/') && path.endsWith('/study')) {
     const study = studyWire(decodeURIComponent(path.slice('/api/trades/'.length, -'/study'.length)))
     return study ? ok(study) : fail(404, 'No such trade')

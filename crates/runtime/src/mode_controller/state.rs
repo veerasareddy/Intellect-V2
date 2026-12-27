@@ -1,5 +1,7 @@
 //! What the ModeController holds: what the durable records say, and the changes that wait.
 
+use super::failing::Failing;
+use super::gate::automated_book;
 use super::stopping::Stopping;
 use super::{text, topics};
 use crate::publisher::Publisher;
@@ -134,8 +136,10 @@ pub(super) enum Given {
 
 /// A change that is not durable, or not known to be.
 pub(super) struct Pending {
-    ticket: u64,
+    pub ticket: u64,
     events: Vec<(IdempotencyKey, Event)>,
+    /// The same ones in the journal and in the emergency log. `None` until they are needed.
+    pub records: Option<Vec<Record>>,
     cause: Option<CommandId>,
     at: (TsNs, MonoNs),
     /// That of its last record, `None` until the journal has taken it.
@@ -171,10 +175,14 @@ pub(super) struct State {
     next_ticket: u64,
     /// Why the last try to hand over what waits got no further. A journal without room is no fault.
     fault: Option<NoRecord>,
+    /// `None` while the journal commits, and for a core without an emergency log.
+    pub failing: Option<Failing>,
     /// How many commands engage the kill switch whose keys are being looked up.
     pub engaging: u32,
     /// The HALT conditions that are wrong now.
     pub unhealthy: Vec<HaltCause>,
+    /// Those of them that nobody has found: their check could not be done.
+    pub unchecked: Vec<HaltCause>,
     /// How many halts this run has had.
     pub halts: u64,
     pub start: Start,
@@ -209,10 +217,12 @@ impl State {
             pending: VecDeque::new(),
             next_ticket: 0,
             fault: None,
+            failing: None,
             engaging: 0,
             // The causes end with the process that had them, and a start that finds the data
             // damaged does not get this far (`storage::boot::update`).
             unhealthy: Vec::new(),
+            unchecked: Vec::new(),
             halts: 0,
             start: Start::NotReady,
             answers: HashMap::new(),
@@ -260,6 +270,7 @@ impl State {
         self.pending.push_back(Pending {
             ticket,
             events,
+            records: None,
             cause,
             at: (clock.ts_ns(), clock.mono_ns()),
             seq: None,
@@ -275,7 +286,9 @@ impl State {
     }
 
     pub fn halt(&mut self, cause: HaltCause, clock: &dyn Clock) {
-        if self.unhealthy.contains(&cause) {
+        // Whoever finds the same failed journal once more says nothing new.
+        let is_known = cause == HaltCause::JournalAppendFailures && self.failing.is_some();
+        if is_known || self.unhealthy.contains(&cause) {
             return;
         }
         tracing::error!("the platform halts: {cause}");
@@ -296,6 +309,23 @@ impl State {
         let Some(journal) = self.journal.clone() else {
             return;
         };
+        if let Some(failing) = &self.failing {
+            let mut has_new = false;
+            for pending in &mut self.pending {
+                has_new |= pending.records.is_none();
+                if let Err(error) = pending.records(&mut *self.ids, clock) {
+                    tracing::error!("a change has no record: {error}");
+                }
+            }
+            if has_new {
+                failing.wakes_the_core();
+            }
+            self.fault = Some(NoRecord {
+                text: "the journal cannot commit".to_owned(),
+                for_good: true,
+            });
+            return;
+        }
         self.fault = self.hand_over(&journal, clock).err().map(|text| NoRecord {
             text,
             for_good: journal.hand_over(Vec::new()).is_err(),
@@ -319,8 +349,8 @@ impl State {
         self.tell_what_has_no_record();
     }
 
-    /// One line for each change that is in force without a record. It is the only trace of it until
-    /// M1-49 writes `emergency.log`.
+    /// One line for each change that is in force without a record. It is the only trace of it when no
+    /// core has an emergency log.
     fn tell_what_has_no_record(&mut self) {
         let Some(fault) = &self.fault else {
             return;
@@ -343,13 +373,9 @@ impl State {
     fn hand_over(&mut self, journal: &JournalWriter, clock: &dyn Clock) -> Result<(), String> {
         let ids = &mut *self.ids;
         for pending in self.pending.iter_mut().filter(|one| one.seq.is_none()) {
-            let records = pending.records(ids).or_else(|_| {
-                // The clock may have been wrong when it was made, and be right now.
-                pending.at = (clock.ts_ns(), clock.mono_ns());
-                pending.records(ids)
-            });
+            let records = pending.records(ids, clock);
             let records = records.map_err(|error| error.to_string())?;
-            match journal.hand_over(records) {
+            match journal.hand_over(records.clone()) {
                 // An item has a record, so its range is not empty.
                 Ok(seqs) => pending.seq = Some(seqs.end.saturating_sub(1)),
                 Err(JournalError::Full) => return Ok(()),
@@ -368,7 +394,8 @@ impl State {
             return Ok(());
         }
         self.withdraw(ticket);
-        if self.unhealthy.contains(&HaltCause::JournalAppendFailures) {
+        let has_failed = self.unhealthy.contains(&HaltCause::JournalAppendFailures);
+        if has_failed || self.failing.is_some() {
             return Err(self.halted());
         }
         let evidence = [("operation", text(operation))];
@@ -392,6 +419,34 @@ impl State {
     pub fn withdraw(&mut self, ticket: u64) {
         let is_it = |one: &Pending| one.ticket == ticket && one.seq.is_none();
         self.pending.retain(|one| !is_it(one));
+    }
+
+    /// The ticket of a change that is not one of these.
+    pub const fn next_ticket(&mut self) -> u64 {
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
+        ticket
+    }
+
+    pub fn draw(&mut self, at: TsNs) -> Result<EventId, IdError> {
+        EventId::draw(&mut *self.ids, at)
+    }
+
+    pub const fn is_latched_in_the_journal(&self) -> bool {
+        !self.durable.halts.is_empty()
+    }
+
+    /// A Resume with this ticket is in the journal, and every change before it that counted. One that
+    /// was refused is gone.
+    pub fn resumes(&mut self, ticket: u64) {
+        while let Some(one) = self.pending.pop_front_if(|one| one.ticket < ticket) {
+            for (_, event) in one.events.iter().filter(|_| one.counts_unrecorded()) {
+                if let Event::ModeChanged(change) = event {
+                    self.durable.apply(change, one.at.0);
+                }
+            }
+        }
+        self.durable.halts.clear();
     }
 
     /// Whether a change still waits for room in a journal that runs.
@@ -420,6 +475,8 @@ impl State {
         let modes = self.effective();
         if self.stop.is_some() {
             PlatformMode::ShuttingDown
+        } else if self.failing.as_ref().is_some_and(Failing::is_replaying) {
+            PlatformMode::Replaying
         } else if !modes.halts.is_empty() {
             PlatformMode::Halted
         } else if self.start == Start::Booting {
@@ -469,6 +526,7 @@ impl State {
                 live: Word(modes.manual_route.live),
             },
             kill_switch: modes.kill_switch,
+            automated_book: Word(automated_book(&modes)),
         }
     }
 
@@ -524,7 +582,32 @@ pub(crate) fn halted_by(cause: HaltCause) -> Reason {
 }
 
 impl Pending {
-    fn records(&self, ids: &mut dyn IdSource) -> Result<Vec<Record>, IdError> {
+    /// Whether it is meant also when the journal does not take it: it lowers what can happen, or it
+    /// is the mark of a planned stop.
+    pub fn counts_unrecorded(&self) -> bool {
+        self.events.iter().all(|(_, event)| {
+            let is_mark = matches!(event, Event::ModeChanged(ModeChanged::PlannedStop { .. }));
+            is_mark || tight(event).is_some()
+        })
+    }
+
+    fn records(
+        &mut self,
+        ids: &mut dyn IdSource,
+        clock: &dyn Clock,
+    ) -> Result<&Vec<Record>, IdError> {
+        let records = match self.records.take() {
+            Some(records) => records,
+            None => self.draw(ids).or_else(|_| {
+                // The clock may have been wrong when it was made, and be right now.
+                self.at = (clock.ts_ns(), clock.mono_ns());
+                self.draw(ids)
+            })?,
+        };
+        Ok(self.records.insert(records))
+    }
+
+    fn draw(&self, ids: &mut dyn IdSource) -> Result<Vec<Record>, IdError> {
         let (ts_ns, mono_ns) = self.at;
         let events = self.events.iter();
         events

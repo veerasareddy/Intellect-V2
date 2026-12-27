@@ -289,7 +289,8 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `CONFIRMATION_REQUIRED` | Live Dry Run is turned off, or the kill switch is released, without `confirm` | REQ-DRY-002, REQ-UI-003 |
 | `STOP_NEEDS_CONFIRMATION` | A quit or a restart that needs a confirmation comes without a token that still holds; `evidence` carries the list and its token | REQ-API-007, REQ-REL-004 |
 | `PLATFORM_STOPPING` | An entry, a Resume, a Go Live or an early answer to the stop's question is asked while the planned stop runs | 16 §7, 08 §Platform mode |
-| `DISK_SPACE_LOW` | An entry is asked while the free disk space is at or below the critical limit of `disk_free_mb` | 16 §7, 20 |
+| `DISK_SPACE_LOW` | An entry is asked while the free disk space is at or below the critical limit of `disk_free_mb`, or while it is not measured (ADR-0058) | 16 §7, 20, 25 §9 |
+| `UNATTENDED_REQUIREMENTS_UNMET` | An entry is asked in the mode UNATTENDED_ALWAYS_ON while the computer runs on battery, while Intellect cannot tell whether it does, or while it cannot keep the computer awake (ADR-0058) | 16 §7, 25 §10 |
 | `INSTANCE_LOCK_LOST` | An entry is asked after the lock file was deleted or replaced while the app runs (ADR-0056) | REQ-REL-016, 16 §7, 21 §3 |
 | `SETTING_TAKES_EFFECT` | An entry is judged in the moment in which a changed setting takes effect (ADR-0056) | REQ-CFG-005, 30 §4 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
@@ -342,6 +343,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `DEFINITION_ARCHIVED` | A lifecycle command other than restore names an archived definition; a rollback or import would restore a strategy version that names an archived scanner | REQ-STU-010 |
 | `NO_DRAFT`, `NEVER_APPLIED` | Discard of a draft that does not wait, or with no applied version to return to | REQ-STU-006 |
 | `DRAFT_WAITS` | Shown in `strategies` of the check and of the outcome of a rollback or an import: a scanner or a strategy stays out, because a draft of it waits and would be lost (ADR-0057) | REQ-STU-010, 12 §9.7 |
+| `ALERT_CHANGED` | An acknowledgement names an earlier text of the alert than the one that stands now. The alert goes on waiting, and the page shows the new text (ADR-0058) | REQ-UI-061, 17 §1a |
 
 ## 4. Key payloads
 
@@ -625,6 +627,28 @@ live value at the entry decision (10 §3).
 its trades, and a list that was cut says so. Only a signal with a Decision stands in `signals.tape`. A signal that no strategy listens to leaves no record
 today. So for a scanner without a listener `signals_today` and its first and last signal are absent, and the page shows "—", never zero.
 
+**How the served trade and its lists are read (ADR-0058).**
+- **A list that was cut** says so with `more`, in `trades.list`, `decisions.list` and `signals.tape`. When it is false there is no further page to ask for. In the topic
+  `trades` it is always false.
+- **The ConfigReceipt of a trade** is `config_receipt` in `QUERY trades.timeline`, with the adjustments that came after the Decision; null for a trade that
+  the engine did not decide. It is not in `decisions.get`: a late fill can open a second trade on one Decision, and each trade has its own adjustments.
+- **Configured, observed, executed.** "Configured" is the ConfigReceipt, "observed" the gates of `decisions.get`, and "executed" the trade itself.
+- **The trigger** of a scanner, on the board, in the study of a trade and on a row of the tape (`trigger`), is its condition tree in the labels of the catalogue,
+  without parameters and time frames. It is that of the scanner version which the row names. Parts are joined with "and", "or" and brackets, and a
+  "not" over several parts says that none of them is true (12 §10). The study has null when no scanner started the trade.
+- **The currency.** `trades.study`, each row of `trades.list` and of the open trades, and each row of the tape carry `currency`, that of their prices. The study also
+  carries `time_zone`, that of the times of the trade and its fills. A bar keeps the offset of its instrument.
+- **From a fill to its protection:** the two figures of Analytics (28) are `execution.fill_to_protection` of `stats.single`, worked out from `orders.acked_ts` (10 §3). No
+  further field is needed. It is null while no trade has both times.
+- **The price of the instrument at a fill** (`instrument_px` of the study) is null when the record of the fill does not hold it (10 §3).
+- **The book of automated entries** is `automated_book` in `QUERY mode.get`: `LIVE`, `PAPER` or `DRY`. The engine always knows it, so it is never null. Whether an entry
+  may go is not said there but by the safety state. A page takes the book from it and not from the environment, because a played day runs in the paper environment and
+  its trades are in the book DRY.
+- **The connection of a broker** in the list of events: the record `VenueStateChanged` shows `sign_in_refused` beside `venue` and `state` when the broker refused the
+  sign-in.
+
+`trigger` and `currency` on a row of the tape, `currency` on a trade row, and `sign_in_refused` are not built yet.
+
 **The trade-results curve.** `QUERY portfolio.growth` takes no parameter and returns one curve per
 account:
 
@@ -657,9 +681,18 @@ fills every field; the UI words them and decides nothing.
 
 The protection state of a position is a state of 08 §Protection. `SLOW_RETRY` and `CANNOT_PLACE` carry
 the rejection as an order does (`reject`, above), its class (`TEMPORARY`, `PERMANENT` or
-`UNCLASSIFIED`) and, for `SLOW_RETRY`, the time of the next try. That time is null while `protection.slow_retry_s` has no value
+`UNCLASSIFIED`; or, when no broker rejected the sell, `KEPT_BACK`, Intellect itself did not send it, or `ENDED_BY_VENUE`, the broker cancelled it or let it
+expire, ADR-0058) and, for `SLOW_RETRY`, the time of the next try. That time is null while `protection.slow_retry_s` has no value
 (18): no time is known then, the page shows "—", and nothing says that a try will come (ADR-0057). `hard_stop_armed` says whether a
 hard stop still protects the position.
+
+**What a hand-back would sell (ADR-0058).** Each position of `positions.list` and of the topic `positions` carries `hand_back`, for the words before the owner gives it back to the engine (13 §5c, point 12):
+
+- `{ "due": "MAX_HOLD" }`: this rule would sell it at once. The value is a reason of 13 §2. The page names the rule before the owner confirms.
+- `{ "due": null }`: no rule would sell it at once.
+- `hand_back` is null as a whole while the engine manages the position, and also when the owner manages it and the engine cannot rule out that it would be sold. In the
+  second case the page says "not known", never "nothing": it says that Intellect cannot tell now whether the position would be sold at once. The policy tells the two
+  apart: under SYSTEM_MANAGED and PROTECTION_ONLY null means that the engine manages the position; under USER_MANAGED and UNRESOLVED it means "not known".
 
 - `COMMAND positions.limit_exit` is accepted when the engine has taken over the task, not when the
   order works: other sells are ended first (13 §5c). It is refused with `SESSION_CLOSED` outside the
@@ -939,7 +972,9 @@ is what the alert is about, so that the page can open it:
   `before` names the last alert the page holds.
 - The `alerts` topic holds the alerts that wait for the owner, and their number is the count in the top bar.
   An INFO or WARNING alert is only in the inbox.
-- `COMMAND alerts.ack` `{ "alert_id": "01JD…" }` acknowledges one alert. A second one for the same alert is
+- `COMMAND alerts.ack` `{ "alert_id": "01JD…" }` acknowledges one alert. It gets one more field, `times`, such as `4`: the count that the page showed with the text
+  that the owner has read (17 §1a, ADR-0058). M1-55 builds it and writes it into this example. When the alert has changed since that count, the command is refused with
+  `ALERT_CHANGED` and the alert goes on waiting; the topic brings the new text. A second one for the same alert that has not changed is
   accepted and changes nothing. It needs the owner's session and works in every safety state.
 - `QUERY system.status` carries `alerts_waiting`, that number and nothing else about them, because the
   Login page may not show what they say. While the app is locked and its window is visible, that page asks

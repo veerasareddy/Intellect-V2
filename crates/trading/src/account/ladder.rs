@@ -20,7 +20,7 @@ use super::trade::{StandingExit, Trades};
 use super::{Refusal, Turn, Why};
 use intellect_core::contract::{ContractId, Holding, TickGrid, TickTier};
 use intellect_core::enums::{Side, WealthPlan};
-use intellect_core::event::{Event, Record};
+use intellect_core::event::{Event, OrderCancelRequested, Record};
 use intellect_core::id::{EventId, IdError, OrderId, TradeId};
 use intellect_core::market_types::{Quote, QuoteSide, Timed};
 use intellect_core::num::{Money, Px};
@@ -357,8 +357,25 @@ impl Ladder {
 
     /// Takes over a record of the journal, in the order of the journal. Of an exit only what the
     /// owner has ordered is taken up again; the rules are judged anew (T-FSM-298).
-    pub(super) fn replay(&mut self, record: &Record) {
+    pub(super) fn replay(&mut self, record: &Record, orders: &Orders) {
         match &record.event {
+            // A takeover ends a flatten before it, also when `emergency.log` has no other record of
+            // that end (10 §2, "The later word wins").
+            Event::AllocationChanged(changed)
+                if changed.execution.is_none()
+                    && matches!(changed.management, Management::UserManaged { .. }) =>
+            {
+                self.took_over(changed.allocation.trade_id);
+            }
+            Event::OrderCancelRequested(OrderCancelRequested {
+                order_id,
+                cause: CancelCause::OwnerTakesOver { .. },
+                ..
+            }) => {
+                if let Some(order) = orders.get(*order_id) {
+                    self.took_over(order.created().trade_id);
+                }
+            }
             Event::ProtectionChanged(said) => {
                 let before = self.before.get(&said.allocation.trade_id);
                 // An order from before the last flatten or stop is not the one that is named.
@@ -386,6 +403,12 @@ impl Ladder {
                 before.own = Some(created.order_id);
             }
             _ => {}
+        }
+    }
+
+    fn took_over(&mut self, trade_id: TradeId) {
+        if let Some(before) = self.before.get_mut(&trade_id) {
+            before.exits.flatten = false;
         }
     }
 

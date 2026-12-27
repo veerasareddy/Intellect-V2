@@ -57,7 +57,8 @@ test.describe('portfolio', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
   })
-  test('clicking a trade in the log opens its full story', async ({ page }) => {
+  // The story itself is the engine's: in a browser, where there is none, the view says so.
+  test('clicking a trade in the log opens the view of its story', async ({ page }) => {
     await signIn(page)
     await open(page)
     const link = page.getByRole('button', { name: /Open the story of trade/ }).first()
@@ -65,8 +66,8 @@ test.describe('portfolio', () => {
     expect(id).not.toBe('')
     await link.click()
     await expect(page).toHaveURL(new RegExp(`#trade-center\\?tab=story&trade=${id}`))
-    await expect(page.getByRole('heading', { level: 2, name: 'The journey' })).toBeVisible()
-    await expect(page.getByRole('list', { name: 'Trade steps' }).locator('li[data-tone]').first()).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'needs the Intellect app' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Back to Story/ })).toBeVisible()
   })
   test('shows the trade statistics and the growth curve', async ({ page }) => {
     await signIn(page)

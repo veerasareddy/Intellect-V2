@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { StoryStep } from '@/data/decisions'
+import type { Step as StoryStep } from '../story/view'
 import { spanMs, stepsFor, withGaps } from './dissection'
 const step = (n: number, secs: number, phase: string, bookkeeping = false): StoryStep => ({
   n, ts: new Date(Date.UTC(2026, 10, 29, 15, 0, secs)).toISOString(), phase, title: `s${String(n)}`, tone: 'info', bookkeeping, facts: [],

@@ -118,6 +118,7 @@ fn market(clock: &Arc<VirtualClock>) -> Market {
         player: None,
         not_loaded: None,
         run: None,
+        gives_up: GivesUp::default(),
     }
 }
 
@@ -753,6 +754,7 @@ fn threads(market: Work, store: Work) -> Threads {
         store: Some(spawn(store)),
         ended,
         panics,
+        is_ending: Arc::default(),
     }
 }
 
@@ -798,7 +800,7 @@ fn both_threads_end_when_nobody_can_ask_them_any_more() {
     let registry = Arc::new(Registry::shipped().unwrap());
     let (prepared, bars, journal) = prepared("nobody", day(FIRST));
     let reader = snapshot::tests::Keeps::default();
-    let run = Some((prepared, bars, journal, Box::new(reader) as _));
+    let run = Some((prepared, bars, journal, Box::new(reader) as _, None));
     let started = start(run, None, registry, clock, in_force, session);
     let (to_market, threads) = started.unwrap();
     // It was the first job.
@@ -1097,6 +1099,12 @@ fn after_the_last_message_the_feeds_fall_silent() {
         driven.play_to(second);
         assert_eq!(driven.run().time.ts_ns(), at(9, 29, second));
         assert_eq!(health(&driven), quality, "{second}");
+        // Diagnostics shows how old the last price is by the clock of the day.
+        let shown = driven.answers()[0]["quotes"][0]["age_ms"].clone();
+        let feeds = driven.market.feeds();
+        assert_eq!(feeds[0].instrument, InstrumentId::Spx);
+        assert_eq!(feeds[0].age_ms, u64::try_from(second * 1_000).ok());
+        assert_eq!(json!(feeds[0].age_ms), shown);
     }
 }
 
@@ -1121,14 +1129,15 @@ fn a_day_that_is_played_through_is_played_to_its_last_message() {
     let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;
     let last = Arc::new(Mutex::new(TsNs(0)));
     let in_force = InForce::shipped();
-    let is_whole = play_through(
+    let through = play_through(
         (prepared.into_day(), journal, Box::new(Last(last.clone()))),
         Arc::new(Registry::shipped().unwrap()),
         Arc::clone(&clock),
         in_force.clone(),
         SharedSession::new(clock, in_force),
+        None,
     );
-    assert!(is_whole);
+    assert_eq!(through, Through::Whole);
     let last = *last.lock().unwrap();
     assert!(last.0 >= at(15, 59, 59).0, "{last:?}");
 }

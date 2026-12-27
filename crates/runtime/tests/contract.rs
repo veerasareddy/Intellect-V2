@@ -272,6 +272,56 @@ fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_073_alerts_inbox_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_073_alerts_inbox::<InProcess>()
+}
+
+#[test]
+fn t_api_074_alerts_ack_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_074_alerts_ack::<InProcess>()
+}
+
+#[test]
+fn t_api_162_topic_alerts_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_162_topic_alerts::<InProcess>()
+}
+
+#[test]
+fn t_api_079_health_summary_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_079_health_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_080_health_invariants_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_080_health_invariants::<InProcess>()
+}
+
+#[test]
+fn t_api_081_health_latency_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_081_health_latency::<InProcess>()
+}
+
+#[test]
+fn t_api_082_doctor_run_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_082_doctor_run::<InProcess>()
+}
+
+#[test]
+fn t_api_083_doctor_report_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_083_doctor_report::<InProcess>()
+}
+
+#[test]
+fn t_api_163_topic_health_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_163_topic_health::<InProcess>()
+}
+
+#[test]
+fn t_api_164_topic_latency_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_164_topic_latency::<InProcess>()
+}
+
+#[test]
 fn t_api_007_system_restart_in_process() -> Result<(), Failure> {
     contract_suite::stop::t_api_007_system_restart::<InProcess>()
 }

@@ -127,12 +127,10 @@ pub enum FileState {
 }
 
 impl FileState {
-    /// It can hold a good record that was not read, so it is not written over.
+    /// It can hold a good record that was not read, so it is not written over. Behind a damaged
+    /// place whole records can still stand (10 §2, ADR-0057).
     fn is_kept(&self) -> bool {
-        matches!(
-            self,
-            Self::UnknownRecord(..) | Self::OtherFormat | Self::NotRead(_)
-        )
+        !matches!(self, Self::Whole | Self::Missing | Self::NotLaidOut)
     }
 }
 
@@ -395,7 +393,7 @@ impl<D: Disk> Log<D> {
         }
         if self.is_kept {
             let kept = self.disk.set_aside().map_err(LayoutError::NotSetAside)?;
-            tracing::warn!("the old emergency log is kept as \"{}\"", kept.display());
+            tracing::error!("the old emergency log is kept as \"{}\"", kept.display());
             self.is_kept = false;
             self.is_missing = true;
         }

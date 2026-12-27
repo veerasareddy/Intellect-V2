@@ -7,6 +7,7 @@ pub mod decisions;
 pub mod summary;
 
 use super::{Cause, ReadError, Reader, records};
+use decisions::read_json;
 use intellect_core::contract::{ContractId, ExposureKey, Holding};
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::{
@@ -52,6 +53,33 @@ pub struct TradesAsked {
 pub struct ReasonRow {
     pub code: ReasonCode,
     pub evidence: Map<String, Value>,
+}
+
+/// What the configuration said when a trade was decided, and what was changed since (REQ-CFG-009,
+/// -010). A value in it does not say its kind.
+#[derive(Clone, Debug)]
+pub struct ConfigReceiptRow {
+    pub config_version: u64,
+    pub config_hash: String,
+    pub resolved: BTreeMap<String, ResolvedRow>,
+    /// The fields whose new value was not in force yet.
+    pub waiting: Vec<String>,
+    /// The oldest first.
+    pub adjustments: Vec<AdjustmentRow>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ResolvedRow {
+    pub value: Value,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AdjustmentRow {
+    pub field: String,
+    pub configured: Value,
+    pub applied: Value,
+    pub reason_code: ReasonCode,
 }
 
 /// A trade with its share, its shield, its current receipt and the time of its decision.
@@ -402,9 +430,38 @@ impl Moment<'_> {
         Ok(found?.pop())
     }
 
+    /// The trades of one contract that are final and have no window yet, the oldest first (10 §3c).
+    pub fn without_window(&self) -> Result<Vec<TradeId>, ReadError> {
+        let sql = "SELECT trade_id FROM trades AS t \
+                   WHERE state = 'CLOSED_FINAL' AND structure = 'SINGLE' AND NOT EXISTS \
+                   (SELECT 1 FROM trade_windows AS w WHERE w.trade_id = t.trade_id) \
+                   ORDER BY trade_id";
+        self.all(sql, [], |row| id(row, 0, TradeId::from_bytes))
+    }
+
     /// Every record of a trade with its `seq`, the oldest first (10 §2, `correlation_id`).
     pub fn records_of(&self, trade_id: &TradeId) -> Result<Vec<(u64, Record)>, ReadError> {
         records(&self.0, &super::of_correlation(), [trade_id.as_bytes()])
+    }
+
+    /// `None`: nobody decided the trade, or there is none.
+    pub fn config_receipt(
+        &self,
+        trade_id: &TradeId,
+    ) -> Result<Option<ConfigReceiptRow>, ReadError> {
+        let sql = "SELECT config_version, config_hash, resolved_json, waiting_json, \
+                   adjustments_json FROM config_receipts WHERE trade_id = ?1";
+        let id = canonical_text(trade_id.as_bytes());
+        let found = self.all(sql, [id], |row| {
+            Ok(ConfigReceiptRow {
+                config_version: row.get(0)?,
+                config_hash: row.get(1)?,
+                resolved: read_json(row, 2)?,
+                waiting: read_json(row, 3)?,
+                adjustments: read_json(row, 4)?,
+            })
+        });
+        Ok(found?.pop())
     }
 
     /// What the last check before the entry said of the strike (11). `None`: it was off or not

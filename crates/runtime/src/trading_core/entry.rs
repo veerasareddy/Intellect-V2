@@ -198,7 +198,7 @@ impl Core {
         if offer.holds_to_settlement {
             self.world.values.hold(proposal.strategy.clone());
         }
-        let can_record = self.can_record();
+        let records = (self.can_record(), self.has_failed);
         let (world, seats) = (&self.world, &mut self.seats);
         let mut judged =
             world.lend(|sources| RiskAuthority.judge(asked, book, now, seats, sources));
@@ -230,7 +230,7 @@ impl Core {
             _ if !world.link.is_ready() => refused(world.link.in_words()),
             (Some(approval), Ok(reference)) => {
                 let (ids, venue) = (&mut *self.ids, &mut *self.venue);
-                let step = wired(world, ids, venue, can_record, |wiring| {
+                let step = wired(world, ids, venue, records, |wiring| {
                     approval.hand_over(reference, None, wiring)
                 });
                 step.map_err(Fault::from)?

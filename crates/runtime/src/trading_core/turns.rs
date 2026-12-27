@@ -166,14 +166,14 @@ impl Core {
         if self.lap()? {
             return Ok(true);
         }
-        let mut last = self.waiting.iter().map(|held| held.seq);
+        let mut last = self.waiting.iter().map(|held| held.awaits());
         let needed = last.try_fold(0, |most, seq| Some(seq?.max(most)));
         if let Some(answer) = self.inbox.answer_from(needed) {
             self.answered(answer)?;
             return Ok(true);
         }
         let has_all = needed.is_some_and(|seq| seq <= self.durable_seq);
-        if has_all && self.unwritten.is_empty() {
+        if has_all && self.unwritten.is_empty() && !self.failure.waits() {
             self.inbox.rests();
         }
         Ok(false)

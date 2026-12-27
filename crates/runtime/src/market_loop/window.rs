@@ -5,6 +5,7 @@
 mod tests;
 
 use super::Market;
+use super::books::Books;
 use super::chart::Chart;
 use api::types::trading::StudyCharts;
 use intellect_core::contract::ContractId;
@@ -44,24 +45,35 @@ impl Market {
     /// The window of a trade in this option with its first and its last fill at these times. `None`
     /// when the bars of its beginning are not there any more.
     pub(crate) fn window(&self, contract: &ContractId, fills: [TsNs; 2]) -> Option<Window> {
-        let books = self.books()?;
-        let around = |key, time_frame, counts| {
-            let series = books.series(key, time_frame);
-            cut(books.bars.bars(&series), fills, counts)
-        };
-        let instrument = SeriesKey::Instrument(contract.underlying().into());
-        let option = SeriesKey::Contract(contract.clone());
-        Some(Window {
-            instrument: around(instrument, TimeFrame::Min15, OF_INSTRUMENT)?,
-            option: around(option, TimeFrame::Min2, OF_OPTION)?,
-        })
+        let found = self.books()?.window(contract, fills);
+        found.map(|(window, _)| window)
     }
 }
 
-fn cut(bars: &[Bar], [first, last]: [TsNs; 2], [before, after]: [usize; 2]) -> Option<Vec<Bar>> {
+impl Books {
+    /// The same, and whether all bars after the last fill are there.
+    pub(super) fn window(&self, contract: &ContractId, fills: [TsNs; 2]) -> Option<(Window, bool)> {
+        let around = |key, time_frame, counts| {
+            let series = self.series(key, time_frame);
+            cut(self.bars.bars(&series), fills, counts)
+        };
+        let instrument = SeriesKey::Instrument(contract.underlying().into());
+        let option = SeriesKey::Contract(contract.clone());
+        let (instrument, has_all) = around(instrument, TimeFrame::Min15, OF_INSTRUMENT)?;
+        let (option, has_all_of_it) = around(option, TimeFrame::Min2, OF_OPTION)?;
+        Some((Window { instrument, option }, has_all && has_all_of_it))
+    }
+}
+
+fn cut(
+    bars: &[Bar],
+    [first, last]: [TsNs; 2],
+    [before, after]: [usize; 2],
+) -> Option<(Vec<Bar>, bool)> {
     let begun = |at: TsNs| bars.partition_point(|bar| bar.ts.0 <= at.0);
     let of_first = begun(first).checked_sub(1)?;
     let from = of_first.saturating_sub(before);
-    let to = begun(last).saturating_add(after).min(bars.len());
-    bars.get(from..to).map(<[Bar]>::to_vec)
+    let to = begun(last).saturating_add(after);
+    let cut = bars.get(from..to.min(bars.len()))?;
+    Some((cut.to_vec(), to <= bars.len()))
 }

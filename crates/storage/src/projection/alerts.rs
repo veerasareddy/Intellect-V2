@@ -1,8 +1,9 @@
 //! The table `alert_inbox`: one row for each alert and not for each repeat (17 §1a).
 
 use super::contradiction;
+use intellect_core::contract::{ExposureKey, Holding};
 use intellect_core::event::{AlertAcknowledged, AlertClosed, AlertIntentCreated};
-use intellect_core::id::{EventId, canonical_text};
+use intellect_core::id::{EventId, OrderId, TradeId, canonical_text};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::AlertScope;
 use rusqlite::{Transaction, params};
@@ -70,14 +71,56 @@ fn scope_text(scope: &AlertScope) -> String {
     }
 }
 
+/// The scope of a text that `scope_text` has written.
+pub(crate) fn scope_of(text: &str) -> Option<AlertScope> {
+    let Some((kind, id)) = text.split_once(':') else {
+        return (text == "platform").then_some(AlertScope::Platform);
+    };
+    Some(match kind {
+        "trade" => AlertScope::Trade(TradeId::from_bytes(bytes_of(id)?).ok()?),
+        "order" => AlertScope::Order(OrderId::from_bytes(bytes_of(id)?).ok()?),
+        "exposure" => AlertScope::Exposure(exposure_of(id)?),
+        "instrument" => AlertScope::Instrument(id.parse().ok()?),
+        "venue" => AlertScope::Venue(id.parse().ok()?),
+        "account" => AlertScope::Account(id.parse().ok()?),
+        "plan" => {
+            let (plan, environment) = id.split_once(':')?;
+            AlertScope::Plan(plan.parse().ok()?, environment.parse().ok()?)
+        }
+        _ => return None,
+    })
+}
+
+/// The three parts of the account, and then what is held.
+pub(crate) fn exposure_of(text: &str) -> Option<ExposureKey> {
+    let (end, _) = text.match_indices(':').nth(2)?;
+    let (account, holding) = text.split_at_checked(end)?;
+    let holding = holding.strip_prefix(':')?;
+    let holding = match holding.strip_prefix("STK:") {
+        Some(underlying) => Holding::DeliveredStock(underlying.parse().ok()?),
+        None => Holding::Contract(holding.parse().ok()?),
+    };
+    let account = account.parse().ok()?;
+    Some(ExposureKey { account, holding })
+}
+
+/// The bytes of a text that `canonical_text` has written.
+pub(crate) fn bytes_of(text: &str) -> Option<[u8; 16]> {
+    let mut digits = text.bytes().filter(|byte| *byte != b'-');
+    let mut digit = || char::from(digits.next()?).to_digit(16);
+    let mut bytes = [0; 16];
+    for byte in &mut bytes {
+        *byte = u8::try_from(digit()? * 16 + digit()?).ok()?;
+    }
+    (canonical_text(&bytes) == text).then_some(bytes)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::projection::testing::{Db, id};
-    use intellect_core::contract::{ExposureKey, Holding};
     use intellect_core::enums::{Environment, WealthPlan};
     use intellect_core::event::Event;
-    use intellect_core::id::{OrderId, TradeId};
     use intellect_core::scope::{InstrumentId, UnderlyingId, VenueId};
     use intellect_core::trading_types::AlertSeverity;
 
@@ -227,6 +270,12 @@ pub mod tests {
             ),
         ] {
             assert_eq!(scope_text(&scope), text);
+            assert_eq!(scope_of(&text), Some(scope));
+            for wrong in [format!("{text}:"), format!("x{text}")] {
+                assert_eq!(scope_of(&wrong), None, "{wrong}");
+            }
         }
+        assert_eq!(scope_of("exposure:ibkr:paper:DU1234567"), None);
+        assert_eq!(scope_of(&format!("trade:{}", uuid.to_uppercase())), None);
     }
 }

@@ -726,7 +726,9 @@ fn a_file_that_is_not_as_it_should_be_has_an_answer_of_its_own_and_loses_no_reco
         let (found, aside) = start_with(test, bytes);
         let len = bytes.len() as u64;
         assert!(matches!(found.state, FileState::WrongLength(of) if of == len));
-        assert_eq!((&found.records[..], aside.len()), (&records[..count], 0));
+        // Bytes are missing or too many, and nobody knows what stood in their place.
+        let expected = (&records[..count], vec![kept.clone()]);
+        assert_eq!((&found.records[..], aside), expected);
     }
     let (found, _) = start_with("head", &whole[..7]);
     assert!(
@@ -741,7 +743,9 @@ fn a_file_that_is_not_as_it_should_be_has_an_answer_of_its_own_and_loses_no_reco
     let message =
         format!("the emergency log is cut at byte {two}: what follows is no whole record");
     assert_eq!(found.state.to_string(), message);
-    assert_eq!((&found.records[..], aside.len()), (&records[..2], 0));
+    // One good record stands behind the damage, so the whole file is kept (ADR-0057).
+    let expected = (&records[..2], vec![kept.clone()]);
+    assert_eq!((&found.records[..], aside), expected);
 
     // Another version of the format, and what is no emergency log at all.
     let mut other = whole.clone();
@@ -1343,6 +1347,22 @@ fn an_order_that_only_the_file_has_stands_behind_the_rest_of_its_step() {
             assert_rebuilds(&temp);
         }
     }
+}
+
+/// The latch stands in front of the create in the file, and in a played run all of it has one time.
+/// With the refusal in front of its create the next start would take the sell for an open one.
+#[test]
+fn t_fsm_299_a_refusal_stands_behind_its_create_also_when_a_latch_is_in_front_of_both() {
+    let at = |number, event| Record {
+        mono_ns: MonoNs(500),
+        ..record(number, event)
+    };
+    let resume = record(90, Event::ModeChanged(ModeChanged::Resume));
+    let (latch, sell) = (at(20, halted()), at(21, sell(order(8))));
+    let refused = at(22, refusal(order(8)));
+    let file = vec![latch.clone(), sell.clone()];
+    let all = at_resume(file, vec![refused.clone()], resume.clone());
+    assert_eq!(all, [latch, sell, refused, resume]);
 }
 
 proptest! {

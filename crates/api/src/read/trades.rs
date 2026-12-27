@@ -14,9 +14,10 @@ use crate::types::identity::Id;
 use crate::types::studio::EvaluatedDefinition;
 use crate::types::text::{Masked, OptionSide, Text, Word};
 use crate::types::trading::{
-    Abandoned, ContractQuote, HeldContract, OrderRoute, Receipt, ReceiptFigures, ReceiptHistory,
-    ReceiptLot, ReceiptStatus, Receipts, StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult,
-    TradeState, TradeStudy, TradeTimeline, Trades, TradesRequest,
+    Abandoned, ConfigReceipt, ContractQuote, HeldContract, OrderRoute, Receipt, ReceiptFigures,
+    ReceiptHistory, ReceiptLot, ReceiptStatus, Receipts, ResolvedSetting, SettingAdjustment,
+    StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult, TradeState, TradeStudy,
+    TradeTimeline, Trades, TradesRequest,
 };
 use intellect_core::calendar::{ClockTime, ZoneName};
 use intellect_core::contract::{ContractId, Holding};
@@ -28,15 +29,16 @@ use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::{ScannerRef, StrategyRef};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{self, OrderMark, ReceiptReturn};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 use storage::read::ReadError;
 use storage::read::trading::{
-    ExecutionRow, LotRow, Moment, OrderRow, ReasonRow, TradeRow, TradesAsked,
+    ConfigReceiptRow, ExecutionRow, LotRow, Moment, OrderRow, ReasonRow, TradeRow, TradesAsked,
 };
 
 /// How many trades a page of `trades.list` has.
-const PAGE: usize = 100;
+const PAGE: u32 = 100;
 
 /// What the tables do not hold.
 pub trait Around {
@@ -119,6 +121,8 @@ pub struct Rows {
     /// The `seq` of the newest record that they know.
     pub seq: u64,
     trades: Vec<TradeRow>,
+    /// The request asks for more than these.
+    more: bool,
     /// The orders that the topic `orders` has.
     recent: Vec<OrderRow>,
     /// Of each trade, the oldest first.
@@ -166,7 +170,9 @@ impl Rows {
             let is_of_side = side.is_none_or(|side| side_of(trade) == Some(side));
             is_of_side && result.is_none_or(|result| result_of(trade) == Some(result))
         };
-        Self::of(moment, moment.trades(&asked, PAGE, fits)?, &[])
+        let (trades, more) = page(PAGE, |limit| moment.trades(&asked, limit, fits))?;
+        let rows = Self::of(moment, trades, &[])?;
+        Ok(Self { more, ..rows })
     }
 
     /// One trade. `None`: there is none with this id.
@@ -250,6 +256,11 @@ impl Rows {
         self.trades.first()?.decision_id
     }
 
+    /// The scanner of the first trade.
+    pub fn scanner(&self) -> Option<&ScannerRef> {
+        self.trades.first()?.scanner.as_ref()
+    }
+
     pub(crate) fn orders_of(&self, trade_id: TradeId) -> &[OrderRow] {
         self.orders.get(&trade_id).map_or(&[], Vec::as_slice)
     }
@@ -277,6 +288,7 @@ impl Seen<'_> {
         let trades = self.rows.trades.iter().map(|trade| self.trade(trade));
         Ok(Trades {
             trades: trades.collect::<Result<_>>()?,
+            more: self.rows.more,
         })
     }
 
@@ -419,6 +431,7 @@ impl Seen<'_> {
     pub fn study(
         &self,
         vog: Option<VogOutcome>,
+        trigger: Option<String>,
         charts: Option<StudyCharts>,
     ) -> Result<Option<TradeStudy>> {
         let Some(row) = self.rows.trades.first() else {
@@ -443,6 +456,10 @@ impl Seen<'_> {
             shield: row.shield.map(Word),
             target_pct: row.target_pct.map(Text),
             fills: fills.collect(),
+            // The ledger of a trade without a receipt is in USD too (REQ-A-016).
+            currency: Text(counted(row).map_or(CurrencyCode::Usd, |it| it.figures.net.currency())),
+            time_zone: Text(self.around.zone()),
+            trigger,
             charts,
         }))
     }
@@ -490,7 +507,49 @@ pub fn timeline(
     });
     Ok(Some(TradeTimeline {
         events: events.collect(),
+        config_receipt: moment.config_receipt(trade_id)?.map(config_receipt),
     }))
+}
+
+/// The first `limit` rows, and whether others follow: it reads one more than it gives.
+pub(crate) fn page<T>(
+    limit: u32,
+    read: impl FnOnce(usize) -> std::result::Result<Vec<T>, ReadError>,
+) -> Result<(Vec<T>, bool)> {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut rows = read(limit.saturating_add(1))?;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    Ok((rows, more))
+}
+
+fn config_receipt(row: ConfigReceiptRow) -> ConfigReceipt {
+    let resolved = row.resolved.into_iter().map(|(name, it)| {
+        let (value, source) = (it.value, it.source);
+        (name, ResolvedSetting { value, source })
+    });
+    let adjustments = row.adjustments.into_iter().map(|it| {
+        // The evidence of these reasons is the adjustment itself (05 §5).
+        let evidence = [
+            ("field", Value::from(it.field.as_str())),
+            ("configured", it.configured.clone()),
+            ("applied", it.applied.clone()),
+        ];
+        let evidence = evidence.map(|(name, value)| (name.to_owned(), value));
+        SettingAdjustment {
+            field: it.field,
+            configured: it.configured,
+            applied: it.applied,
+            reason: ShownReason::new(it.reason_code, &evidence.into_iter().collect()),
+        }
+    });
+    ConfigReceipt {
+        config_version: row.config_version,
+        config_hash: row.config_hash,
+        resolved: resolved.collect(),
+        waiting: row.waiting,
+        adjustments: adjustments.collect(),
+    }
 }
 
 /// The option of the trade and the window of its bars, from the first fill to the last one.

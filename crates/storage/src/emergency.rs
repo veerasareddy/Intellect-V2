@@ -213,6 +213,12 @@ impl<D: Disk, T: Fn(Told)> Writer<D, T> {
     }
 }
 
+/// The records in the bytes of such a file.
+#[cfg(any(test, feature = "sql-for-tests"))]
+pub(crate) fn records_in(bytes: &[u8]) -> Vec<Record> {
+    file::read(bytes, bytes.len() as u64).0.records
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -229,11 +235,15 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn at_resume(file: Vec<Record>, memory: Vec<Record>, resume: Record) -> Vec<Record> {
     let ids = memory.iter().map(|record| record.event_id);
     let places: BTreeMap<_, _> = ids.zip(0..).collect();
-    // For each record of the file the place of the next one, itself included, that the core kept.
+    // For each record of the file the place of the next one, itself included, that the core kept, or
+    // of the word that takes such a one back. What stands before it in the file comes before that too.
     let mut limit = usize::MAX;
     let mut limits = Vec::with_capacity(file.len());
     for record in file.iter().rev() {
-        limit = places.get(&record.event_id).copied().unwrap_or(limit);
+        limit = places.get(&record.event_id).copied().unwrap_or_else(|| {
+            let back = memory.iter().position(|kept| takes_back(kept, record));
+            back.map_or(limit, |place| place.min(limit))
+        });
         limits.push(limit);
     }
     let mut all = Vec::with_capacity(file.len() + memory.len() + 1);
@@ -244,7 +254,7 @@ pub fn at_resume(file: Vec<Record>, memory: Vec<Record>, resume: Record) -> Vec<
             if is_kept {
                 *place <= limit
             } else {
-                *place < limit && kept.mono_ns.0 <= record.mono_ns.0 && !takes_back(kept, &record)
+                *place < limit && kept.mono_ns.0 <= record.mono_ns.0
             }
         };
         while let Some((kept, _)) = memory.next_if(comes_first) {

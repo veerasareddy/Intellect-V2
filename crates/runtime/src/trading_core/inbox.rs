@@ -4,12 +4,16 @@
 use super::entry::Offer;
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
+use crate::failure::Resumed;
 use crate::trades::Newest;
 use api::read::trades::AccountView;
+use intellect_core::event::Record;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
-use intellect_core::scope::VenueId;
+use intellect_core::num::Money;
+use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::Decision;
+use intellect_core::time::MonoNs;
 use intellect_core::trading_types::CancelCause;
 use std::collections::VecDeque;
 use std::error::Error;
@@ -18,8 +22,10 @@ use std::mem;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use storage::journal::Answer;
-use trading::account::{AtStop, OwnerCommand, Refusal};
+use storage::emergency::{EmergencyWriter, Told};
+use storage::journal::{Answer, Replayed};
+use trading::account::{AtStop, OpenExit, OwnerCommand, Refusal};
+use trading::alert_policy::can_be_critical;
 use trading::risk::Now;
 use trading::signal::plan::Plan;
 
@@ -28,6 +34,9 @@ pub(super) const WAITING: usize = 64;
 
 /// How many traces can wait for whoever measures.
 const TRACES: usize = 1_024;
+
+/// How many records that the journal did not take can wait for their alerts.
+const UNRECORDED: usize = 1_024;
 
 /// The way to the trading core, for every other thread. Once the core has ended, everybody who asks
 /// or waits gets [`Stopped`].
@@ -67,6 +76,16 @@ pub(super) enum Request {
     },
     /// What is open at every venue.
     Open(SyncSender<Vec<SeenVenue>>),
+    /// The owner's Resume after a failed commit. The record is its own, and it is the last one that
+    /// the journal gets.
+    Resume(Box<Record>, SyncSender<Resumed>),
+}
+
+/// What the threads of the two logs say about a failure, beside the word of the journal.
+pub(super) enum OfTheFile {
+    Told(Told),
+    /// The journal has committed what a Resume has brought it.
+    Replayed(Replayed),
 }
 
 /// What a planned stop has to know of the core (08 §Platform mode).
@@ -119,6 +138,10 @@ struct Places {
     /// The last word of the journal writer. Each `Durable` says everything that the one before it
     /// said, and nothing comes after `Failed`.
     answer: Option<Answer>,
+    /// The emergency log, until the core takes it.
+    emergency: Option<Arc<EmergencyWriter>>,
+    /// In the order in which it was said. The core has asked for each, so there are few.
+    of_the_file: VecDeque<OfTheFile>,
     requests: VecDeque<Request>,
     planned: VecDeque<Planned>,
     /// A planned stop asks what is open. Its own place, so that it finds room whatever the core does.
@@ -137,6 +160,29 @@ struct Places {
     /// What goes the other way: nobody has taken these yet.
     traces: VecDeque<OrderTrace>,
     lost_traces: u64,
+    named: Option<Named>,
+    unrecorded: Vec<Record>,
+    observed: Option<Observed>,
+}
+
+/// What only the core knows of the invariants of 20. It says so once a second and does nothing
+/// about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Observed {
+    /// On the clock of the core. An old word says nothing about now.
+    pub at: MonoNs,
+    /// Orders that were settled with the broker and can still bring a late fill.
+    pub late_fills: u64,
+    /// By how much the open risk is above the risk capital. `None` when nobody can say it.
+    pub over_capital: Option<Money>,
+}
+
+/// What the owner has to be told of now and no record says (17 §1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub exits: Vec<OpenExit>,
+    /// Accounts that a report named and the core does not have, since its start.
+    pub strangers: Vec<AccountRef>,
 }
 
 impl ToCore {
@@ -152,6 +198,32 @@ impl ToCore {
                 places.answer = Some(answer);
             }
         });
+    }
+
+    /// The core that starts next records its failures here (10 §2).
+    pub(crate) fn writes_to(&self, emergency: Arc<EmergencyWriter>) {
+        self.0.put(|places| places.emergency = Some(emergency));
+    }
+
+    /// For `EmergencyWriter::start`. It returns at once.
+    pub(crate) fn told(&self, told: Told) {
+        self.0
+            .put(|places| places.of_the_file.push_back(OfTheFile::Told(told)));
+    }
+
+    pub(super) fn replayed(&self, replayed: Replayed) {
+        let replayed = OfTheFile::Replayed(replayed);
+        self.0.put(|places| places.of_the_file.push_back(replayed));
+    }
+
+    /// The modes have a record for the emergency log.
+    pub(crate) fn wake(&self) {
+        self.0.put(|_| {});
+    }
+
+    /// The owner's Resume after a failed commit. It returns when the journal has everything.
+    pub(crate) fn resume(&self, record: Record) -> Result<Resumed, Stopped> {
+        self.ask(|answer| Request::Resume(Box::new(record), answer))
     }
 
     /// Hands a proposal over and never waits. The Decision comes back when the core has made it,
@@ -253,6 +325,38 @@ impl ToCore {
         (places.traces.drain(..).collect(), places.lost_traces)
     }
 
+    /// For Notify: what the core names, `None` when that is what it has named before, and the
+    /// records that it could not write.
+    pub(crate) fn left_for_notify(&self) -> (Option<Named>, Vec<Record>) {
+        let mut places = self.0.lock();
+        (places.named.take(), mem::take(&mut places.unrecorded))
+    }
+
+    /// What the core would leave here.
+    #[cfg(test)]
+    pub(crate) fn says(&self, observed: Observed) {
+        self.0.observes(observed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn leaves(&self, trace: OrderTrace) {
+        self.0.lock().traces.push_back(trace);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_gone(&self) {
+        self.0.lock().has_ended = true;
+    }
+
+    /// For the invariants: what the core has said last, `None` before its first word.
+    pub(crate) fn observed(&self) -> Result<Option<Observed>, Stopped> {
+        let places = self.0.lock();
+        match places.has_ended {
+            true => Err(Stopped),
+            false => Ok(places.observed),
+        }
+    }
+
     /// Lets the core end after the lap that it is in.
     pub fn stop(&self) {
         self.0.put(|places| places.is_to_end = true);
@@ -324,6 +428,14 @@ impl Inbox {
         places.answer.take_if(|_| is_free)
     }
 
+    pub fn emergency(&self) -> Option<Arc<EmergencyWriter>> {
+        self.lock().emergency.take()
+    }
+
+    pub fn of_the_file(&self) -> Option<OfTheFile> {
+        self.lock().of_the_file.pop_front()
+    }
+
     pub fn request(&self) -> Option<Request> {
         self.make_room(|places| places.requests.pop_front())
     }
@@ -371,6 +483,32 @@ impl Inbox {
         }
     }
 
+    /// The newest list is the whole truth, so it takes the place of the one before.
+    pub fn names(&self, named: Named) {
+        self.lock().named = Some(named);
+    }
+
+    pub fn observes(&self, observed: Observed) {
+        self.lock().observed = Some(observed);
+    }
+
+    /// Without room the oldest ones that ask nothing of the owner are lost for the alerts. One that
+    /// can raise a CRITICAL alert always stays, also above the limit: only a few follow a halt.
+    pub fn not_recorded(&self, records: Vec<Record>) {
+        let unrecorded = &mut self.lock().unrecorded;
+        unrecorded.extend(records);
+        // The newest one stays whatever it is.
+        let newest = unrecorded.len().saturating_sub(1);
+        let mut too_many = unrecorded.len().saturating_sub(UNRECORDED);
+        let mut at = 0;
+        unrecorded.retain(|record| {
+            let stays = too_many == 0 || at == newest || can_be_critical(&record.event);
+            too_many -= usize::from(!stays);
+            at += 1;
+            stays
+        });
+    }
+
     /// Whoever waits for room or for an answer hears that there will be none.
     pub fn end(&self) {
         let mut places = self.lock();
@@ -380,6 +518,8 @@ impl Inbox {
             is_to_end: places.is_to_end,
             traces,
             lost_traces: places.lost_traces,
+            named: places.named.take(),
+            unrecorded: mem::take(&mut places.unrecorded),
             ..Places::default()
         };
         drop(places);

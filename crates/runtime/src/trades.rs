@@ -21,7 +21,7 @@ use crate::owner::session::SharedSession;
 use crate::publisher::Publisher;
 use api::envelope::Refusal;
 use api::ops::transport::Topic;
-use api::read::decisions::Logged;
+use api::read::decisions::{Logged, trigger_of};
 use api::read::overview::{self, LossLimits};
 use api::read::trades::{
     AccountView, Around, Rows, Seen, TradesError, receipt_history, studied, timeline,
@@ -152,6 +152,8 @@ pub(crate) struct Sources {
     pub(crate) in_force: InForce,
     pub(crate) market: Newest<MarketSnapshot>,
     pub(crate) core: ToCore,
+    /// The names of the conditions in the catalogue, by their types.
+    pub(crate) labels: BTreeMap<String, String>,
 }
 
 /// What the thread owns.
@@ -785,7 +787,9 @@ impl Trades {
     fn log_messages(&self, now: TsNs) -> Result<Option<LogMessages>, TradesError> {
         let around = self.around(now);
         let log = self.now.log.as_ref();
-        log.map(|log| LogMessages::of(log, &around)).transpose()
+        let labels = &self.from.labels;
+        log.map(|log| LogMessages::of(log, labels, &around))
+            .transpose()
     }
 
     pub(crate) fn subscribe(&mut self, topic: &Topic) -> Result<Subscription, EngineError> {
@@ -989,13 +993,16 @@ impl Trades {
         trade_id: TradeId,
         window: Option<Window>,
     ) -> Result<TradeStudy, EngineError> {
-        let mut vog = None;
-        let mut charts = None;
+        let (mut vog, mut trigger, mut charts) = (None, None, None);
+        let labels = &self.from.labels;
         let registry = Arc::clone(&self.from.registry);
         let rows = |moment: &Stored<'_>| {
             let rows = Rows::of_trade(moment, &trade_id)?.unwrap_or_default();
             if let Some(decision_id) = rows.decision_id() {
                 vog = moment.vog(&decision_id)?;
+            }
+            if let Some(scanner) = rows.scanner() {
+                trigger = trigger_of(moment, scanner, labels)?;
             }
             let of = studied(&rows).zip(window);
             charts = of.map(|((contract, _), window)| window.charts(&registry, contract));
@@ -1011,7 +1018,7 @@ impl Trades {
             around: &around,
             view: None,
         };
-        let study = seen.study(vog, charts).map_err(not_shown)?;
+        let study = seen.study(vog, trigger, charts).map_err(not_shown)?;
         study.ok_or_else(|| no_trade(trade_id))
     }
 }

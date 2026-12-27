@@ -10,6 +10,7 @@ mod changes;
 mod closing;
 mod cover;
 mod create;
+mod emergency;
 mod entries;
 mod exits;
 mod fills;
@@ -261,6 +262,7 @@ struct Desk {
     /// The version of a strategy that holds what it bought until the settlement.
     holds: Option<DefinitionVersion>,
     can_record: bool,
+    only_less_risk: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
     reads_back: bool,
@@ -365,6 +367,7 @@ impl Desk {
             window: |_| 0,
             holds: None,
             can_record: true,
+            only_less_risk: false,
             reads_back: true,
             timeouts: vec![(1, 300)],
             set_by: 0,
@@ -489,6 +492,7 @@ impl Desk {
             liquidation_offset: &|version| ns((self.window)(version)),
             holds_to_settlement: &|strategy| self.holds == Some(strategy.version),
             can_record: self.can_record,
+            only_less_risk: self.only_less_risk,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),

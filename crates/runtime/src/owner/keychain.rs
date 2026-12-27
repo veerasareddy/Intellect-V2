@@ -25,6 +25,12 @@ impl SecretStore for Keychain {
         noted(written.map_err(|error| problem(&error, OS)))
     }
 
+    fn delete(&self, name: &str) -> Result<(), StoreError> {
+        let entry = Entry::new(name, ACCOUNT);
+        let deleted = entry.and_then(|entry| entry.delete_credential());
+        noted(deleted.map_err(|error| problem(&error, OS)))
+    }
+
     /// Some wallets of Linux show no item while they are locked. The two other systems say so.
     fn hides_items(&self) -> bool {
         OS == "linux"

@@ -38,7 +38,7 @@ pub struct OneTopic {
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[ts(
-    type = r#""system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+    type = r#""system" | "config" | "mode" | "safety" | "alerts" | "health" | "latency" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
 )]
 pub enum Topic {
     /// The platform mode, the sessions of today and the planned stop.
@@ -46,6 +46,12 @@ pub enum Topic {
     Config,
     Mode,
     Safety,
+    /// Those that wait for the owner.
+    Alerts,
+    /// The invariants, the ages of the feeds and Doctor.
+    Health,
+    /// How long the orders take from stage to stage.
+    Latency,
     Studio,
     /// The newest records of the journal.
     Events,
@@ -90,6 +96,9 @@ impl Topic {
             "config" => Self::Config,
             "mode" => Self::Mode,
             "safety" => Self::Safety,
+            "alerts" => Self::Alerts,
+            "health" => Self::Health,
+            "latency" => Self::Latency,
             "studio" => Self::Studio,
             "events" => Self::Events,
             "player" => Self::Player,
@@ -116,6 +125,9 @@ impl fmt::Display for Topic {
             Self::Config => f.write_str("config"),
             Self::Mode => f.write_str("mode"),
             Self::Safety => f.write_str("safety"),
+            Self::Alerts => f.write_str("alerts"),
+            Self::Health => f.write_str("health"),
+            Self::Latency => f.write_str("latency"),
             Self::Studio => f.write_str("studio"),
             Self::Events => f.write_str("events"),
             Self::Player => f.write_str("player"),
@@ -207,6 +219,9 @@ mod tests {
             ("config", Topic::Config),
             ("mode", Topic::Mode),
             ("safety", Topic::Safety),
+            ("alerts", Topic::Alerts),
+            ("health", Topic::Health),
+            ("latency", Topic::Latency),
             ("studio", Topic::Studio),
             ("events", Topic::Events),
             ("player", Topic::Player),
@@ -239,6 +254,9 @@ mod tests {
             "config:SPX",
             "mode:paper",
             "safety:",
+            "alerts:SPX",
+            "health:SPX",
+            "latency:",
             "studio:sc_a",
             "events:SPX",
             "player:sample",
@@ -290,9 +308,10 @@ mod tests {
         let cfg = &typescript_config();
         assert_eq!(
             Topic::decl(cfg),
-            "type Topic = \"system\" | \"config\" | \"mode\" | \"safety\" | \"studio\" | \
-             \"events\" | \"player\" | \"orders\" | \"positions\" | \"protection\" | \"trades\" | \
-             \"receipts\" | \"decisions\" | \"scanners\" | \"risk\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
+            "type Topic = \"system\" | \"config\" | \"mode\" | \"safety\" | \"alerts\" | \
+             \"health\" | \"latency\" | \"studio\" | \"events\" | \"player\" | \"orders\" | \
+             \"positions\" | \"protection\" | \"trades\" | \"receipts\" | \"decisions\" | \
+             \"scanners\" | \"risk\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(
             TopicCall::decl(cfg),

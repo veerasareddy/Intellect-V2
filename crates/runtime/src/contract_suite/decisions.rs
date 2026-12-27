@@ -15,7 +15,7 @@ fn is_empty<T: Transport>(
     let mut page = Page::<T>::open(test)?;
     for request in requests {
         let answer = page.request(operation, request.clone())?;
-        same(&answer, json!({list: []}))?;
+        same(&answer, json!({list: [], "more": false}))?;
     }
     for (limit, field) in [
         (json!(0), "limit"),
@@ -63,7 +63,11 @@ pub fn t_api_056_decisions_get<T: Transport>() -> Result<(), Failure> {
 }
 
 pub fn t_api_158_topic_decisions<T: Transport>() -> Result<(), Failure> {
-    is_silent::<T>("t-api-158", "decisions", json!({"decisions": []}))
+    is_silent::<T>(
+        "t-api-158",
+        "decisions",
+        json!({"decisions": [], "more": false}),
+    )
 }
 
 pub fn t_api_159_topic_scanners<T: Transport>() -> Result<(), Failure> {

@@ -984,6 +984,7 @@ fn with_wiring<T>(
         liquidation_offset: &|_| Duration::ZERO,
         holds_to_settlement: &|_| false,
         can_record: true,
+        only_less_risk: false,
         waits: Waits {
             ack_timeout: world.ack_timeout,
             replace_gap: hour,

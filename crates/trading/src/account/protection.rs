@@ -168,6 +168,13 @@ impl Protection {
         })
     }
 
+    /// The shares whose last record says that a flatten of the owner stands.
+    pub(super) fn flattening(&self) -> impl Iterator<Item = &AllocationId> {
+        let said = self.guards.values().map(|guard| &guard.said);
+        said.filter(|said| said.exits.flatten)
+            .map(|said| &said.allocation)
+    }
+
     fn guard(&mut self, id: &AllocationId) -> &mut Guard {
         let guard = self.guards.entry(id.trade_id);
         guard.or_insert_with(|| Guard::new(id.clone()))
@@ -473,8 +480,14 @@ impl Guard {
         if let Some(reason) = tries.and_then(|it| it.hold_back(view.turn)) {
             return Err(reason);
         }
-        // The one question whether a record is taken now. `emergency.log` answers it too (M1-49).
-        if !view.turn.wiring.can_record {
+        // The one question whether a record is taken now, be it by the journal or `emergency.log`.
+        let wiring = &view.turn.wiring;
+        let is_refused = |order: &Order| match why_replaced(order, view.share, view.trades) {
+            None => true,
+            Some(LessRisk::Fits) => order.working_qty() == terms.qty.get(),
+            Some(LessRisk::Lowers) => false,
+        };
+        if !wiring.can_record || wiring.only_less_risk && replaced.is_some_and(is_refused) {
             let contract = EvidenceValue::Text(view.contract());
             return Err(Reason::new(
                 ReasonCode::NoDurableRecord,
@@ -516,6 +529,40 @@ impl Guard {
         }
         Ok(())
     }
+}
+
+/// What makes the end or the change of a protective sell less risk. `emergency.log` takes the record
+/// only then (10 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LessRisk {
+    /// Its quantity no longer fits what the trade holds.
+    Fits,
+    /// One of the four rules of a shield has lowered the target below its price.
+    Lowers,
+}
+
+pub(super) fn why_replaced(order: &Order, share: &Allocation, trades: &Trades) -> Option<LessRisk> {
+    if !matches!(order.created().purpose, OrderPurpose::Protect(_)) {
+        return None;
+    }
+    let required = match is_protected(&share.management) {
+        true => share.held().max(0),
+        false => 0,
+    };
+    if i64::from(order.working_qty()) != required {
+        return Some(LessRisk::Fits);
+    }
+    let moved = trades.moved.get(&share.id.trade_id)?;
+    let lowers = matches!(
+        moved.mark,
+        OrderMark::SoftStop
+            | OrderMark::TimeStopProfitLock
+            | OrderMark::ExtensionLoss
+            | OrderMark::MaxHold
+    );
+    let target = target_at(share, moved.pct).filter(|_| lowers)?;
+    let is_lower = matches!(order.terms().price, OrderPrice::Limit(px) if target.price < px);
+    is_lower.then_some(LessRisk::Lowers)
 }
 
 /// Whether the open change of the order asks for as much as the new one.
@@ -622,7 +669,10 @@ impl<'a> View<'a, '_, '_> {
     fn left_over(&self) -> Option<OrderId> {
         // After the close nothing more leaves (T-FSM-297).
         let is_unjudged = self.trades.unjudged.contains(&self.share.id.trade_id);
-        if is_unjudged || is_closed(self.share, self.turn) {
+        // It serves no exit that is decided, so `emergency.log` does not take its cancel (10 §2).
+        // Until the Resume it works on, and an exit that is decided meanwhile ends it.
+        let has_no_record = self.turn.wiring.only_less_risk;
+        if is_unjudged || has_no_record || is_closed(self.share, self.turn) {
             return None;
         }
         let is_it = |order: &&Order| {

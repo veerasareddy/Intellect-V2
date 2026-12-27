@@ -18,7 +18,7 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, sessions?: MarketSessions, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, alerts_waiting?: number, session?: PlayedSession, sessions?: MarketSessions, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
@@ -78,7 +78,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "system" | "config" | "mode" | "safety" | "alerts" | "health" | "latency" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -380,23 +380,31 @@ export type EvaluatedDefinition = { id: string, version: number, name: string, }
 
 export type Scanners = { scanners: Array<ScannerRow>, };
 
-export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number | null, };
+export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, trigger: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number | null, };
 
 export type ScannersChange = { "scanner": ScannerRow } | { "signal": TapeRow };
 
 export type TapeRequest = { limit: number, };
 
-export type SignalTape = { signals: Array<TapeRow>, };
+export type SignalTape = { signals: Array<TapeRow>, more: boolean, };
 
-export type TapeRow = { at: string, scanner: EvaluatedDefinition, instrument: string, side: OptionSide, contract_id: string | null, price: string | null, decision: TapeDecision | null, };
+export type TapeRow = { at: string, scanner: EvaluatedDefinition, instrument: string, side: OptionSide, contract_id: string | null, contract: OptionContract | null, price: string | null, decision: TapeDecision | null, };
 
 export type TapeDecision = { decision_id: string, strategy: EvaluatedDefinition, outcome: DecisionOutcome, ended_by: EndedBy | null, };
 
 export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, before: string | null, limit: number, };
 
-export type Decisions = { decisions: Array<DecisionRow>, };
+export type Decisions = { decisions: Array<DecisionRow>, more: boolean, };
 
-export type DecisionRow = { decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, trade_id: string | null, };
+export type DecisionRow = { decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, contract: OptionContract | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, readings: StrikeReadings | null, trade_id: string | null, };
+
+export type StrikeReadings = { ema_8: string | null, ema_21: string | null, ema_50: string | null, sma_18: string | null, moxy_bullish: boolean | null, moxy_up: boolean | null, moxy_above_zero: boolean | null, heikin_ashi: HeikinAshiCount | null, bars: number | null, };
+
+export type HeikinAshiCount = { green: number, of: number, };
+
+export type DecisionMarket = { at: string, underlying: string | null, atm_strike: string | null, bid: string | null, ask: string | null, greeks: EntryGreeks | null, vix: string | null, atm_iv: string | null, iv_rank: string | null, expected_move: string | null, put_call: string | null, net_gex: string | null, max_pain: string | null, };
+
+export type EntryGreeks = { delta: string | null, gamma: string | null, theta: string | null, vega: string | null, iv: string | null, };
 
 export type DecisionOutcome = "APPROVED" | "NO_TRADE" | "SUPPRESSED";
 
@@ -404,7 +412,7 @@ export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_ru
 
 export type DecisionRequest = { decision_id: string, };
 
-export type DecisionDetail = { signal: Array<JudgedNode>, gates: Array<JudgedGate>, trace: Array<TracedStage>, decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, trade_id: string | null, };
+export type DecisionDetail = { signal: Array<JudgedNode>, gates: Array<JudgedGate>, market: DecisionMarket | null, trace: Array<TracedStage>, decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, contract: OptionContract | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, readings: StrikeReadings | null, trade_id: string | null, };
 
 export type JudgedGate = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window", verdict: GateVerdict, values: Record<string, unknown>, conditions: Array<JudgedNode>, };
 
@@ -512,7 +520,7 @@ export type TradesRequest = { day: string | null, book: "LIVE" | "PAPER" | "DRY"
 
 export type TradeResult = "WIN" | "LOSS" | "FLAT";
 
-export type Trades = { trades: Array<Trade>, };
+export type Trades = { trades: Array<Trade>, more: boolean, };
 
 export type Trade = { trade_id: string, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, scanner: EvaluatedDefinition | null, decision_id: string | null, continues: string | null, config_version: number, vix_at_entry: string | null, reconciling: boolean, opened: string | null, closed: string | null, qty: string, entry_px: string | null, exit_px: string | null, exit_reason: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" | null, hold_s: number | null, signal_to_fill_ms: number | null, net: Amount | null, return_on_premium_pct: string | null, receipt: TradeReceipt | null, contract: OptionContract | null, other_contract: string | null, } & ({ "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned);
 
@@ -604,15 +612,21 @@ export type FactValue = { "kind": "TEXT", "value": string } | { "kind": "COUNT",
 
 export type TradeRequest = { trade_id: string, };
 
-export type TradeTimeline = { events: Array<JournalEvent>, };
+export type TradeTimeline = { events: Array<JournalEvent>, config_receipt: ConfigReceipt | null, };
 
-export type TradeStudy = { trade: Trade, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, shield: "RAPID" | "DAY" | null, target_pct: string | null, fills: Array<StudyFill>, charts: StudyCharts | null, };
+export type ConfigReceipt = { config_version: number, config_hash: string, resolved: { [key in string]: ResolvedSetting }, waiting: Array<string>, adjustments: Array<SettingAdjustment>, };
+
+export type ResolvedSetting = { value: SettingValue, source: string, };
+
+export type SettingAdjustment = { field: string, configured: SettingValue, applied: SettingValue, reason: ShownReason, };
+
+export type TradeStudy = { trade: Trade, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, shield: "RAPID" | "DAY" | null, target_pct: string | null, fills: Array<StudyFill>, currency: string, time_zone: string, trigger: string | null, charts: StudyCharts | null, };
 
 export type StudyFill = { at: string, side: "BUY" | "SELL", qty: string, px: string, instrument_px: string | null, };
 
 export type StudyCharts = { instrument: ChartBars, option: ChartBars, };
 
-export type Mode = { environment: "paper" | "live", dry_run: PerEnvironment<boolean>, manual_route: PerEnvironment<"ACCOUNT" | "SIM">, kill_switch: boolean, };
+export type Mode = { environment: "paper" | "live", dry_run: PerEnvironment<boolean>, manual_route: PerEnvironment<"ACCOUNT" | "SIM">, kill_switch: boolean, automated_book: "LIVE" | "PAPER" | "DRY", };
 
 export type PerEnvironment<T> = { paper: T, live: T, };
 

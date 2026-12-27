@@ -23,7 +23,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 76] = [
+const COMMANDS: [&str; 83] = [
     "system_version",
     "system_status",
     "system_restart",
@@ -51,6 +51,13 @@ const COMMANDS: [&str; 76] = [
     "mode_set_kill_switch",
     "safety_state",
     "safety_resume",
+    "alerts_inbox",
+    "alerts_ack",
+    "health_summary",
+    "health_invariants",
+    "health_latency",
+    "doctor_run",
+    "doctor_report",
     "market_quotes",
     "market_expiries",
     "market_chain",

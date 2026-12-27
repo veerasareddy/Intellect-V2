@@ -251,6 +251,10 @@ Both sides are 50,000.00 ✓. The option trade realizes (1.50 − 2.00) × 100 =
   price, otherwise the official close of the underlying's session as the market data records it
   (11). The entry names its source. It is posted only when the broker has reported the delivery
   and `S` is known; until then the trade stays in EXPIRY_PENDING_SETTLEMENT.
+- **On a recorded day that the engine replays (ADR-0058)** no broker reports an outcome, so the simulator does it when the data of the day end. A cash-settled contract with the
+  PM close (SPXW) settles at the last value of its index, if that value is from the settlement time of the series or later. This is a stand-in and no official
+  close. Without such a value, and for SPY, QQQ and every series that settles at the opening prices, nothing is made up: the trade stays in
+  EXPIRY_PENDING_SETTLEMENT. An official close needs a message of its own in the format of 10 §9 first. On live data this rule never holds.
 - **`S` moves no money.** It only divides the result between the option trade and the stock lot.
   Their sum is fixed by the broker's cash at the strike, so a wrong `S` cannot create or lose a
   dollar in the ledger.

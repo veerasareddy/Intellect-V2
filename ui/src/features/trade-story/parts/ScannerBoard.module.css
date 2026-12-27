@@ -9,3 +9,4 @@
 .last { color: var(--text-muted); }
 .num { text-align: right; font-weight: 700; }
 .table th:last-child { text-align: right; }
+.empty { margin: 0; padding: 20px; text-align: center; font: 12px var(--font-ui); color: var(--text-dim); }

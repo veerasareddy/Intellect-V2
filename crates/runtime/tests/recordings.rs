@@ -141,6 +141,63 @@ const STUDIO: [&str; 4] = [
     r#"{"op":"studio.catalogue","request":{}}"#,
 ];
 
+const DECISIONS: &str = concat!(
+    r#"{"op":"decisions.list","request":{"instrument":"SPX","outcome":null,"#,
+    r#""before":null,"limit":200}}"#,
+);
+const TRADES: &str = concat!(
+    r#"{"op":"trades.list","request":{"day":null,"book":null,"side":null,"#,
+    r#""strategy":null,"scanner":null,"result":null,"before":null}}"#,
+);
+
+/// With the fields that the page names: a recording is found by the whole line.
+const DEFINITIONS: &str = r#"{"op":"studio.definitions","request":{"kind":null,"state":null}}"#;
+const MODE: &str = r#"{"op":"mode.get","request":{}}"#;
+
+/// The figures of the book PAPER, for each choice of the days.
+const FIGURES: [&str; 3] = [
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":1}}"#,
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":7}}"#,
+    r#"{"op":"stats.single","request":{"book":"PAPER","days":null}}"#,
+];
+
+/// The same of the book DRY, in which a played day is.
+const FIGURES_OF_THE_DAY: [&str; 3] = [
+    r#"{"op":"stats.single","request":{"book":"DRY","days":null}}"#,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":7}}"#,
+];
+
+/// The Trade Story page asks again when one of these has news, and lets them go when it is left.
+const STORY_TOPICS: [&str; 2] = [
+    r#"{"op":"subscribe","topics":["trades","decisions","scanners"]}"#,
+    r#"{"op":"unsubscribe","topics":["trades","decisions","scanners"]}"#,
+];
+
+/// What the Trade Story page asks before it knows an id.
+const STORY: [&str; 11] = [
+    STORY_TOPICS[0],
+    r#"{"op":"market.context","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"scanners.list","request":{}}"#,
+    r#"{"op":"signals.tape","request":{"limit":200}}"#,
+    DECISIONS,
+    concat!(
+        r#"{"op":"decisions.list","request":{"instrument":"SPY","outcome":null,"#,
+        r#""before":null,"limit":200}}"#,
+    ),
+    concat!(
+        r#"{"op":"decisions.list","request":{"instrument":"QQQ","outcome":null,"#,
+        r#""before":null,"limit":200}}"#,
+    ),
+    TRADES,
+    concat!(
+        r#"{"op":"trades.list","request":{"day":"20270310","book":null,"side":null,"#,
+        r#""strategy":null,"scanner":null,"result":null,"before":null}}"#,
+    ),
+    MODE,
+    STATUS,
+];
+
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -173,7 +230,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 23] = [
+const RECORDINGS: [(&str, Before, Script); 25] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -241,26 +298,25 @@ const RECORDINGS: [(&str, Before, Script); 23] = [
     }),
     // The trade of the day from its signal to its receipt, and the signals around it.
     ("player-trade.json", Before::LoadedForATrade, |engine| {
-        engine.sign_in();
-        engine.command("player.control", r#"{"action":"PLAY"}"#);
-        engine.told(at_ns(10, 22, 0), 1);
-        engine.told(at_ns(10, 24, 0), 1);
-        // The venue answers after a quarter of a second, and the core looks at each tenth.
-        engine.told(at_ns(11, 44, 0), 5);
-        engine.told(at_ns(11, 44, 0) + 300_000_000, 1);
-        // The entry is filled and its target goes out.
-        engine.told(at_ns(11, 45, 57), 12);
-        engine.told(at_ns(11, 45, 57) + 300_000_000, 2);
-        engine.told(at_ns(11, 46, 0), 1);
-        engine.told(at_ns(11, 50, 0), 1);
-        // The target is filled, and the trade is closed.
-        engine.told(at_ns(11, 55, 42), 8);
-        engine.told(at_ns(11, 55, 42) + 300_000_000, 4);
-        engine.later(at_ns(11, 56, 0));
-        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.trades_once();
         engine.confirmed(LEAVE);
         // The mark of the stop.
         engine.awaited(&Topic::Events, 1);
+    }),
+    // The same day, and the Trade Story page is opened after the trade.
+    ("trade-story.json", Before::LoadedForATrade, |engine| {
+        engine.trades_once();
+        engine.tells_the_story();
+    }),
+    // The same day with a capital that reaches no contract: two reasons and no trade.
+    ("trade-story-no-trade.json", Before::Loaded, |engine| {
+        engine.sign_in();
+        engine.command("player.control", r#"{"action":"PLAY"}"#);
+        for (hour, minute) in [(10, 22), (10, 24), (11, 44), (11, 46), (11, 50)] {
+            engine.told(at_ns(hour, minute, 0), 1);
+        }
+        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.tells_the_story();
     }),
     // Every page is visited while the day stands in its first second.
     ("player-pages.json", Before::Loaded, |engine| {
@@ -270,6 +326,10 @@ const RECORDINGS: [(&str, Before, Script); 23] = [
         engine.send_all(&WITHOUT_OPTIONS);
         engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
+        engine.send_all(&STORY_TOPICS);
+        engine.send(MODE);
+        engine.send_all(&FIGURES);
+        engine.send_all(&FIGURES_OF_THE_DAY);
     }),
     // The normal start after a LOAD that could not be loaded.
     ("player-not-loaded.json", Before::NotLoaded, |engine| {
@@ -644,6 +704,58 @@ impl Recorder {
             found.starts_with(&name)
         };
         DataDir::open(Some(&paths.find(is_it).unwrap())).unwrap()
+    }
+
+    /// Signs in and plays the day until its one trade is closed.
+    fn trades_once(&mut self) {
+        self.sign_in();
+        self.command("player.control", r#"{"action":"PLAY"}"#);
+        self.told(at_ns(10, 22, 0), 1);
+        self.told(at_ns(10, 24, 0), 1);
+        // The venue answers after a quarter of a second, and the core looks at each tenth.
+        self.told(at_ns(11, 44, 0), 5);
+        self.told(at_ns(11, 44, 0) + 300_000_000, 1);
+        // The entry is filled and its target goes out.
+        self.told(at_ns(11, 45, 57), 12);
+        self.told(at_ns(11, 45, 57) + 300_000_000, 2);
+        self.told(at_ns(11, 46, 0), 1);
+        self.told(at_ns(11, 50, 0), 1);
+        // The target is filled, and the trade is closed.
+        self.told(at_ns(11, 55, 42), 8);
+        self.told(at_ns(11, 55, 42) + 300_000_000, 4);
+        self.later(at_ns(11, 56, 0));
+        self.command("player.control", r#"{"action":"PAUSE"}"#);
+    }
+
+    /// What the page asks at once, then the newest Decision of each reason and every trade.
+    fn tells_the_story(&mut self) {
+        self.send_all(&STORY);
+        self.send_all(&FIGURES);
+        self.send_all(&FIGURES_OF_THE_DAY);
+        self.send(DEFINITIONS);
+        let decisions = self.unrecorded(DECISIONS)["decisions"].take();
+        let mut reasons = BTreeSet::new();
+        for decision in decisions.as_array().unwrap() {
+            if reasons.insert(decision["ended_by"]["reason_code"].to_string()) {
+                self.asks("decisions.get", "decision_id", &decision["decision_id"]);
+            }
+        }
+        let trades = self.unrecorded(TRADES)["trades"].take();
+        for trade in trades.as_array().unwrap() {
+            for op in ["trades.get", "trades.timeline", "trades.study"] {
+                self.asks(op, "trade_id", &trade["trade_id"]);
+            }
+            let receipt = &trade["receipt"]["receipt_id"];
+            self.asks("receipts.get", "receipt_id", receipt);
+        }
+    }
+
+    fn asks(&mut self, op: &str, field: &str, id: &Value) {
+        self.send(&format!(r#"{{"op":"{op}","request":{{"{field}":{id}}}}}"#));
+    }
+
+    fn unrecorded(&mut self, line: &str) -> Value {
+        serde_json::from_str(&self.answer(line)).unwrap()
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {

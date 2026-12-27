@@ -11,7 +11,7 @@ export function SearchForm({ onSearch, error }: SearchFormProps) {
   return (
     <form className={styles.form} onSubmit={submit} role="search">
       <input className={styles.input} value={text} onChange={(e) => { setText(e.target.value) }} aria-label="Search trades"
-        placeholder="Search by trade # (e.g. 72) or trade ID..." />
+        placeholder="Search by the whole trade ID, as its trade shows it..." />
       <button type="submit" className={styles.button}>Search</button>
       {error ? <span className={styles.error} role="alert">{error}</span> : null}
     </form>

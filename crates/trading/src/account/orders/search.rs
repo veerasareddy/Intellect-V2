@@ -1103,7 +1103,8 @@ impl Node {
         if let Some(wanted) = order.wanted_dead.filter(|_| order.known.is_settled()) {
             let held = order.held.as_ref().map(|held| held.command);
             let cause = wanted.wish.cause;
-            let is_decided = matches!(held, Some(Waiting::Cancel(held)) if held == cause);
+            let is_decided =
+                matches!(held, Some(Waiting::Cancel { cause: held, .. }) if held == cause);
             assert!(is_decided || wanted.not_before.0 > 0);
         }
         self.check_what_changes_nothing();

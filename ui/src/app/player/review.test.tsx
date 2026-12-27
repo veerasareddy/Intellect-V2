@@ -195,7 +195,7 @@ describe('what the banner says of the other pages and of a broken topic', () => 
     const engine = fake()
     const view = await mount(engine, null)
     await say(engine, { loaded: LOADED })
-    expect(banner(view)?.textContent).toContain('Only Options, and the chart and the chain on Manual, show this day. Other trading figures are examples.')
+    expect(banner(view)?.textContent).toContain('Only Options, Trade Story, and the chart and the chain on Manual show this day. Other trading figures are examples.')
     await say(engine, { loaded: null })
     expect(view.textContent).not.toContain('examples')
   })

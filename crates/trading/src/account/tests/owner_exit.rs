@@ -117,7 +117,7 @@ pub(super) fn flattening() -> Leaving {
 }
 
 /// The hard stop has fired, and its first rung works at 0.46. It is order number 3.
-fn stopping() -> Leaving {
+pub(super) fn stopping() -> Leaving {
     let mut trade = guarded(day);
     let clears = ["cancel 2 STOP_LADDER", "CLEARING RUNG0"];
     assert_eq!(trade.bids(48), clears);
@@ -739,6 +739,16 @@ fn t_fsm_293_the_owner_is_told_when_nothing_protects_the_position() {
     trade.arrives(2);
     assert_eq!(trade.is_cancelled(2, 0), ["DONE"]);
     assert_eq!(told(&trade), Some(NotClosed::OwnersEnded));
+
+    // The alert ends when the owner gives the position back, although the exit still says it.
+    let named = |trade: &Leaving| {
+        let open = trade.desk.account.open_exits().into_iter();
+        open.map(|exit| exit.why).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&trade), [Some(NotClosed::OwnersEnded)]);
+    sets(&mut trade, SYSTEM);
+    assert_eq!(told(&trade), Some(NotClosed::OwnersEnded));
+    assert_eq!(named(&trade), []);
 }
 
 /// The entry has bought 4 of 10, and their target works.
@@ -1542,10 +1552,11 @@ fn a_takeover_that_was_given_back_does_not_come_back_after_a_restart() {
     cancels(&mut trade, 2);
     trade.leaves();
     sets(&mut trade, SYSTEM);
-    // The venue refuses the cancel, and it is decided again: it lasts until the order is dead.
+    // The venue refuses the cancel, and it is decided again: it lasts until the order is dead. It no
+    // longer says that the owner takes over, since the hand-back is the newer word (ADR-0058).
     trade.is_said(2, ReportedStatus::CancelRefused, 0);
     trade.is_there(2, 0);
-    assert_eq!(trade.waits(RUNG_INTERVAL), ["cancel 2 OWNER_TAKES_OVER"]);
+    assert_eq!(trade.waits(RUNG_INTERVAL), ["cancel 2 OWNER"]);
     trade.restarts();
     assert_eq!(management(&trade), kept_by(Kind::Rapid));
 }

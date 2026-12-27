@@ -56,6 +56,7 @@ impl Starting {
                 written(&SystemStatus {
                     data_state,
                     owner: None,
+                    alerts_waiting: None,
                     session: None,
                     sessions: None,
                 })

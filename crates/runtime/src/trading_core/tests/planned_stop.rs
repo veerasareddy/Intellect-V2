@@ -16,13 +16,13 @@ use storage::sql_for_tests::hold;
 /// Longer than anything here takes, in tenths of a second.
 const LONG: u32 = 50;
 
-struct Planned {
+pub(super) struct Planned {
     stop: PlannedStop,
     asked: Cell<u32>,
 }
 
 impl Planned {
-    fn of(bench: &Bench) -> Self {
+    pub(super) fn of(bench: &Bench) -> Self {
         Self::with(Self::around(bench))
     }
 
@@ -67,7 +67,7 @@ impl Planned {
     }
 
     /// The owner sees the list and confirms it.
-    fn begins(&self, bench: &mut Bench) -> Value {
+    pub(super) fn begins(&self, bench: &mut Bench) -> Value {
         let list = self.list(bench);
         let begun = self.ends_in(bench, Ending::Quit, list["token"].as_str());
         assert_eq!(begun, Ok(()), "{list}");
@@ -90,6 +90,12 @@ impl Planned {
     fn keeps_running(&self, bench: &mut Bench) {
         let kept = self.answers(bench, json!({"answer": "KEEP_RUNNING"}));
         assert_eq!(kept, Ok(()));
+    }
+
+    /// One round of the stop.
+    pub(super) fn is_over(&self) -> bool {
+        self.stop.round();
+        self.stop.is_over()
     }
 
     /// The core and the stop go on, and everything becomes durable as it comes.
@@ -147,7 +153,7 @@ fn len(list: &Value, of: &str) -> usize {
 }
 
 /// A position, by the sell that rests for it.
-fn position(bench: &mut Bench) -> OrderCreated {
+pub(super) fn position(bench: &mut Bench) -> OrderCreated {
     bench.filled(CALL);
     let sell = bench.last_created();
     bench.durable();

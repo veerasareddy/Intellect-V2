@@ -34,6 +34,7 @@ fn nothing() -> MarketSnapshot {
     MarketSnapshot {
         at: NOW,
         instruments: Vec::new(),
+        is_day_over: false,
     }
 }
 

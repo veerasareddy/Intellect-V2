@@ -1,25 +1,31 @@
-import type { StoryWaterfall } from '@/data/decisions'
+import type { DecisionDetail } from '@/contract/types'
 import { useCssVar } from '@/shared/useCssVar'
-import { formatValue } from '../logic/value'
+import { formatDelta } from '../logic/delta'
+import { STAGES } from '../logic/names'
+import { took } from '../logic/values'
 import { barWidths } from '../logic/waterfall'
 import styles from './Waterfall.module.css'
-function Bar({ width }: { width: number }) {
+
+function Bar({ width }: { readonly width: number }) {
   const ref = useCssVar<HTMLDivElement>('--w', `${String(width)}%`)
   return <div ref={ref} className={styles.bar} />
 }
-/** Where the time between the decision and the exit went. Bars are on a log scale; the figure beside each is the real duration. */
-export function Waterfall({ waterfall: w }: { waterfall: StoryWaterfall }) {
-  const widths = barWidths(w.stages.map((s) => s.ms))
+
+interface Props { readonly trace: DecisionDetail['trace']; readonly signalToFillMs: number | null }
+
+/** Where the time of the entry went, stage by stage as the engine traced it. Bars are on a log scale; the figure beside each is the real duration. */
+export function Waterfall({ trace, signalToFillMs }: Props) {
+  const stages = trace.flatMap((s) => (s.took_us === null ? [] : [{ stage: s.stage, us: s.took_us }]))
+  const widths = barWidths(stages.map((s) => s.us / 1000))
   return (
     <div>
       <div className={styles.head}>
-        <div><div className={styles.cap}>Signal to first fill</div><div className={styles.big}>{w.total_ms === null ? '—' : formatValue({ kind: 'duration_ms', ms: w.total_ms })}</div></div>
-        <div><div className={styles.cap}>Decision took</div><div className={styles.big}>{w.decision_us === null ? '—' : formatValue({ kind: 'duration_us', us: w.decision_us })}</div></div>
+        <div><div className={styles.cap}>Signal to first fill</div><div className={styles.big}>{signalToFillMs === null ? '—' : formatDelta(signalToFillMs).replace(/^\+/, '')}</div></div>
       </div>
-      {w.stages.length === 0 ? <p className={styles.none}>No timed stages were recorded.</p> : (
+      {stages.length === 0 ? <p className={styles.none}>No timed stages were recorded.</p> : (
         <ul className={styles.list} aria-label="Latency by stage">
-          {w.stages.map((s, i) => (
-            <li key={s.key} className={styles.row}><span className={styles.label}>{s.label}</span><span className={styles.track}><Bar width={widths[i] ?? 0} /></span><span className={styles.ms}>{formatValue({ kind: 'duration_ms', ms: s.ms })}</span></li>
+          {stages.map((s, i) => (
+            <li key={s.stage} className={styles.row}><span className={styles.label}>{STAGES[s.stage]}</span><span className={styles.track}><Bar width={widths[i] ?? 0} /></span><span className={styles.ms}>{took(s.us)}</span></li>
           ))}
         </ul>
       )}

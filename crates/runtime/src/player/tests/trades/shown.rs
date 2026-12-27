@@ -2,13 +2,13 @@
 //! final receipt. The figures are those of the story in `trades.rs`.
 
 use super::*;
-use crate::engine::tests::{in_the_trades, record};
+use crate::engine::tests::in_the_trades;
+use crate::market_loop::tests::until;
 use crate::trades::Newest;
 use crate::trades::tests::{forget_the_view, sources};
-use api::read::trades::{AccountView, Rows, studied};
+use api::read::trades::AccountView;
 use api::types::identity::Id;
 use intellect_core::config::SettingValue;
-use intellect_core::event::{StudyBars, TradeWindowCaptured};
 use intellect_core::id::TradeId;
 use intellect_core::num::Px;
 use std::collections::BTreeSet;
@@ -21,6 +21,8 @@ const ENTERS: i64 = 136 * MINUTE_MS;
 const FILLED: i64 = 138 * MINUTE_MS;
 /// 11:50:00. The trade holds its contract.
 const HOLDS: i64 = 141 * MINUTE_MS;
+/// 14:00:00, in nanoseconds. The trade has all bars of its study.
+const WHOLE: i64 = 271 * MINUTE_MS * 1_000_000;
 const TOPICS: [(Topic, &str, &str); 5] = [
     (Topic::Orders, "orders", "order_id"),
     (Topic::Positions, "positions", "trade_id"),
@@ -152,7 +154,7 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     let mut page = Page::open(&engine);
     assert_eq!(
         ask(&engine, "trades.list", json!({})),
-        json!({"trades": []})
+        json!({"trades": [], "more": false})
     );
     let studio = engine.subscribe(Topic::Studio).unwrap();
 
@@ -258,6 +260,7 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     let id = json!({"trade_id": trade["trade_id"]});
     assert_eq!(ask(&engine, "trades.get", id.clone()), *trade);
     let events = ask(&engine, "trades.timeline", id.clone());
+    is_as_configured(trade, &events["config_receipt"]);
     let events = events["events"].as_array().unwrap();
     let mut times: Vec<_> = events.iter().map(|it| it["at"].as_str().unwrap()).collect();
     assert!(times.len() > 5);
@@ -290,9 +293,71 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
             "{request}"
         );
     }
-    is_studied(&engine, &temp, trade);
+    is_studied(&engine, &clock, &temp, trade);
     // It names the panic of the market that the study needed.
     assert!(engine.shutdown().is_err());
+}
+
+/// A trade that ends by its settlement ends for every reader as one that was sold does: the pages
+/// hear of it, its alerts name it by the id under which the pages know it, and the bars of its study
+/// are kept.
+#[test]
+fn a_settled_trade_is_the_same_one_for_the_pages_the_alerts_and_its_window() {
+    let temp = short::holds_to_settlement("settled");
+    let clock = clock();
+    let of_the_day = Day {
+        text: short::held_day(&[(0, "5995.00"), (30, "6007.25")]),
+        runs: PlayedWith::Own,
+        ..SAMPLE
+    };
+    let engine = loaded_with(&temp, &of_the_day, &clock);
+    let mut page = Page::open(&engine);
+    let run = run_of(&temp);
+    plays(&engine, &clock, 1..=20, &mut page);
+    let is_final = |it: &Value| it["trades"][0]["receipt"]["status"] == "FINAL";
+    let trades = at_last(&engine, "trades.list", is_final);
+    let trade = only(&trades, "trades");
+    page.hears();
+    let [orders, positions, _, told, receipts] = &page.state()[..] else {
+        panic!("not five");
+    };
+    assert_eq!(only(told, "trades"), trade);
+    assert_eq!(positions["positions"], json!([]));
+    assert_eq!(only(receipts, "receipts")["status"], "FINAL");
+    // Bought at 3.50 and worth 7.25 a share at the end, less the fees of the entry.
+    assert_eq!(trade["net"]["amount"].as_str().unwrap()[..3], *"373");
+    let mut all = orders["orders"].as_array().unwrap().iter();
+    let order = all.find(|it| it["role"] == "ENTRY").unwrap();
+
+    alerts_are_written(&engine);
+    let inbox = ask(&engine, "alerts.inbox", json!({"before": null}));
+    let scope = |key: &str| {
+        let mut all = inbox["alerts"].as_array().unwrap().iter();
+        let found = all.find(|alert| alert["key"] == key);
+        found.unwrap_or_else(|| panic!("no {key}: {inbox:#}"))["scope"].clone()
+    };
+    let of_the_trade = json!({"kind": "trade", "id": trade["trade_id"]});
+    assert_eq!(scope("trade.cycle.provisional_close.v1"), of_the_trade);
+    assert_eq!(scope("trade.cycle.finalized.v1"), of_the_trade);
+    let of_the_order = json!({"kind": "order", "id": order["order_id"]});
+    assert_eq!(scope("order.entry.filled.v1"), of_the_order);
+    assert_eq!(order["trade_id"], trade["trade_id"]);
+
+    let trade_id: Id<TradeId> = serde_json::from_value(trade["trade_id"].clone()).unwrap();
+    until(|| {
+        let mut tables = Tables::open(&run).unwrap();
+        let moment = tables.moment().unwrap();
+        moment.window(&trade_id.0).unwrap().is_some()
+    });
+    let study = ask(
+        &engine,
+        "trades.study",
+        json!({"trade_id": trade["trade_id"]}),
+    );
+    assert_eq!(study["trade"], *trade);
+    assert_eq!(study["fills"].as_array().unwrap().len(), 1);
+    assert_ne!(study["charts"], Value::Null);
+    engine.shutdown().unwrap();
 }
 
 /// "None" of a stop or an exit means that none is decided (19 §4), and never that nobody has said it.
@@ -458,7 +523,7 @@ fn a_new_day_begins_with_what_is_still_open(engine: &Engine) {
 }
 
 /// T-STUDY-001 to T-STUDY-003.
-fn is_studied(engine: &Engine, temp: &Temp, trade: &Value) {
+fn is_studied(engine: &Engine, clock: &VirtualClock, temp: &Temp, trade: &Value) {
     let id = json!({"trade_id": trade["trade_id"]});
     let run = run_of(temp);
     let count = || Tables::open(&run).unwrap().records_after(0).unwrap().len();
@@ -467,6 +532,8 @@ fn is_studied(engine: &Engine, temp: &Temp, trade: &Value) {
     assert_eq!(study, ask(engine, "trades.study", id.clone()));
     assert_eq!(count(), before, "a study writes nothing");
     assert_eq!(study["trade"], *trade);
+    let words = ["currency", "time_zone", "trigger"].map(|name| study[name].as_str().unwrap());
+    assert_eq!(words, ["USD", "America/New_York", "EMA crosses EMA"]);
     let fills = study["fills"].as_array().unwrap();
     let shown = |it: &Value| [it["side"].clone(), it["px"].clone(), it["qty"].clone()];
     assert_eq!(shown(&fills[0]), ["BUY", "4.70", "1"]);
@@ -489,24 +556,58 @@ fn is_studied(engine: &Engine, temp: &Temp, trade: &Value) {
         assert!((number(&line[at]) - mean).abs() < 0.000_01, "{at}");
     }
 
-    // From the window that is kept it is the same answer, also when the market store has nothing.
+    // A second before 14:00 the eighth bar of SPX after the last fill has not ended.
     let trade_id: Id<TradeId> = serde_json::from_value(trade["trade_id"].clone()).unwrap();
-    let mut tables = Tables::open(&run).unwrap();
-    let rows = Rows::of_trade(&tables.moment().unwrap(), &trade_id.0).unwrap();
-    let (contract, of_fills) = studied(&rows.unwrap()).unwrap();
-    let bars = in_the_market(engine, move |market| market.window(&contract, of_fills)).unwrap();
-    let captured = Event::TradeWindowCaptured(TradeWindowCaptured {
-        trade_id: trade_id.0,
-        instrument_bars: StudyBars::of(&bars.instrument),
-        option_bars: StudyBars::of(&bars.option),
-    });
-    // The market loses its data. Without a window nothing is drawn.
-    panic_in_the_market(engine);
+    let kept = || {
+        let mut tables = Tables::open(&run).unwrap();
+        tables.moment().unwrap().window(&trade_id.0).unwrap()
+    };
+    in_the_market(engine, |market| market.drive(Drive::Play));
+    goes_to(engine, clock, TsNs(BEGIN + WHOLE - SECOND));
+    assert!(kept().is_none());
+    let whole = ask(engine, "trades.study", id.clone());
+    goes_to(engine, clock, TsNs(BEGIN + WHOLE + SECOND));
+    until(|| kept().is_some());
+    let study = ask(engine, "trades.study", id.clone());
+    let bars = |of: &Value, chart: &str| of["charts"][chart]["bars"].as_array().unwrap().len();
+    assert_eq!((bars(&whole, "option"), bars(&study, "option")), (56, 56));
     assert_eq!(
-        ask(engine, "trades.study", id.clone())["charts"],
-        Value::Null
+        (bars(&whole, "instrument"), bars(&study, "instrument")),
+        (22, 23)
     );
-    let account = "sim:paper:RUN1".parse().unwrap();
-    record(engine, Stream::Account(account), captured);
-    assert_eq!(ask(engine, "trades.study", id), study);
+    assert_eq!(study["fills"], whole["fills"]);
+
+    // The market loses its data: from the window it is the same answer. Without one nothing is
+    // drawn.
+    panic_in_the_market(engine);
+    assert_eq!(ask(engine, "trades.study", id.clone()), study);
+    let held = hold(&run).unwrap();
+    held.write("DELETE FROM trade_windows").unwrap();
+    assert_eq!(ask(engine, "trades.study", id)["charts"], Value::Null);
+}
+
+fn goes_to(engine: &Engine, clock: &VirtualClock, end: TsNs) {
+    let left = end.0 - in_the_market(engine, |market| time_of(market)).0;
+    clock.set(
+        TsNs(clock.ts_ns().0 + left),
+        MonoNs(clock.mono_ns().0 + left),
+    );
+    in_the_market(engine, |_| ());
+}
+
+/// REQ-UI-052: what was in force at the entry, and what became of it.
+fn is_as_configured(trade: &Value, receipt: &Value) {
+    assert_eq!(receipt["config_version"], trade["config_version"]);
+    let resolved = receipt["resolved"].as_object().unwrap();
+    assert_eq!(resolved["risk_capital"]["value"], "50000.00");
+    assert!(resolved.contains_key("target_pct") && resolved.len() > 10);
+    let adjustments = receipt["adjustments"].as_array().unwrap();
+    let qty = adjustments.iter().find(|it| it["field"] == "qty").unwrap();
+    assert_eq!(qty["applied"].to_string(), trade["qty"].as_str().unwrap());
+    assert_eq!(qty["reason"]["reason_code"], "QTY_ROUNDED_DOWN");
+    assert_eq!(qty["configured"], "1.063829");
+    // Changed after the decision.
+    let target = adjustments.last().unwrap();
+    let values = ["field", "configured", "applied"].map(|name| target[name].as_str().unwrap());
+    assert_eq!(values, ["target_px", "5.875", "5.90"]);
 }

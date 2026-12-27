@@ -33,8 +33,11 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
             "self.modes.report(&fault)",
         )),
     ),
-    // The authority itself.
+    // The authority itself, and which of its records the emergency log takes.
+    ("crates/runtime/src/mode_controller/failing.rs", None),
     ("crates/runtime/src/mode_controller/state.rs", None),
+    // It only knows the record of a halt that the owner was told of before.
+    ("crates/runtime/src/notify.rs", None),
     (
         "crates/runtime/src/owner.rs",
         Some((
@@ -49,7 +52,7 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
     (
         "crates/runtime/src/trading_core.rs",
         Some((
-            "crates/runtime/src/trading_core.rs",
+            "crates/runtime/src/trading_core/failing.rs",
             "self.world.modes.halt(HaltCause::JournalAppendFailures)",
         )),
     ),
@@ -57,6 +60,8 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
     ("crates/storage/src/emergency/admitted.rs", None),
     // The table that keeps it.
     ("crates/storage/src/projection/mode.rs", None),
+    // It only says to the owner that it is halted.
+    ("crates/trading/src/alert_policy.rs", None),
 ];
 
 /// The code of every file of this folder without its tests, by the path from the repository.

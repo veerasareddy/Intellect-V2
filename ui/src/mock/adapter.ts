@@ -3,7 +3,6 @@
 // shapes (or moves each page to the V2 contract) and deletes the mock.
 import { MockEngine } from '@engine/engine'
 import type { Bar } from '@engine/indicators'
-import { parseContractId } from '@engine/contract/contractId'
 import { historyOfOption, readiness, rulesFor } from '@engine/optionHistory'
 import type { ReceiptView } from '@engine/contract/live'
 import { toPx } from '@engine/contract/money'
@@ -60,9 +59,6 @@ export function deltaLadder(sym: string) {
 }
 
 const barTs = (t: number) => new Date(real(t)).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '+00:00')
-/** The trading day of an instant: the New York calendar date, never the UTC date (05 §3a). */
-const SESSION_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
-const sessionDate = (simMs: number = engine.market.now) => SESSION_DATE.format(real(simMs))
 export const ohlc = (bs: Bar[], fmt = barTs) => bs.map((b) => ({ t: fmt(b.t), o: +b.o.toFixed(2), h: +b.h.toFixed(2), l: +b.l.toFixed(2), c: +b.c.toFixed(2) }))
 const AVAILABLE = { state: 'OK', reason: 'data available', detail: '', broker: 'mock', hint: '' }
 const TF_LABEL: Record<string, string> = { '1m': '1 min', '2m': '2 mins', '5m': '5 mins', '10m': '10 mins', '15m': '15 mins' }
@@ -103,12 +99,3 @@ export function safety() { const m = engine.modeView(); return { kill_switch: m.
 // ── trades and receipts ───────────────────────────────────────────────────
 const latest = (rs: ReceiptView[]) => { const m = new Map<string, ReceiptView>(); for (const r of rs) if (!m.has(r.receiptId) || m.get(r.receiptId)!.revision < r.revision) m.set(r.receiptId, r); return [...m.values()].sort((a, b) => b.lastExitTs - a.lastExitTs) }
 export const singleReceipts = () => latest(engine.receiptsView('SINGLE'))
-export function trades() {
-  const closed = singleReceipts().map((r) => {
-    const parts = r.contract.split(' '), strike = Number(parts[1]?.slice(0, -1)), right = parts[1]?.slice(-1) === 'C' ? 'call' : 'put'
-    return { trade_id: ref(r.tradeRef), source: r.strategy === 'manual' ? 'manual_ui' : 'automation', direction: r.direction === 'CALL' ? 'bullish' : 'bearish', underlying_symbol: parts[0], strategy_name: r.strategy, scanner_name: r.strategy, environment: r.book === 'DRY' ? 'dry_run' : 'paper', session_date: sessionDate(r.lastExitTs), current_stage: 'closed', created_at: iso(r.firstEntryTs), updated_at: iso(r.lastExitTs), contract_symbol: r.contract, strike, right, quantity: r.qty, entry_price: n(r.entryVwap), exit_price: n(r.exitVwap), realized_pnl: n(r.net), is_terminal: true, is_active_position: false, signal_to_fill_ms: 38 }
-  })
-  const open = engine.positionsView().map((p) => { const c = parseContractId(p.contract); return { trade_id: ref(p.tradeRef), source: p.origin === 'MANUAL' ? 'manual_ui' : 'automation', direction: c.right === 'C' ? 'bullish' : 'bearish', underlying_symbol: c.symbol, strategy_name: p.strategy, scanner_name: p.strategy, environment: 'paper', session_date: sessionDate(), current_stage: 'buy_filled', created_at: iso(p.openedTs), updated_at: iso(), strike: c.strike / 1e6, right: c.right === 'C' ? 'call' : 'put', quantity: p.qty, entry_price: n(p.avgCost), exit_price: 0, realized_pnl: 0, is_terminal: false, is_active_position: true, signal_to_fill_ms: 38 } })
-  const all = [...open, ...closed]
-  return { trades: all, total: all.length, offset: 0, limit: 100, filters_applied: { environment: 'paper' } }
-}

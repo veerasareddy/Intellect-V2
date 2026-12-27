@@ -7,6 +7,9 @@ describe('barWidths', () => {
     expect(short).toBeGreaterThanOrEqual(2)
     expect(short).toBeLessThan(20)
   })
+  it('never lets a timed stage vanish, however short', () => {
+    expect(barWidths([0.001, 300_000])[0]).toBe(2)
+  })
   it('orders the bars like the durations', () => {
     const w = barWidths([5, 50, 5000])
     expect(w[0] ?? 0).toBeLessThan(w[1] ?? 0)

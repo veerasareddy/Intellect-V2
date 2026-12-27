@@ -676,7 +676,7 @@ fn t_fsm_159_after_a_restart_the_record_says_the_same_until_the_list_is_here() {
 }
 
 /// Everything is sold, and all is paid but the last fee.
-fn sold_out() -> Guarded {
+pub(super) fn sold_out() -> Guarded {
     let mut trade = Guarded::covered();
     trade.fills(2, "S", 4);
     trade.is_cancelled(1, 4);
@@ -686,7 +686,7 @@ fn sold_out() -> Guarded {
 }
 
 /// The trade ends with that.
-fn pays_the_last_fee(trade: &mut Guarded) {
+pub(super) fn pays_the_last_fee(trade: &mut Guarded) {
     trade.does(charged(fees("S", 1, 100, None)));
     let share = trade.desk.account.trades.ledger.all().next().unwrap();
     assert!(share.is_over());

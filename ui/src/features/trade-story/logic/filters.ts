@@ -1,26 +1,32 @@
-import type { TradeRow } from '@/data/trades'
-import { groupOf } from './stages'
+// The filters of the Trade List. The engine filters by all but the view, which only hides rows of the
+// page it sent.
+import type { Trade, TradesRequest } from '@/contract/types'
+import { stateOf } from './tradeWords'
+
 export type ViewMode = 'all' | 'executed' | 'active' | 'rejected'
+
 export interface Filters {
-  readonly date: string
+  /** Null: the engine's day. Empty: every day. */
+  readonly date: string | null
   readonly strategy: string
   readonly scanner: string
-  readonly direction: '' | 'bullish' | 'bearish'
-  readonly outcome: '' | 'win' | 'loss'
+  readonly side: '' | 'CALL' | 'PUT'
+  readonly result: '' | 'WIN' | 'LOSS'
 }
-export const emptyFilters = (date: string): Filters => ({ date, strategy: '', scanner: '', direction: '', outcome: '' })
-const has = (value: string | null | undefined, needle: string): boolean => (value ?? '').toLowerCase().includes(needle.toLowerCase())
-export function applyFilters(trades: readonly TradeRow[], f: Filters): TradeRow[] {
-  return trades.filter((t) =>
-    (!f.date || t.session_date === f.date) && has(t.strategy_name, f.strategy) && has(t.scanner_name, f.scanner)
-    && (!f.direction || t.direction.toLowerCase() === f.direction)
-    && (!f.outcome || (f.outcome === 'win' ? (t.realized_pnl ?? 0) > 0 : (t.realized_pnl ?? 0) < 0)))
+
+export const NO_FILTERS: Filters = { date: null, strategy: '', scanner: '', side: '', result: '' }
+export const isFiltered = (f: Filters): boolean => f.date !== null || Boolean(f.strategy || f.scanner || f.side || f.result)
+
+export function asked(f: Filters, today: string): TradesRequest {
+  const day = (f.date ?? today).replaceAll('-', '')
+  return {
+    day: day === '' ? null : day, book: null, side: f.side === '' ? null : f.side, strategy: f.strategy === '' ? null : f.strategy,
+    scanner: f.scanner === '' ? null : f.scanner, result: f.result === '' ? null : f.result, before: null,
+  }
 }
-/** An executed trade started trading: it has an entry price or has completed. */
-const executed = (t: TradeRow): boolean => t.entry_price != null || groupOf(t) === 'completed'
-export function inView(trades: readonly TradeRow[], mode: ViewMode): TradeRow[] {
-  if (mode === 'all') return [...trades]
-  if (mode === 'executed') return trades.filter(executed)
-  return trades.filter((t) => groupOf(t) === mode)
+
+export function inView(trades: readonly Trade[], mode: ViewMode): readonly Trade[] {
+  if (mode === 'all') return trades
+  if (mode === 'executed') return trades.filter((t) => t.entry_px !== null || stateOf(t).group === 'completed')
+  return trades.filter((t) => stateOf(t).group === mode)
 }
-export const isFiltered = (f: Filters, date: string): boolean => f.date !== date || Boolean(f.strategy || f.scanner || f.direction || f.outcome)

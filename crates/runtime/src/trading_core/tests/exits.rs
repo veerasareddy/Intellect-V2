@@ -5,6 +5,7 @@ use super::*;
 use intellect_core::config::{Activation, Entry, MANIFEST, SettingValue};
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::Shield;
+use intellect_core::event::OrderResolvedOffPlatform;
 use intellect_core::id::TradeId;
 use intellect_core::num::Pct;
 use intellect_core::signal_types::OrderPrice;
@@ -437,7 +438,7 @@ fn a_shield_has_each_of_its_settings_and_none_of_the_other_one() {
 }
 
 /// The simulator account of the test as this journal has it. `timeout`: the one of every strategy.
-fn restored(records: Vec<Record>, timeout: Option<Duration>) -> Restored {
+pub(super) fn restored(records: Vec<Record>, timeout: Option<Duration>) -> Restored {
     let registry = Registry::shipped().unwrap();
     let lent = Lent {
         series: &|id, version| {
@@ -481,6 +482,39 @@ fn t_fsm_145_an_order_of_before_is_asked_for_before_the_venue_is_connected() {
         assert!(has(&is_unknown));
         assert_eq!(has(&is_too_late), timeout.is_none());
     }
+}
+
+/// The simulator never says that it has denied an order for good, so the owner has settled it.
+#[test]
+fn req_a_022_the_core_counts_the_orders_that_can_still_fill_late() {
+    let mut before = Bench::new();
+    before.working(CALL);
+    let mut records = before.records();
+    let is_of_order = |it: &&Record| matches!(it.event, Event::OrderCreated(_));
+    let mut settled = records.iter().find(is_of_order).unwrap().clone();
+    let Event::OrderCreated(created) = &settled.event else {
+        unreachable!()
+    };
+    let order_id = created.order_id;
+    settled.event = Event::OrderResolvedOffPlatform(OrderResolvedOffPlatform {
+        order_id,
+        broker_reference: "T-1".to_owned(),
+        note: String::new(),
+    });
+    settled.event_id = EventId::draw(&mut SeededIds::new(99), settled.ts_ns).unwrap();
+    settled.idempotency_key = IdempotencyKey::of(b"settled");
+    records.push(settled);
+    let mut setup = Setup::new();
+    setup.parts.journal.hand_over(records.clone()).unwrap();
+    setup.parts.ids = Box::new(SeededIds::new(10));
+    setup.parts.seats.clear();
+    setup.parts.returning.push(Returning {
+        restored: restored(records, None),
+        capital: None,
+    });
+    let mut bench = setup.build();
+    bench.lap();
+    assert_eq!(bench.to_core.observed().unwrap().unwrap().late_fills, 1);
 }
 
 /// The million of the simulator would buy many more.
@@ -579,6 +613,138 @@ fn the_window_leaves_what_a_strategy_holds_to_settlement() {
         bench.goes_on(20);
         assert_eq!(sells(&bench).len(), 1, "only the target");
     }
+}
+
+/// One contract of 5900C, bought ten minutes before the close and held over it, with the settlement
+/// time of its series. The day goes on, and nothing has settled.
+fn held_over_the_close() -> (Bench, TsNs) {
+    let mut bench = Bench::new();
+    let registry = &bench.core.world.registry;
+    let session = registry.session(InstrumentId::Spx, bench.clock.ts_ns());
+    let settlement = session.unwrap().regular.close;
+    let left = settlement.0 - bench.clock.ts_ns().0;
+    let left = Duration::from_nanos(left.unsigned_abs());
+    bench.advance(left - Duration::from_secs(10 * 60));
+    let money = bench.money_of(&simulated("RUN1"), 1_000_000);
+    bench.core.heard(money).unwrap();
+    bench.show(&MARKET);
+    let mut offer = bench.offer(CALL);
+    offer.holds_to_settlement = true;
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    let order_id = bench.last_order();
+    bench.durable();
+    bench.lap();
+    fills(&bench, order_id);
+    bench.goes_on(20);
+    bench.advance(Duration::from_secs(10 * 60));
+    bench.goes_on(20);
+    assert_eq!(states(&bench).last().unwrap(), "EXPIRY_PENDING_SETTLEMENT");
+    (bench, settlement)
+}
+
+fn states(bench: &Bench) -> Vec<String> {
+    let records = bench.records().into_iter();
+    let states = records.filter_map(|record| match record.event {
+        Event::TradeStateChanged(it) => Some(it.state.to_string()),
+        _ => None,
+    });
+    states.collect()
+}
+
+/// The market shows this last value of the index, with this time of the provider.
+fn shows(bench: &mut Bench, last: &str, at: Option<TsNs>, is_day_over: bool) {
+    let mut market = snapshot(&*bench.clock, &[]);
+    let mut spx = (*market.instruments[0]).clone();
+    let value = spx.last.as_mut().unwrap();
+    value.value.price = px(last);
+    value.source_ts = at;
+    market.instruments = vec![Arc::new(spx)];
+    market.is_day_over = is_day_over;
+    bench.to_core.market(Arc::new(market));
+    bench.goes_on(20);
+}
+
+/// 09 §5a, 33 §2: the simulator settles by the last value of the index of a day that is over. The
+/// index moves on after the close, so its first value there gives nothing yet.
+#[test]
+fn a_played_day_settles_by_its_last_value_after_the_close() {
+    for (first, last, gross) in [
+        ("5890", "5912.34", (1_234 - 370) * 1_000_000),
+        ("5912.34", "5890", -370 * 1_000_000),
+    ] {
+        let (mut bench, close) = held_over_the_close();
+        let qty = i128::from(bench.core.at_stop().open.positions[0].shown.qty.get());
+        shows(&mut bench, first, Some(close), false);
+        assert_eq!(states(&bench).last().unwrap(), "EXPIRY_PENDING_SETTLEMENT");
+        shows(&mut bench, last, Some(TsNs(close.0 + 1)), true);
+        let states = states(&bench);
+        assert_eq!(
+            states[states.len() - 2..],
+            ["FLAT_PENDING_FINAL", "CLOSED_FINAL"]
+        );
+        let records = bench.records();
+        let receipts = records.iter().filter_map(|record| match &record.event {
+            Event::ReceiptIssued(it) => Some((it.status.to_string(), it.figures.gross.micros())),
+            _ => None,
+        });
+        let expected = ["PROVISIONAL", "FINAL"].map(|it| (it.to_owned(), qty * gross));
+        assert_eq!(receipts.collect::<Vec<_>>(), expected);
+        // The day is over once: nothing is settled a second time.
+        let count = records.len();
+        shows(&mut bench, "5950", Some(TsNs(close.0 + 2)), true);
+        assert_eq!(bench.records().len(), count);
+    }
+}
+
+/// The settlement time itself counts, and without a time of the provider that of the receipt. A
+/// value from before it is no close, and none is made up.
+#[test]
+fn a_day_without_a_value_after_the_close_leaves_the_trade_waiting() {
+    for (since, waits) in [(Some(-1), true), (Some(0), false), (None, true)] {
+        let (mut bench, close) = held_over_the_close();
+        // Received at the time of the bench, long before the close.
+        let at = since.map(|since| TsNs(close.0 + since));
+        shows(&mut bench, "5912.34", at, true);
+        let end = if waits {
+            "EXPIRY_PENDING_SETTLEMENT"
+        } else {
+            "CLOSED_FINAL"
+        };
+        assert_eq!(states(&bench).last().unwrap(), end, "{since:?}");
+        let has_a_receipt = |it: &Record| matches!(it.event, Event::ReceiptIssued(_));
+        assert_eq!(bench.records().iter().any(has_a_receipt), !waits);
+        // The end of the day is judged once, and nothing that is shown later changes it.
+        shows(&mut bench, "5912.34", Some(close), true);
+        assert_eq!(states(&bench).last().unwrap(), end, "{since:?}");
+    }
+}
+
+/// The last trade of SPY after the close is not its official close, and what settles in the morning
+/// has another value. The reason says which of them it is.
+#[test]
+fn only_an_index_option_that_settles_at_the_close_has_a_value_in_a_played_day() {
+    let bench = Bench::new();
+    let market = snapshot(&*bench.clock, &[]);
+    let of_spx = &market.instruments[0].chain.as_ref().unwrap().series;
+    let mut series = (**of_spx).clone();
+    let mut market = market.clone();
+    let mut spx = (*market.instruments[0]).clone();
+    spx.last.as_mut().unwrap().source_ts = Some(series.times.settlement());
+    market.instruments = vec![Arc::new(spx.clone())];
+    assert_eq!(closing_value(&series, &market), Ok(px("5900")));
+
+    let why = |series: &_, market: &_| closing_value(series, market).unwrap_err();
+    series.settlement = Settlement::Am;
+    assert!(why(&series, &market).contains("the opening prices"));
+    series.settlement = Settlement::Pm;
+    series.deliverable = Deliverable::Shares(NonZeroU32::new(100).unwrap());
+    assert!(why(&series, &market).contains("in shares at the official close"));
+    series.deliverable = Deliverable::Cash;
+    spx.instrument = InstrumentId::Vix;
+    market.instruments = vec![Arc::new(spx)];
+    assert!(why(&series, &market).contains("no value of its index"));
 }
 
 /// 18, `lane.{lane}.hold_to_cash_settlement`: from the version of the strategy into what the core

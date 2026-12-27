@@ -28,10 +28,10 @@ use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
-    AckOutcome, CancelCause, ExecutionReport, NativeId, OrderContract, OrderEnd, OrderLookup,
-    OrderMark, OrderPurpose, OrderReport, OrderState, OrderTerms, QuestionNo, ReplaceMode,
-    ReportedContract, ReportedIds, ReportedStatus, UnknownCause, VenueCommand, VenueOrder,
-    VenueQuery, WorkingState,
+    AckOutcome, CancelCause, ExecutionReport, Management, NativeId, OrderContract, OrderEnd,
+    OrderLookup, OrderMark, OrderPurpose, OrderReport, OrderState, OrderTerms, QuestionNo,
+    ReplaceMode, ReportedContract, ReportedIds, ReportedStatus, UnknownCause, VenueCommand,
+    VenueOrder, VenueQuery, WorkingState,
 };
 use known::{Approved, Known, Wish};
 use std::collections::HashSet;
@@ -118,7 +118,11 @@ enum Waiting {
         /// The end of the approval.
         expires_at: Option<TsNs>,
     },
-    Cancel(CancelCause),
+    Cancel {
+        cause: CancelCause,
+        /// Another record says the wish, so it stays when the record of the cancel is dropped.
+        has_wish: bool,
+    },
     Change {
         terms: OrderTerms,
         /// The end of the approval, for one that adds exposure.
@@ -196,8 +200,18 @@ impl Orders {
         let Some(id) = known::subject(&record.event) else {
             return Ok(());
         };
-        let order = self.orders.iter_mut().find(|order| order.id() == id);
-        let order = order.ok_or(RestoreError::NoSuchOrder(record.event_id, id))?;
+        let Some(order) = self.orders.iter_mut().find(|order| order.id() == id) else {
+            // The record of a create that never left can have been lost with its commit. What says
+            // that nothing was sent then changes nothing (10 §2, "Emergency log").
+            let is_of_a_lost_create = matches!(
+                record.event,
+                Event::OrderNotSent(_) | Event::RiskReservationReleased(_)
+            );
+            return match is_of_a_lost_create {
+                true => Ok(()),
+                false => Err(RestoreError::NoSuchOrder(record.event_id, id)),
+            };
+        };
         let command = record.causation_id;
         let command = command.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
         let key = record.idempotency_key;
@@ -292,7 +306,7 @@ impl Orders {
                     terms: order.known.terms,
                 }
             }
-            Waiting::Cancel(cause) => {
+            Waiting::Cancel { cause, .. } => {
                 if cause == CancelCause::Replacement {
                     wait = wait.min(waits.replace_gap);
                 }
@@ -349,7 +363,16 @@ impl Orders {
         };
         match waiting {
             Waiting::Place { .. } => return order.not_sent(reason, turn),
-            Waiting::Cancel(_) => {}
+            // Its record is dropped (10 §2), so the wish that lasts gets one of its own.
+            Waiting::Cancel { has_wish, .. }
+                if !has_wish && reason.code == ReasonCode::NoDurableRecord =>
+            {
+                let lasts = order.known.wish.is_some_and(|wish| order.lasts(&wish));
+                if lasts {
+                    order.known.wish_has_no_record();
+                }
+            }
+            Waiting::Cancel { .. } => {}
             Waiting::Change { .. } => order.known.change_never_left(),
         }
         order.cancel_later(trades, turn);
@@ -551,6 +574,41 @@ impl Orders {
         }
     }
 
+    /// The cancel by which the owner took a position over says that policy too (13 §5c). One that is
+    /// decided again must not say it behind a newer word of the owner, or a restart would read the
+    /// old word as the new one (10 §2, ADR-0058). `now` gives the policy of the trade of an order,
+    /// and whether a flatten stands.
+    pub(super) fn say_no_old_word(&mut self, now: impl Fn(TradeId) -> Option<(Management, bool)>) {
+        let is_free = |order: &&mut Order| order.held.is_none() && order.known.is_settled();
+        for order in self.orders.iter_mut().filter(is_free) {
+            let Some(wanted) = &mut order.wanted_dead else {
+                continue;
+            };
+            let CancelCause::OwnerTakesOver { target_pct } = wanted.wish.cause else {
+                continue;
+            };
+            let Some((policy, flattens)) = now(order.known.created.trade_id) else {
+                continue;
+            };
+            if policy == (Management::UserManaged { target_pct }) && !flattens {
+                continue;
+            }
+            let ends_it = match policy {
+                Management::UserManaged { target_pct } => {
+                    let is_target = matches!(order.known.created.purpose, OrderPurpose::Protect(_));
+                    !(is_target && target_pct.is_some())
+                }
+                _ => false,
+            };
+            // A wish with a record stands in front of the newer word, and lasts.
+            if ends_it || order.known.wish == Some(wanted.wish) {
+                wanted.wish.cause = CancelCause::Owner;
+            } else {
+                order.wanted_dead = None;
+            }
+        }
+    }
+
     /// The owner wants other terms, and no change can leave now. An earlier one that has not left
     /// gives way all the same, because nobody wants it any more.
     pub(super) fn cannot_change_now(&mut self, order_id: OrderId, turn: &mut Turn) {
@@ -640,7 +698,7 @@ impl Orders {
         let mut held = self.orders.iter().filter_map(|order| order.held.as_ref());
         match held.find(|held| held.record == record)?.command {
             Waiting::Change { expires_at, .. } => expires_at,
-            Waiting::Place { .. } | Waiting::Cancel(_) => None,
+            Waiting::Place { .. } | Waiting::Cancel { .. } => None,
         }
     }
 
@@ -1102,7 +1160,18 @@ impl Order {
 
     /// Keeps the wish that stands longer. Gives whether it is this one.
     fn want_dead(&mut self, wish: Wish, turn: &Turn) -> bool {
+        let is_entry = self.known.is_entry();
         match &mut self.wanted_dead {
+            // The cancel stays the same. Were it withdrawn and decided again as that of another
+            // target, no log could take it before the Resume, and the exit would wait (ADR-0058).
+            Some(wanted)
+                if !is_entry
+                    && wanted.wish.cause == CancelCause::Replacement
+                    && wish.cause == CancelCause::StopLadder =>
+            {
+                wanted.wish = wish;
+                return false;
+            }
             Some(wanted) if strength(wanted.wish.cause) >= strength(wish.cause) => return false,
             Some(wanted) => wanted.wish = wish,
             none => {
@@ -1326,7 +1395,10 @@ impl Order {
         };
         let record = self.tell(Event::OrderCancelRequested(requested), turn)?;
         if is_ready {
-            let command = Waiting::Cancel(wish.cause);
+            let command = Waiting::Cancel {
+                cause: wish.cause,
+                has_wish: is_recorded,
+            };
             self.held = Some(Held { record, command });
         }
         Ok(())
@@ -1962,7 +2034,7 @@ impl Orders {
             let terms = match held.command {
                 Waiting::Place { .. } => order.known.terms,
                 Waiting::Change { terms, .. } => terms,
-                Waiting::Cancel(_) => return None,
+                Waiting::Cancel { .. } => return None,
             };
             Some((order.id(), terms.qty))
         })
@@ -2000,7 +2072,7 @@ impl Order {
         self.wanted_dead.is_some() || self.state() == OrderState::CancelPending
     }
 
-    pub(super) fn created(&self) -> &OrderCreated {
+    pub fn created(&self) -> &OrderCreated {
         &self.known.created
     }
 

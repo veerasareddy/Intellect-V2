@@ -8,7 +8,7 @@ import type { Book, DecisionView, ReceiptView } from '@engine/contract/live'
 import { instrument } from '@engine/fixtures/instruments'
 import { real, engine, iso, ref, singleReceipts } from './adapter'
 import { blocked, byEntryWindow, byStrategy, byVix, equityCurve, execution, mixBy, summarize, type Closed } from './analyticsStats'
-import { reasonText } from './story'
+import { reasonText } from './reasonText'
 import { wealthWire } from './wealth'
 export type Range = 'today' | '7d' | '30d' | 'all'
 const DAY = 86_400_000

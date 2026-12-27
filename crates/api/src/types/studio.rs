@@ -8,6 +8,7 @@
 use super::identity::Id;
 use super::market::read_either;
 use super::text::{OptionSide, Text, Word, words};
+use super::trading::OptionContract;
 use crate::envelope::Accepted;
 use crate::ops::config::SettingValue;
 use crate::ops::session::Reauth;
@@ -1067,8 +1068,10 @@ pub struct ScannerRow {
     pub per_strike: bool,
     pub instrument: Text<InstrumentId>,
     pub direction: OptionSide,
-    // What it waits for.
+    // What it is, as the Studio says it.
     pub sentence: String,
+    // What it waits for: its conditions by their names in the catalogue.
+    pub trigger: String,
     // The smallest that its conditions name: it is judged at each close of it.
     pub time_frame: Word<TimeFrame>,
     // The premium band, only of one that looks at the option strikes.
@@ -1101,6 +1104,8 @@ pub struct TapeRequest {
 #[derive(Debug, Serialize, TS)]
 pub struct SignalTape {
     pub signals: Vec<TapeRow>,
+    // Older ones were left out.
+    pub more: bool,
 }
 
 /// A signal as one strategy heard it. One that no strategy listens to is not recorded yet, so it has
@@ -1111,8 +1116,9 @@ pub struct TapeRow {
     pub scanner: EvaluatedDefinition,
     pub instrument: Text<InstrumentId>,
     pub side: OptionSide,
-    // The strike that the scanner chose. `null` when it does not look at the strikes.
+    // The strike that the scanner chose. Both are `null` when it does not look at the strikes.
     pub contract_id: Option<Text<ContractId>>,
+    pub contract: Option<OptionContract>,
     pub price: Option<Text<Px>>,
     // `null` when no strategy listens.
     pub decision: Option<TapeDecision>,
@@ -1143,6 +1149,8 @@ pub struct DecisionsRequest {
 #[derive(Debug, Serialize, TS)]
 pub struct Decisions {
     pub decisions: Vec<DecisionRow>,
+    // Older ones follow, which the list asks for with `before`.
+    pub more: bool,
 }
 
 /// Also each delta of the topic `decisions`. A Decision comes again when its trade begins.
@@ -1156,15 +1164,75 @@ pub struct DecisionRow {
     pub strategy: Option<EvaluatedDefinition>,
     pub instrument: Text<InstrumentId>,
     pub side: OptionSide,
-    // `null` when no strike was chosen.
+    // Both are `null` when no strike was chosen.
     pub contract_id: Option<Text<ContractId>>,
+    pub contract: Option<OptionContract>,
     pub outcome: DecisionOutcome,
     pub ended_by: Option<EndedBy>,
     // `null` when that gate was not reached.
     pub vog: Option<Word<VogOutcome>>,
     // The completed bars that the chart of the signal had.
     pub bars: Option<u32>,
+    // `null` when no strike was chosen.
+    pub readings: Option<StrikeReadings>,
     pub trade_id: Option<Id<TradeId>>,
+}
+
+/// How the chosen strike stood at the signal, on its own chart of 2 minutes (REQ-UI-035). It judged
+/// nothing. What the snapshot did not hold is `null`.
+#[derive(Debug, Serialize, TS)]
+pub struct StrikeReadings {
+    pub ema_8: Option<Text<Reading>>,
+    pub ema_21: Option<Text<Reading>>,
+    pub ema_50: Option<Text<Reading>>,
+    pub sma_18: Option<Text<Reading>>,
+    pub moxy_bullish: Option<bool>,
+    pub moxy_up: Option<bool>,
+    pub moxy_above_zero: Option<bool>,
+    pub heikin_ashi: Option<HeikinAshiCount>,
+    // All completed bars that its chart had.
+    pub bars: Option<u32>,
+}
+
+/// The last Heikin-Ashi bars: `green` of `of` closed above their open.
+#[derive(Debug, Serialize, TS)]
+pub struct HeikinAshiCount {
+    pub green: u32,
+    pub of: u32,
+}
+
+/// What the market looked like when an entry was decided, as its record has it. What was not known
+/// then is `null`.
+#[derive(Debug, Serialize, TS)]
+pub struct DecisionMarket {
+    // With milliseconds.
+    pub at: String,
+    // The last price of the instrument, and the listed strike nearest to it.
+    pub underlying: Option<Text<Px>>,
+    pub atm_strike: Option<Text<Px>>,
+    // Of the contract.
+    pub bid: Option<Text<Px>>,
+    pub ask: Option<Text<Px>>,
+    pub greeks: Option<EntryGreeks>,
+    pub vix: Option<Text<Px>>,
+    pub atm_iv: Option<Text<Reading>>,
+    // From 0 to 100.
+    pub iv_rank: Option<Text<Reading>>,
+    // In the unit of the price.
+    pub expected_move: Option<Text<Reading>>,
+    pub put_call: Option<Text<Reading>>,
+    // In USD for a move of 1 %.
+    pub net_gex: Option<Text<Reading>>,
+    pub max_pain: Option<Text<Px>>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct EntryGreeks {
+    pub delta: Option<Text<Reading>>,
+    pub gamma: Option<Text<Reading>>,
+    pub theta: Option<Text<Reading>>,
+    pub vega: Option<Text<Reading>>,
+    pub iv: Option<Text<Reading>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1210,6 +1278,8 @@ pub struct DecisionDetail {
     pub signal: Vec<JudgedNode>,
     // In the order in which they were judged. One that is not here was not reached.
     pub gates: Vec<JudgedGate>,
+    // `null` when it ended before a strategy had a proposal.
+    pub market: Option<DecisionMarket>,
     pub trace: Vec<TracedStage>,
 }
 
@@ -1360,6 +1430,10 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         DecisionsRequest::decl(cfg),
         Decisions::decl(cfg),
         DecisionRow::decl(cfg),
+        StrikeReadings::decl(cfg),
+        HeikinAshiCount::decl(cfg),
+        DecisionMarket::decl(cfg),
+        EntryGreeks::decl(cfg),
         DecisionOutcome::decl(cfg),
         EndedBy::decl(cfg),
         DecisionRequest::decl(cfg),
@@ -2343,6 +2417,14 @@ mod tests {
         Id(from_bytes(bytes).unwrap())
     }
 
+    fn contract() -> Option<OptionContract> {
+        Some(CALL.parse::<ContractId>().unwrap().into())
+    }
+
+    fn of_call() -> Value {
+        to_value(contract()).unwrap()
+    }
+
     #[test]
     fn t_api_159_the_board_and_the_tape_say_what_became_of_each_signal() {
         let row = || ScannerRow {
@@ -2353,6 +2435,7 @@ mod tests {
             instrument: text("SPX"),
             direction: OptionSide::Call,
             sentence: "EMA 8 crosses above EMA 21".to_owned(),
+            trigger: "EMA crosses EMA".to_owned(),
             time_frame: Word(TimeFrame::Min2),
             price_min: some("2.5"),
             price_max: some("5"),
@@ -2363,6 +2446,7 @@ mod tests {
         let shown = json!({
             "id": "sc_7f3k2q4m", "name": "My SPX momentum", "state": "ACTIVE", "per_strike": true,
             "instrument": "SPX", "direction": "CALL", "sentence": "EMA 8 crosses above EMA 21",
+            "trigger": "EMA crosses EMA",
             "time_frame": "2m", "price_min": "2.50", "price_max": "5.00", "last_signal": AT,
             "cooling_until": null, "signals_today": 3,
         });
@@ -2379,6 +2463,7 @@ mod tests {
             instrument: text("SPX"),
             side: OptionSide::Call,
             contract_id: some(CALL),
+            contract: contract(),
             price: some("4.25"),
             decision,
         };
@@ -2390,7 +2475,8 @@ mod tests {
         }));
         let shown = json!({
             "at": AT, "scanner": {"id": "sc_7f3k2q4m", "version": 4, "name": "My SPX momentum"},
-            "instrument": "SPX", "side": "CALL", "contract_id": CALL, "price": "4.25",
+            "instrument": "SPX", "side": "CALL", "contract_id": CALL,
+            "contract": of_call(), "price": "4.25",
             "decision": {
                 "decision_id": UUID, "outcome": "NO_TRADE",
                 "strategy": {"id": "st_m2x9d1ab", "version": 3, "name": "SPX momentum calls"},
@@ -2400,8 +2486,10 @@ mod tests {
         });
         let tape = SignalTape {
             signals: vec![heard],
+            more: true,
         };
-        assert_eq!(to_value(tape).unwrap(), json!({"signals": [shown]}));
+        let expected = json!({"signals": [shown], "more": true});
+        assert_eq!(to_value(tape).unwrap(), expected);
         let unheard = to_value(ScannersChange::Signal(signal(None))).unwrap();
         assert_eq!(unheard["signal"]["decision"], json!(null));
         let read: TapeRequest = reads_only(json!({"limit": 40}), &["limit"]);
@@ -2428,27 +2516,33 @@ mod tests {
             instrument: text("SPX"),
             side: OptionSide::Put,
             contract_id: some(CALL),
+            contract: contract(),
             outcome: DecisionOutcome::Approved,
             ended_by,
             vog: Some(Word(VogOutcome::Bypassed)),
             bars: Some(142),
+            readings: None,
             trade_id,
         };
         let shown = json!({
             "decision_id": UUID, "at": AT, "book": "DRY",
             "scanner": {"id": "sc_7f3k2q4m", "version": 4, "name": "My SPX momentum"},
             "strategy": null, "instrument": "SPX", "side": "PUT", "contract_id": CALL,
+            "contract": of_call(), "readings": null,
             "outcome": "APPROVED", "ended_by": null, "vog": "BYPASSED", "bars": 142,
             "trade_id": UUID,
         });
         let list = Decisions {
             decisions: vec![row(None, Some(id(TradeId::from_bytes)))],
+            more: false,
         };
-        assert_eq!(to_value(list).unwrap(), json!({"decisions": [shown]}));
+        let expected = json!({"decisions": [shown], "more": false});
+        assert_eq!(to_value(list).unwrap(), expected);
 
         let compared = |bars: i64| Map::from_iter([("bars".to_owned(), Value::from(bars))]);
         let detail = DecisionDetail {
             row: row(Some(ended_by()), None),
+            market: None,
             signal: vec![JudgedNode::Group(JudgedGroup {
                 path: vec![],
                 group: Word(GroupKind::Not),
@@ -2477,7 +2571,7 @@ mod tests {
         let more = json!({
             "ended_by": {"gate": "sizing", "reason_code": "PLAN_CAPITAL_UNKNOWN",
                          "message": "Not known."},
-            "trade_id": null,
+            "trade_id": null, "market": null,
             "signal": [{"path": [], "group": "NOT", "result": "PASS"}],
             "gates": [{"gate": "vog", "verdict": "FAIL", "values": {"bars": 142}, "conditions": [
                 {"path": [0], "on": "OPTION_STRIKE", "frame": "2m", "type": "ema_cross",

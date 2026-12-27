@@ -101,10 +101,16 @@ impl Snapshots {
     }
 
     /// Without a run nothing is known, so there is no instrument.
-    pub(super) fn publish(&mut self, books: Option<&mut Books>, now: TsNs) -> Result<(), RunEnded> {
+    pub(super) fn publish(
+        &mut self,
+        books: Option<&mut Books>,
+        now: TsNs,
+        is_day_over: bool,
+    ) -> Result<(), RunEnded> {
         let mut snapshot = MarketSnapshot {
             at: now,
             instruments: Vec::new(),
+            is_day_over,
         };
         let mut books = books;
         let mut closed = Vec::new();

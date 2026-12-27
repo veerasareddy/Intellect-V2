@@ -1,13 +1,14 @@
 //! What the pages get and send about trades (19 §4, §5).
 
 use crate::envelope::{Accepted, ShownReason, ts_ns_integer};
+use crate::ops::config::SettingValue;
 use crate::ops::session::Reauth;
 use crate::types::identity::{Account, Id};
 use crate::types::market::ChartBars;
 use crate::types::studio::EvaluatedDefinition;
 use crate::types::system::PerBook;
 use crate::types::text::{Masked, OptionSide, Text, Word, words};
-use intellect_core::calendar::SessionDate;
+use intellect_core::calendar::{SessionDate, ZoneName};
 use intellect_core::config::VixBucket;
 use intellect_core::contract::{ContractId, ExpiryDate, ExposureKey};
 use intellect_core::enums::{
@@ -21,6 +22,7 @@ use intellect_core::trading_types::{
     self, LadderState, LadderStep, OrderMark, RejectClass, ShieldState, VenueText,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -726,6 +728,8 @@ pub enum TradeResult {
 #[derive(Debug, Serialize, TS)]
 pub struct Trades {
     pub trades: Vec<Trade>,
+    // Older ones follow, which the list asks for with `before`. The topic leaves none of its own out.
+    pub more: bool,
 }
 
 /// A single-leg trade. Also the answer to `trades.get` and each delta of the topic `trades`. What is
@@ -1260,6 +1264,43 @@ pub struct TradeRequest {
 #[derive(Debug, Serialize, TS)]
 pub struct TradeTimeline {
     pub events: Vec<JournalEvent>,
+    // `null` for a trade that nobody decided: it came from outside. What the engine adjusts of it
+    // later stands in `events`.
+    pub config_receipt: Option<ConfigReceipt>,
+}
+
+/// What the configuration said when the entry was decided, and what the engine changed of it, then
+/// and later (REQ-CFG-009, REQ-CFG-010, REQ-UI-052). What each gate compared with it stands in the
+/// Decision, and what was executed in the trade. An amount is in USD, like every setting.
+#[derive(Debug, Serialize, TS)]
+pub struct ConfigReceipt {
+    pub config_version: u64,
+    pub config_hash: String,
+    // Every value that mattered, as it was in force. The name is the id of a setting, or a word such
+    // as `risk_capital` for what was worked out.
+    pub resolved: BTreeMap<String, ResolvedSetting>,
+    // The settings whose new value was not in force yet.
+    pub waiting: Vec<String>,
+    // The oldest first.
+    pub adjustments: Vec<SettingAdjustment>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ResolvedSetting {
+    #[ts(as = "SettingValue")]
+    pub value: Value,
+    // The id of a setting, or words such as `account equity`.
+    pub source: String,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct SettingAdjustment {
+    pub field: String,
+    #[ts(as = "SettingValue")]
+    pub configured: Value,
+    #[ts(as = "SettingValue")]
+    pub applied: Value,
+    pub reason: ShownReason,
 }
 
 /// The answer to `trades.study`, whose request is `TradeRequest`: how one closed trade was taken
@@ -1274,6 +1315,12 @@ pub struct TradeStudy {
     pub target_pct: Option<Text<Pct>>,
     // The oldest first.
     pub fills: Vec<StudyFill>,
+    // Of every price here and of the money of the trade.
+    pub currency: Text<CurrencyCode>,
+    // Of the times of the trade and of its fills. A bar has the zone of its instrument in its own.
+    pub time_zone: Text<ZoneName>,
+    // What the scanner of the trade waited for in the version that it had then. `null` without one.
+    pub trigger: Option<String>,
     // `null` when the bars are no longer kept (10 §3c).
     pub charts: Option<StudyCharts>,
 }
@@ -1396,6 +1443,9 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         FactValue::decl(cfg),
         TradeRequest::decl(cfg),
         TradeTimeline::decl(cfg),
+        ConfigReceipt::decl(cfg),
+        ResolvedSetting::decl(cfg),
+        SettingAdjustment::decl(cfg),
         TradeStudy::decl(cfg),
         StudyFill::decl(cfg),
         StudyCharts::decl(cfg),
@@ -2383,8 +2433,8 @@ mod tests {
     fn t_api_042_a_trade_shows_what_opened_it_and_how_it_ended() {
         let trades = vec![trade()];
         assert_eq!(
-            to_value(Trades { trades }).unwrap(),
-            json!({"trades": [{
+            to_value(Trades { trades, more: true }).unwrap(),
+            json!({"more": true, "trades": [{
                 "trade_id": TRADE,
                 "contract": {
                     "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112",
@@ -3208,6 +3258,9 @@ mod tests {
                 fill(Side::Buy, "4", Some(px("5903.5"))),
                 fill(Side::Sell, "5", None),
             ],
+            currency: Text(CurrencyCode::Usd),
+            time_zone: Text("America/New_York".parse().unwrap()),
+            trigger: Some("EMA crosses EMA".to_owned()),
             charts: Some(StudyCharts {
                 instrument: instrument(),
                 option: option(),
@@ -3227,7 +3280,8 @@ mod tests {
                      "instrument_px": "5903.50"},
                     {"at": AT, "side": "SELL", "qty": "10", "px": "5.00", "instrument_px": null},
                 ],
-                "charts": charts,
+                "currency": "USD", "time_zone": "America/New_York",
+                "trigger": "EMA crosses EMA", "charts": charts,
             })
         );
 
@@ -3237,13 +3291,17 @@ mod tests {
             shield: None,
             target_pct: None,
             fills: Vec::new(),
+            currency: Text(CurrencyCode::Usd),
+            time_zone: Text("America/New_York".parse().unwrap()),
+            trigger: None,
             charts: None,
         };
         assert_eq!(
             to_value(by_hand_and_old).unwrap(),
             json!({
                 "trade": of_the_trade, "vog": null, "shield": null, "target_pct": null,
-                "fills": [], "charts": null,
+                "fills": [], "currency": "USD", "time_zone": "America/New_York",
+                "trigger": null, "charts": null,
             })
         );
     }

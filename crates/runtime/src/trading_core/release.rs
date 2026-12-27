@@ -18,11 +18,25 @@ pub(super) struct Held {
     pub record: EventId,
     account: AccountRef,
     order_id: OrderId,
-    /// `None`: the journal had no room for it yet.
-    pub seq: Option<u64>,
+    pub place: Place,
     /// The order, when the command is to place a new one.
     pub creates: Option<OrderId>,
     leaves: Leaves,
+}
+
+/// Where the record of a command is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// The journal had no room for it yet. Once the journal has failed, nothing takes it.
+    Nowhere,
+    /// The next append of the emergency log brings it, in the same lap.
+    Queued,
+    /// With this `seq`. It is durable when the journal says so.
+    Journal(u64),
+    /// In the append with this number, which has no answer.
+    File(u64),
+    /// The emergency log has it, or a Resume has brought it into the journal.
+    Stored,
 }
 
 enum Leaves {
@@ -32,8 +46,8 @@ enum Leaves {
     Entry(Option<Box<Terms>>),
 }
 
-/// The record of a command is durable. Only the comparison with the word of the journal makes one,
-/// and without one nothing here reaches the venue.
+/// The record of a command is durable. Only the comparison with the word of one of the two logs makes
+/// one, and without one nothing here reaches the venue.
 struct Durable(EventId);
 
 impl Held {
@@ -45,7 +59,11 @@ impl Held {
         let (order_id, leaves) = match &record.event {
             Event::OrderCreated(created) => match created.purpose {
                 OrderPurpose::Entry => (created.order_id, Leaves::Entry(terms.take())),
-                _ => (created.order_id, Leaves::Exit),
+                // It was found at the broker, so nothing of it leaves and nothing can withdraw it.
+                OrderPurpose::Unknown => return None,
+                OrderPurpose::Protect(_) | OrderPurpose::Exit(_) => {
+                    (created.order_id, Leaves::Exit)
+                }
             },
             // An entry has no mark. The record does not say whether its change adds exposure, so it
             // counts as one that does.
@@ -64,23 +82,39 @@ impl Held {
             record: record.event_id,
             account: account.clone(),
             order_id,
-            seq: None,
+            place: Place::Nowhere,
             creates,
             leaves,
         })
     }
 
     pub fn is_durable(&self, durable_seq: u64) -> bool {
-        self.seq.is_some_and(|seq| seq <= durable_seq)
+        match self.place {
+            Place::Journal(seq) => seq <= durable_seq,
+            Place::Stored => true,
+            Place::Nowhere | Place::Queued | Place::File(_) => false,
+        }
+    }
+
+    /// The `seq` for which it waits. `None`: it has none yet. A word of the emergency log is taken in
+    /// every lap, so nothing waits for that here.
+    pub const fn awaits(&self) -> Option<u64> {
+        match self.place {
+            Place::Nowhere => None,
+            Place::Journal(seq) => Some(seq),
+            Place::Queued | Place::File(_) | Place::Stored => Some(0),
+        }
     }
 
     fn seen(&self, durable_seq: u64) -> Option<Durable> {
         self.is_durable(durable_seq).then_some(Durable(self.record))
     }
 
-    /// Whether it still leaves after the journal has failed behind this record.
-    pub fn is_a_durable_exit(&self, durable_seq: u64) -> bool {
-        matches!(self.leaves, Leaves::Exit) && self.seen(durable_seq).is_some()
+    /// Whether it still leaves after the journal has failed: its record is durable, or it is on its
+    /// way into the emergency log.
+    pub fn is_an_exit_with_a_record(&self, durable_seq: u64) -> bool {
+        let is_under_way = matches!(self.place, Place::Queued | Place::File(_));
+        matches!(self.leaves, Leaves::Exit) && (is_under_way || self.is_durable(durable_seq))
     }
 }
 
@@ -118,6 +152,10 @@ impl Core {
     /// nothing more to say. While it has, a fill can be among it, and no entry leaves before that
     /// is booked.
     pub(super) fn release(&mut self, is_read: bool) -> Result<bool, Fault> {
+        // Until the journal has what a Resume brings, no command is sent or withdrawn (T-FSM-299).
+        if self.failure.is_resuming() {
+            return Ok(false);
+        }
         let mut has_worked = self.has_failed && self.withdraw_without_a_record()?;
         let mut at = 0;
         while let Some(held) = self.waiting.get(at) {
@@ -141,12 +179,12 @@ impl Core {
 
     /// Withdraws what waits for a record that never comes, because the journal has failed (10 §2).
     /// No entry leaves in HALTED, so each goes. What is no entry is decided again as soon as a
-    /// record is taken, and its reason says so (T-FSM-258, T-FSM-278). Here `emergency.log` gets
-    /// its chance first (M1-49). `false`: there was none.
+    /// record is taken, and its reason says so (T-FSM-258, T-FSM-278). One that is decided from then
+    /// on has its record in the emergency log and is not among them. `false`: there was none.
     fn withdraw_without_a_record(&mut self) -> Result<bool, Fault> {
         let mut has_worked = false;
         for held in std::mem::take(&mut self.waiting) {
-            if held.is_a_durable_exit(self.durable_seq) {
+            if held.is_an_exit_with_a_record(self.durable_seq) {
                 self.waiting.push_back(held);
                 continue;
             }
@@ -228,6 +266,9 @@ impl Core {
     /// After it the command can never leave, also when its record becomes durable later.
     pub(super) fn withdraw(&mut self, held: &Held, reason: Reason) -> Result<(), Fault> {
         let record = held.record;
+        if self.has_failed {
+            self.failure.drop_record(record);
+        }
         let what = What::Withdraw { record, reason };
         let step = self.step(&held.account, what, None)?;
         self.keep(step, None);

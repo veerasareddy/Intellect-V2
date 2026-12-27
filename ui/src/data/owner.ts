@@ -20,12 +20,13 @@ const instrumentSession = z.strictObject({
 })
 
 /**
- * The owner and the sessions of today are left out until the data is `READY`, and the played session
- * unless one is loaded (19 §4).
+ * The owner, the count of the alerts and the sessions of today are left out until the data is `READY`,
+ * and the played session unless one is loaded (19 §4).
  */
 export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
   owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
+  alerts_waiting: z.exactOptional(z.number()),
   session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
   sessions: z.exactOptional(z.strictObject({ now: z.string(), instruments: z.array(instrumentSession) })),
 }))

@@ -7,7 +7,8 @@ use crate::num::{Px, Qty};
 use crate::time::TsNs;
 use serde::{Deserialize, Serialize};
 
-/// Journaled once, when the trade is CLOSED_FINAL. The time is that of the record.
+/// Journaled once, when the trade is CLOSED_FINAL and the bars after its last fill are there, or the
+/// session is over (ADR-0057). The time is that of the record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeWindowCaptured {
     pub trade_id: TradeId,

@@ -10,7 +10,7 @@ mod tests;
 
 use crate::definitions::{ToPreview, hex};
 use crate::market_loop::day::{DayError, Scratch, ToPlay};
-use crate::market_loop::{self, Reader, RunEnded};
+use crate::market_loop::{self, Reader, RunEnded, Through};
 use crate::owner::session::SharedSession;
 use crate::player::{SEED, Session};
 use adapters::replay::text::{self, TextError};
@@ -157,11 +157,14 @@ fn replay(
     let in_force = draft.in_force.clone();
     let pages = SharedSession::new(Arc::clone(&clock), in_force.clone());
     let day = (day, Arc::clone(&journal), reader as _);
-    let is_whole = market_loop::play_through(day, Arc::clone(registry), clock, in_force, pages);
+    let registry = Arc::clone(registry);
+    let through = market_loop::play_through(day, registry, clock, in_force, pages, None);
+    // It says first why a record is not stored.
     journal.shutdown().map_err(NoResult::Journal)?;
-    is_whole
-        .then_some((first, last))
-        .ok_or(NoResult::EndedEarly)
+    match through {
+        Through::Whole => Ok((first, last)),
+        Through::EndedEarly | Through::NotStored => Err(NoResult::EndedEarly),
+    }
 }
 
 /// Judges the plan at each bar that closes, as the signals of a played day do, and keeps what came
