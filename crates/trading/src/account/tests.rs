@@ -21,6 +21,7 @@ mod others;
 mod outage;
 mod oversell;
 mod protection;
+mod protection_change;
 mod raise;
 mod random;
 mod receipt;

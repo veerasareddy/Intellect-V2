@@ -511,10 +511,10 @@ pub struct FailedSell {
 pub struct SlowRetry {
     #[serde(flatten)]
     pub failed: FailedSell,
-    #[serde(with = "ts_ns_integer")]
-    #[ts(as = "i64")]
-    pub next_try_ts_ns: TsNs,
-    pub next_try: String,
+    // Both are `null` while nothing has set a time for it.
+    #[ts(as = "Option<i64>")]
+    pub next_try_ts_ns: Option<TsNs>,
+    pub next_try: Option<String>,
 }
 
 /// Where the shield of a position stands (13 §4).
@@ -2087,14 +2087,14 @@ mod tests {
         use super::ProtectionState as Wire;
         use trading_types::ProtectionState as Core;
         let after = id::<OrderId>(ORDER).0;
-        let next_try = TsNs(1_762_960_000_000_000_000);
+        let next_try = Some(TsNs(1_762_960_000_000_000_000));
         let wait = || ProtectionWait {
             waits_for: Some(not_ready()),
         };
         let retry = SlowRetry {
             failed: failed(),
             next_try_ts_ns: next_try,
-            next_try: AT.to_owned(),
+            next_try: Some(AT.to_owned()),
         };
         let states = [
             (Core::None, Wire::None),
@@ -2128,6 +2128,14 @@ mod tests {
             }
             assert_eq!(to_value(state).unwrap(), expected);
         }
+        let without_a_time = to_value(Wire::SlowRetry(SlowRetry {
+            failed: failed(),
+            next_try_ts_ns: None,
+            next_try: None,
+        }));
+        let without_a_time = without_a_time.unwrap();
+        assert_eq!(without_a_time["next_try_ts_ns"], json!(null));
+        assert_eq!(without_a_time["next_try"], json!(null));
 
         let at_once = Wire::Obligated(ProtectionWait { waits_for: None });
         let row = HeldProtection {

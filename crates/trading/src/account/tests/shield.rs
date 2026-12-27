@@ -102,6 +102,7 @@ type Settings = fn(u64, Kind) -> ShieldSettings;
 fn guarded(settings: Settings) -> Leaving {
     let mut trade = Leaving::new();
     trade.desk.shield = settings;
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     let of_the_engine = Intent {
         entry: of_a_strategy(),
         ..intent(10)

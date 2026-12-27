@@ -43,8 +43,15 @@ impl Guarded {
             held: Vec::new(),
             said: Vec::new(),
         };
+        trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
         trade.enters(intent);
         trade
+    }
+
+    /// At a venue that changes an order in place. Every other test here goes by cancel and place.
+    pub(super) fn in_place(mut self) -> Self {
+        self.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+        self
     }
 
     pub(super) fn copy(&self) -> Self {
@@ -94,14 +101,14 @@ impl Guarded {
     }
 
     /// 8 contracts are held, and the sell of 4 is to be cancelled for one of 8.
-    fn with_a_gap() -> Self {
+    pub(super) fn with_a_gap() -> Self {
         let mut trade = Self::covered();
         let bought = trade.fills(1, "B", 4);
         assert_eq!(bought, ["GAP 8 4 4", "cancel 2 REPLACEMENT"]);
         trade
     }
 
-    fn replacing() -> Self {
+    pub(super) fn replacing() -> Self {
         let mut trade = Self::with_a_gap();
         assert_eq!(trade.leaves(), ["REPLACING 8 4 4"]);
         trade
@@ -156,7 +163,13 @@ impl Guarded {
         self.fills_at(number, id, qty, if buys { 120 } else { 150 })
     }
 
-    fn fills_at(&mut self, number: usize, id: &str, qty: i64, cents: i64) -> Vec<String> {
+    pub(super) fn fills_at(
+        &mut self,
+        number: usize,
+        id: &str,
+        qty: i64,
+        cents: i64,
+    ) -> Vec<String> {
         let buys = self.order(number).created().terms.side == Side::Buy;
         let qty = if buys { qty } else { -qty };
         let number = number.try_into().unwrap();
@@ -242,6 +255,15 @@ impl Guarded {
                 let number = orders.position(|id| *id == wanted.order_id).unwrap() + 1;
                 Some(format!("cancel {number} {}", wanted.cause))
             }
+            Event::OrderReplaceRequested(asked) if asked.mark != Some(OrderMark::OwnerModify) => {
+                self.held.push(record.event_id);
+                let mut orders = self.orders.iter();
+                let number = orders.position(|id| *id == asked.order_id).unwrap() + 1;
+                let OrderPrice::Limit(limit) = asked.terms.price else {
+                    panic!("{asked:?}");
+                };
+                Some(format!("change {number} to {} at {limit}", asked.terms.qty))
+            }
             Event::ProtectionChanged(changed) => {
                 self.said.push(changed.clone());
                 Some(in_short(changed))
@@ -282,10 +304,14 @@ fn in_short(changed: &ProtectionChanged) -> String {
 }
 
 fn rejection() -> ReportedStatus {
+    rejection_of(RejectClass::Temporary)
+}
+
+pub(super) fn rejection_of(class: RejectClass) -> ReportedStatus {
     let evidence = [("venue", "IBKR"), ("venue_code", "201")];
     let evidence = evidence.map(|(name, text)| (name, EvidenceValue::Text(text.to_owned())));
     ReportedStatus::Rejected {
-        class: RejectClass::Temporary,
+        class,
         reason: Reason::new(ReasonCode::VenueRejected, evidence),
     }
 }
@@ -476,7 +502,7 @@ fn t_fsm_147_a_sell_that_is_right_again_is_not_replaced() {
 /// sell it waits (T-FSM-045).
 #[test]
 fn t_fsm_147_a_sell_with_an_unsettled_change_is_replaced_too() {
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     let order_id = trade.orders[1];
     let step = trade.desk.wants_changed(order_id, 4, 160);
     let waits = ["GAP 8 4 4: SELL_WOULD_EXCEED_LONG"];
@@ -514,7 +540,7 @@ fn t_fsm_147_a_sell_with_an_unsettled_change_is_replaced_too() {
 /// the sell covers nothing for sure, and what is left gets one of its own.
 #[test]
 fn t_fsm_147_a_sell_that_may_be_for_less_than_it_has_sold_is_replaced() {
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     let order_id = trade.orders[1];
     let step = trade.desk.wants_changed(order_id, 2, 160);
     trade.does(What::Release(record_of(&step)));
@@ -910,6 +936,7 @@ fn t_fsm_045_the_submit_hold_is_named_and_waited_for() {
             held: Vec::new(),
             said: Vec::new(),
         };
+        trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
         trade.does(entry(manual(Some(250_000))));
         trade.leaves();
         works(&mut trade, 1, "H1");
@@ -1064,53 +1091,6 @@ fn in_full(order_id: OrderId) -> String {
     parts.join("-")
 }
 
-/// What the venue or the re-check has refused is not sent again in the same version, and once in a
-/// new one. The tries of 13 §3a take the place of this (M1-30).
-#[test]
-fn a_refused_sell_is_sent_again_only_on_new_terms() {
-    for (status, state, code) in [
-        (rejection(), "OBLIGATED", "201"),
-        (ReportedStatus::Cancelled, "GAP", "none"),
-        (ReportedStatus::Expired, "OBLIGATED", "none"),
-    ] {
-        let mut trade = Guarded::covered();
-        assert_eq!(trade.fills(2, "S", 1), ["COVERED 3 3 3"]);
-        let refused = format!("{state} 3 0 0: VENUE_REJECTED {code}");
-        assert_eq!(trade.stands(2, status, 1), [refused]);
-        assert_eq!(trade.waits(SECOND), NOTHING);
-        let placed = trade.fills(1, "B", 2);
-        assert_eq!(
-            placed,
-            ["sell 5 at 1.50".to_owned(), format!("{state} 5 0 5")]
-        );
-        trade.leaves();
-        let refused = trade.stands(3, rejection(), 0);
-        assert_eq!(refused, ["OBLIGATED 5 0 0: VENUE_REJECTED 201"]);
-        assert_eq!(trade.waits(SECOND), NOTHING);
-        // The same quantity at another price is another version too.
-        let dearer = is_correction(2, fill(1, "B", 2, 125, 1));
-        assert_eq!(trade.does(heard_of(dearer))[0], "sell 5 at 1.53");
-    }
-
-    // Refused by the re-check, and not for the state of the venue.
-    let mut trade = Guarded::obligated();
-    let halted = [(
-        "halt_reason",
-        EvidenceValue::Text("ledger_mismatch".to_owned()),
-    )];
-    let refused = trade.withdraws(Reason::new(ReasonCode::HaltedResumeRequired, halted));
-    assert_eq!(refused, ["OBLIGATED 4 0 0: HALTED_RESUME_REQUIRED"]);
-    assert_eq!(trade.waits(SECOND), NOTHING);
-    // Other terms have worked since. So the old ones are a newer version when they come again.
-    trade.fills(1, "B", 2);
-    trade.leaves();
-    assert_eq!(trade.works(3, 0), ["COVERED 6 6 6"]);
-    trade.takes_back("B", 2);
-    trade.leaves();
-    let placed = trade.is_cancelled(3, 0);
-    assert_eq!(placed, ["sell 4 at 1.50", "OBLIGATED 4 0 4"]);
-}
-
 /// A cancel that the engine or the owner wanted is no refusal of the venue. That the owner takes
 /// the target away for good is T-FSM-270 (M1-33).
 #[test]
@@ -1181,7 +1161,7 @@ fn a_partial_exit_between_two_buys_does_not_change_the_mean() {
 /// that is wanted changes.
 #[test]
 fn a_change_of_the_owner_stands_until_something_else_is_wanted() {
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     let order_id = trade.orders[1];
     let step = trade.desk.wants_changed(order_id, 4, 160);
     trade.desk.step(What::Release(record_of(&step)));
@@ -1193,18 +1173,23 @@ fn a_change_of_the_owner_stands_until_something_else_is_wanted() {
     let settled = told_of(shown(order_id, ReportSource::Stream, changed, 0));
     assert_eq!(trade.does(settled), ["COVERED 4 4 4"]);
     assert_eq!(trade.waits(SECOND), NOTHING);
+    // Nor does a restart change that.
+    let mut again = trade.copy();
+    again.restarts();
+    let settled = answered(order_id, ReportedStatus::Working, 0);
+    assert_eq!(again.does(settled), ["COVERED 4 4 4"]);
     let more = trade.fills(1, "C", 2);
-    assert_eq!(more, ["GAP 6 4 4", "cancel 2 REPLACEMENT"]);
+    assert_eq!(more, ["change 2 to 6 at 1.50", "GAP 6 4 6"]);
 
     // One that has not left is not taken back for that.
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     let step = trade.desk.wants_changed(trade.orders[1], 4, 160);
     assert_eq!(trade.fills(1, "B", 2), waits);
     let step = trade.desk.step(What::Release(record_of(&step)));
     assert_eq!((step.refused, step.commands.len()), (None, 1));
 
     // While a larger quantity is on its way, it can fill, and it is no cover yet.
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     trade.desk.closed = Some(Closed {
         ended: None,
         next_open: None,
@@ -1271,11 +1256,17 @@ fn t_fsm_267_outside_its_session_the_obligation_stands_and_nothing_is_placed() {
     trade.connection(ConnectionChange::SignedIn);
     let mut at_once = trade.copy();
     assert_eq!(trade.stands(2, ReportedStatus::Expired, 0), placed);
-    // One of the new session that ends by itself is refused like any other.
-    trade.leaves();
-    trade.works(3, 0);
-    let refused = ["OBLIGATED 4 0 0: VENUE_REJECTED none"];
-    assert_eq!(trade.stands(3, ReportedStatus::Expired, 0), refused);
+    // One of the new session that ends by itself is lost like any other.
+    for number in [3, 4] {
+        trade.leaves();
+        trade.works(number, 0);
+        let ended = trade.stands(number, ReportedStatus::Expired, 0);
+        if number == 3 {
+            assert_eq!(ended, placed);
+        } else {
+            assert_eq!(ended, ["OBLIGATED 4 0 0: VENUE_REJECTED none"]);
+        }
+    }
     // And so is one that the venue has rejected, whenever that is heard of.
     let refused = ["OBLIGATED 4 0 0: VENUE_REJECTED 201"];
     assert_eq!(at_once.stands(2, rejection(), 0), refused);
@@ -1303,14 +1294,9 @@ fn t_fsm_272_a_restart_asks_for_the_sell_before_it_places_another() {
     let works = trade.does(answered(order_id, ReportedStatus::Working, 0));
     assert_eq!(works, ["COVERED 4 4 4"]);
 
-    // A sell that was refused before is tried once more.
+    // A sell that was refused before is tried at once.
     let mut trade = Guarded::covered();
     trade.stands(2, rejection(), 0);
-    assert_eq!(trade.restarts(), ["sell 4 at 1.50", "OBLIGATED 4 0 4"]);
-
-    // So does a gap: what was there before is not known any more.
-    let mut trade = Guarded::covered();
-    trade.is_cancelled(2, 0);
     assert_eq!(trade.restarts(), ["sell 4 at 1.50", "OBLIGATED 4 0 4"]);
 
     // Nothing was required, and nothing is.
@@ -1335,9 +1321,10 @@ fn t_fsm_272_a_cancel_of_the_engine_is_its_own_after_a_restart_too() {
     trade.leaves();
     trade.works(3, 0);
     trade.restarts();
+    assert_eq!(trade.is_cancelled(3, 0), placed);
+    trade.leaves();
     let refused = "OBLIGATED 4 0 0: VENUE_REJECTED none";
-    assert_eq!(trade.is_cancelled(3, 0), [refused]);
-    assert_eq!(trade.waits(SECOND), NOTHING);
+    assert_eq!(trade.is_cancelled(4, 0), [refused]);
 
     // A larger sell was to take its place, and is not needed any more.
     let mut trade = Guarded::covered();

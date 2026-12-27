@@ -18,8 +18,9 @@ use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
 use crate::paths::DataDir;
 use crate::projection::project;
+use intellect_core::contract::AllocationId;
 use intellect_core::event::{Event, EventError, EventType, LinkedId, Record};
-use intellect_core::id::{EventId, IdError, IdempotencyKey};
+use intellect_core::id::{EventId, IdError, IdempotencyKey, OrderId};
 use intellect_core::time::{MonoNs, TsNs};
 use rusqlite::{Connection, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
@@ -524,10 +525,15 @@ impl Row<'_> {
         let kind = EventType::from_row(self.event_type, self.schema_version)?;
         let event = match (kind, self.schema_version) {
             // It ends before the sells that are too many, so it is read as one that names none.
-            // The one of a shield ends before the word that its excursion is whole, so it is not.
-            (EventType::ProtectionChanged | EventType::ShieldStateChanged, 1) => {
-                decoded(kind, &[self.payload, &[0]].concat())?
+            (EventType::ProtectionChanged, 1) => {
+                let payload = with_a_time_that_can_lack(self.payload)?;
+                decoded(kind, &[&payload[..], &[0]].concat())?
             }
+            (EventType::ProtectionChanged, 2) => {
+                decoded(kind, &with_a_time_that_can_lack(self.payload)?)?
+            }
+            // It ends before the word that its excursion is whole, so it is not.
+            (EventType::ShieldStateChanged, 1) => decoded(kind, &[self.payload, &[0]].concat())?,
             _ => decoded(kind, self.payload)?,
         };
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
@@ -611,6 +617,19 @@ pub(crate) fn checked_row<T>(
     };
     let right = stored.crc32c()? == row.get::<_, u32>(12)?;
     Ok(right.then(|| then(&stored)))
+}
+
+/// A record of protection as version 3 writes it. Before that the time of the next slow try was
+/// always there, so nothing said whether it is.
+fn with_a_time_that_can_lack(payload: &[u8]) -> Result<Vec<u8>, postcard::Error> {
+    const SLOW_RETRY: u8 = 7;
+    let (_, state) = postcard::take_from_bytes::<AllocationId>(payload)?;
+    let Some(after) = state.strip_prefix(&[SLOW_RETRY]) else {
+        return Ok(payload.to_vec());
+    };
+    let (_, time) = postcard::take_from_bytes::<OrderId>(after)?;
+    let before = payload.strip_suffix(time).unwrap_or(payload);
+    Ok([before, &[1], time].concat())
 }
 
 /// Reads a whole payload. Bytes that are left over are an error.
@@ -707,6 +726,7 @@ mod tests {
         ConfigCause, ConfigChange, ConfigVersionApplied, OwnerProfileChanged, Stream, WaitsFor,
     };
     use intellect_core::id::CommandId;
+    use intellect_core::trading_types::ProtectionState;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use rusqlite::types::Value;
@@ -1253,32 +1273,8 @@ mod tests {
     /// of them.
     #[test]
     fn a_record_of_protection_of_the_first_version_is_read_with_no_overlap() {
-        let first = [
-            &b"\x0esim:paper:SIM1\x00\x18SPXW:SPX:20261112:5900:C"[..], // the contract
-            &uuid(5),                                                   // the trade
-            b"\x03\x04\x03\x02",                                        // COVERED and what counts
-            b"\x00\x00\x00\x00",                                        // no target and no exit
-            b"\x00",                                                    // no adjustment
-        ]
-        .concat();
-        let id = uuid(1);
-        let read = |schema_version, payload: &[u8]| {
-            let row = Row {
-                seq: 1,
-                event_id: &id,
-                stream: "acct:sim:SIM1:paper",
-                stream_seq: 1,
-                event_type: 23,
-                schema_version,
-                ts_ns: 1_000,
-                mono_ns: -5,
-                causation_id: None,
-                correlation_id: None,
-                idempotency_key: &[9; 32],
-                payload,
-            };
-            row.record().map(|record| record.event)
-        };
+        let first = protected(b"\x03"); // COVERED
+        let read = protection_in;
         let Ok(Event::ProtectionChanged(changed)) = read(1, &first) else {
             panic!("version 1 is not read");
         };
@@ -1290,6 +1286,67 @@ mod tests {
         assert_eq!(read(2, &second), Ok(Event::ProtectionChanged(changed)));
         assert!(matches!(read(2, &first), Err(RecordError::Payload(_))));
         assert_eq!(read(1, &second), Err(RecordError::LeftOver(1)));
+    }
+
+    /// 10 §3: a record from before the time of the next slow try could lack keeps its time.
+    #[test]
+    fn a_record_of_a_slow_retry_of_an_earlier_version_keeps_its_time() {
+        let state = |time: &[u8]| [b"\x07", &uuid(6)[..], time].concat();
+        let time = b"\x80\xd0\xac\xf3\x0e";
+        let retried = |next_try| ProtectionState::SlowRetry {
+            after: OrderId::from_bytes(uuid(6)).unwrap(),
+            next_try,
+        };
+        let read = |version, payload: &[u8]| match protection_in(version, payload) {
+            Ok(Event::ProtectionChanged(changed)) => Ok(changed.state),
+            other => Err(format!("{other:?}")),
+        };
+        let first = protected(&state(time));
+        let second = [&first[..], b"\x00"].concat();
+        let at = Some(TsNs(2_000_000_000));
+        assert_eq!(read(1, &first), Ok(retried(at)));
+        assert_eq!(read(2, &second), Ok(retried(at)));
+        // Today a byte before it says whether it is there.
+        let named = [
+            &protected(&state(&[b"\x01", &time[..]].concat()))[..],
+            b"\x00",
+        ]
+        .concat();
+        assert_eq!(read(3, &named), Ok(retried(at)));
+        let without = [&protected(&state(b"\x00"))[..], b"\x00"].concat();
+        assert_eq!(read(3, &without), Ok(retried(None)));
+        assert!(read(2, &named).is_err());
+    }
+
+    /// The payload of a record of protection in this state, up to the adjustments.
+    fn protected(state: &[u8]) -> Vec<u8> {
+        [
+            &b"\x0esim:paper:SIM1\x00\x18SPXW:SPX:20261112:5900:C"[..], // the contract
+            &uuid(5),                                                   // the trade
+            state,
+            b"\x04\x03\x02",     // what counts
+            b"\x00\x00\x00\x00", // no target and no exit
+            b"\x00",             // no adjustment
+        ]
+        .concat()
+    }
+
+    fn protection_in(schema_version: u16, payload: &[u8]) -> Result<Event, RecordError> {
+        let row = Row {
+            seq: 1,
+            event_id: &uuid(1),
+            stream: "acct:sim:SIM1:paper",
+            stream_seq: 1,
+            event_type: 23,
+            schema_version,
+            ts_ns: 1_000,
+            mono_ns: -5,
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: &[9; 32],
+            payload,
+        };
+        row.record().map(|record| record.event)
     }
 
     #[test]

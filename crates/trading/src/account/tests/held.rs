@@ -164,6 +164,7 @@ fn t_fsm_278_a_rung_that_cannot_be_lowered_waits_for_a_record() {
 #[test]
 fn t_fsm_278_a_replacement_that_waits_is_taken_back_with_the_hold() {
     let mut trade = Leaving::covered(5, 15);
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     assert_eq!(trade.fills(1, "B", 5), ["cancel 2 REPLACEMENT"]);
     trade.bids(50);
     trade.desk.can_record = false;
@@ -185,6 +186,7 @@ fn t_fsm_278_a_replacement_that_waits_is_taken_back_with_the_hold() {
 #[test]
 fn t_fsm_280_the_cancel_of_a_sell_with_nothing_left_does_not_leave_while_the_exit_is_held() {
     let mut trade = Leaving::covered(5, 15);
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     assert_eq!(trade.fills(1, "B", 5), ["cancel 2 REPLACEMENT"]);
     trade.leaves();
     trade.waits(ACK_TIMEOUT);

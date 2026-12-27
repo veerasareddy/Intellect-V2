@@ -172,7 +172,7 @@ fn t_fsm_151_a_new_sell_without_room_is_not_made_and_the_reason_is_named() {
 
 #[test]
 fn t_fsm_151_a_larger_sell_without_room_is_refused_and_nothing_is_sent() {
-    let trade = Guarded::covered();
+    let trade = Guarded::covered().in_place();
     let target = trade.orders[1];
     let change = |filled: i64, qty: u32| {
         let mut trade = trade.copy();
@@ -217,13 +217,13 @@ fn t_fsm_233_every_sell_is_judged_once_more_when_it_leaves() {
     trade.does(holds(3));
     trade.fills(1, "B", 4);
     trade.does(holds(0));
-    let waits = ["OBLIGATED 4 0 0: SELL_WOULD_EXCEED_LONG"];
-    assert_eq!(trade.leaves(), waits);
-    // An answer from before the connection counts no more. Nobody has refused that sell, so it is
-    // made again.
+    assert_eq!(trade.leaves(), ["SLOW_RETRY 4 0 0"]);
+    // An answer from before the connection counts no more. The same sell waits for its slow try
+    // (T-FSM-307), and another one goes at once.
     trade.connection(ConnectionChange::Lost);
-    let made_again = ["sell 4 at 1.50", "OBLIGATED 4 0 4"];
-    assert_eq!(trade.connection(ConnectionChange::SignedIn), made_again);
+    assert_eq!(trade.connection(ConnectionChange::SignedIn), NOTHING);
+    let other = ["sell 6 at 1.50", "OBLIGATED 6 0 6"];
+    assert_eq!(trade.fills(1, "C", 2), other);
 
     // The execution is taken back before the sell has left.
     let mut trade = Guarded::obligated();
@@ -235,7 +235,7 @@ fn t_fsm_233_every_sell_is_judged_once_more_when_it_leaves() {
 /// The same for a change of the owner, and only for one that could fill more than now.
 #[test]
 fn t_fsm_233_a_larger_sell_is_judged_once_more_when_it_leaves() {
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     trade.fills(2, "S", 4);
     trade.does(holds(3));
     trade.fills(1, "B", 4);
@@ -757,8 +757,8 @@ fn t_fsm_159_the_other_trade_waits_with_the_reason() {
     assert_eq!(ends, ["sell 3 at 1.50", "COVERED 4 4 4", "OBLIGATED 3 0 3"]);
 }
 
-/// The same for a sell that was made before and has not left. Nobody has refused that one, so it is
-/// made again.
+/// The same for a sell that was made before and has not left. The re-check refuses that one, so the
+/// same sell waits for its slow try (T-FSM-307), and another one goes when the quarantine is over.
 #[test]
 fn t_fsm_159_a_sell_does_not_leave_while_its_contract_is_set_apart() {
     let mut trades = Guarded::covered();
@@ -771,11 +771,15 @@ fn t_fsm_159_a_sell_does_not_leave_while_its_contract_is_set_apart() {
     let ends = ["OVERLAP_DETECTED 0 4 4", "cancel 2 EXCESS_RULE"];
     assert_eq!(trades.takes_back("A", 4), ends);
     // The record of the first one names what can still fill, and that is one less now.
-    let states = ["OVERLAP_DETECTED 0 4 4", "OBLIGATED 3 0 0: SELL_OVERLAP"];
+    let states = ["OVERLAP_DETECTED 0 4 4", "SLOW_RETRY 3 0 0"];
     assert_eq!(trades.leaves(), states);
     assert_eq!(trades.desk.state(trades.orders[4]), OrderState::NotSent);
-    let again = ["sell 3 at 1.50", "NONE 0 0 0", "OBLIGATED 3 0 3"];
-    assert_eq!(trades.is_cancelled(2, 0), again);
+    let mut larger = trades.copy();
+    assert_eq!(trades.is_cancelled(2, 0), ["NONE 0 0 0"]);
+    let states = ["OVERLAP_DETECTED 0 4 4", "OBLIGATED 4 0 0: SELL_OVERLAP"];
+    assert_eq!(larger.fills(4, "D", 1), states);
+    let placed = ["sell 4 at 1.50", "NONE 0 0 0", "OBLIGATED 4 0 4"];
+    assert_eq!(larger.is_cancelled(2, 0), placed);
 }
 
 /// 13 §1: an order of the owner takes its quantity out of the room of every trade in the contract,

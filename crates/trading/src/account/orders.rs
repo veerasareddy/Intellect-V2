@@ -10,7 +10,7 @@ use super::others::{Other, Others};
 use super::trade::Trades;
 use super::{OwnerCommand, Refusal, RestoreError, Turn, Why};
 use crate::risk::intent::Change;
-use intellect_core::contract::Holding;
+use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::{Side, WealthPlan};
 use intellect_core::event::{
     BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, OrderAcked, OrderCancelRequested,
@@ -49,6 +49,7 @@ pub(super) struct Orders {
 }
 
 /// What a new order is to be.
+#[derive(Clone)]
 pub(super) struct NewOrder {
     pub(super) contract: OrderContract,
     pub(super) purpose: OrderPurpose,
@@ -548,6 +549,24 @@ impl Orders {
         raise: Option<&Change>,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        let mark = match self.get(order_id).map(|it| it.created().purpose) {
+            None | Some(OrderPurpose::Entry) => None,
+            Some(OrderPurpose::Protect(_)) => Some(OrderMark::OwnerModify),
+            // Only its exit lowers an order of an exit (13 §5c, point 8).
+            Some(OrderPurpose::Exit(mark)) => Some(mark),
+        };
+        self.change_as(mark, order_id, (qty, price), raise, turn)
+    }
+
+    /// The same, for whom the mark says.
+    pub(super) fn change_as(
+        &mut self,
+        mark: Option<OrderMark>,
+        order_id: OrderId,
+        (qty, price): (NonZeroU32, OrderPrice),
+        raise: Option<&Change>,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
         let Some(order) = self.open(order_id, turn) else {
             return Ok(());
         };
@@ -556,12 +575,6 @@ impl Orders {
             qty,
             price,
             ..in_force
-        };
-        let mark = match order.known.created.purpose {
-            OrderPurpose::Entry => None,
-            OrderPurpose::Protect(_) => Some(OrderMark::OwnerModify),
-            // Only its exit lowers an order of an exit (13 §5c, point 8).
-            OrderPurpose::Exit(mark) => Some(mark),
         };
         if let Some(reason) = order.reason_against(terms).filter(|_| raise.is_none()) {
             turn.refuse(reason);
@@ -794,6 +807,10 @@ impl Order {
 
     pub fn state(&self) -> OrderState {
         self.known.state
+    }
+
+    pub fn contract(&self) -> &ContractId {
+        &self.known.created.contract.contract_id
     }
 
     /// The sum of the executions, and nothing else (REQ-SAF-005).
@@ -1856,6 +1873,12 @@ impl Order {
     /// The terms in force, as far as the venue has said.
     pub(super) fn terms(&self) -> OrderTerms {
         self.known.terms
+    }
+
+    /// The price that the engine wanted last and the venue took. What the owner has made of it does
+    /// not count here.
+    pub(super) fn own_price(&self) -> OrderPrice {
+        self.known.own_price
     }
 
     /// What was approved for it when a contract could cost most, and for how many. Nobody knows

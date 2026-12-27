@@ -12,6 +12,7 @@ mod ledger;
 mod orders;
 mod others;
 mod protection;
+mod protection_change;
 mod receipt;
 mod sell_bound;
 mod settlement;

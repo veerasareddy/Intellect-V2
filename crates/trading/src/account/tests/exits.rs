@@ -1174,6 +1174,14 @@ fn t_prt_011_no_run_leaves_two_sells_or_raises_a_price() {
     assert_eq!(Vec::from_iter(missing), Vec::<&(&str, &str)>::new());
 }
 
+/// Runs in which a protective sell that nobody had refused was not sent again.
+#[test]
+fn t_fsm_258_the_runs_that_lost_a_sell_come_to_rest() {
+    for seed in [21_001_397, 21_001_423] {
+        ways_of(seed..seed + 1);
+    }
+}
+
 #[test]
 #[ignore = "deep"]
 fn t_prt_011_deep_from_1_000() {

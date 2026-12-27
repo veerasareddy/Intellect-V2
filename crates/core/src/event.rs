@@ -121,7 +121,7 @@ registry! {
     CommissionReported = 20, version 1;
     ExecutionCorrected = 21, version 1;
     LedgerEntryPosted = 22, version 1;
-    ProtectionChanged = 23, version 2;
+    ProtectionChanged = 23, version 3;
     ShieldStateChanged = 24, version 2;
     TradeStateChanged = 25, version 1;
     AllocationChanged = 26, version 1;
@@ -560,7 +560,7 @@ mod tests {
             ("CommissionReported", 20, 1),
             ("ExecutionCorrected", 21, 1),
             ("LedgerEntryPosted", 22, 1),
-            ("ProtectionChanged", 23, 2),
+            ("ProtectionChanged", 23, 3),
             ("ShieldStateChanged", 24, 2),
             ("TradeStateChanged", 25, 1),
             ("AllocationChanged", 26, 1),

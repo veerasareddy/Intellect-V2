@@ -554,6 +554,83 @@ fn t_a_013_a_durable_exit_leaves_after_the_journal_has_failed() {
     }
 }
 
+/// The sells that this step decides.
+fn decided(step: &Step) -> Vec<OrderId> {
+    let made = step
+        .records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::OrderCreated(created) => Some(created.order_id),
+            _ => None,
+        });
+    made.collect()
+}
+
+/// The sell was decided before the journal failed, and has no durable record. Nobody has refused it,
+/// so it goes with a new identifier as soon as a record is taken again.
+#[test]
+fn t_fsm_258_a_sell_whose_record_is_lost_goes_as_soon_as_one_is_taken() {
+    let mut bench = Bench::new();
+    let sell = bench.filled(CALL);
+    let account = simulated("RUN1");
+    let durable_seq = bench.core.durable_seq;
+    let error = JournalError::Panicked;
+    bench
+        .to_core
+        .answered(Answer::Failed { durable_seq, error });
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    bench.advance(Duration::from_mins(1));
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step), []);
+    assert!(bench.core.waiting.is_empty());
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    let [again] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    assert_ne!(again, sell);
+}
+
+/// The journal fails after a step has decided the exit and before the core has kept that step. Its
+/// order is no refusal of the exit: that waits for a record, and says so.
+#[test]
+fn t_fsm_278_an_exit_that_the_failure_overtakes_waits_for_a_record() {
+    let mut bench = Bench::new();
+    // Its protective sell has not left, so the exit takes its place in one step.
+    bench.filled(CALL);
+    let trade_id = bench.last_created().trade_id;
+    let account = simulated("RUN1");
+    let exit = What::StopExit {
+        trade_id,
+        stop: StopExit::HardStop,
+        record: None,
+    };
+    let step = bench.core.step(&account, exit, None).unwrap();
+    let [order_id] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    bench.core.journal_failed(&JournalError::Panicked);
+    bench.core.keep(step, None);
+    bench.lap();
+    assert_eq!(bench.state(order_id), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    let held = |bench: &Bench| {
+        let exit = bench.core.seats[0].account().exit(trade_id).unwrap();
+        match exit.not_closed() {
+            Some(NotClosed::Held(reason)) => reason.code,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(held(&bench), ReasonCode::NoDurableRecord);
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step).len(), 1, "{step:?}");
+}
+
 // What the core lends to a judgement.
 
 #[test]
