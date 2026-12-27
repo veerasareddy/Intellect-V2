@@ -15,27 +15,27 @@ names the records of the freeze (`docs/adr/README.md`).
 
 Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 
-## Start it
+## Set up a computer, and start
 
-**The app, with the engine.** Build the installer of this system, then open it and install the app
-as any other:
-
-```bash
-cargo xtask release
-```
-
-The installers are in `target/installers/`. They are not signed yet, so the system asks once whether
-the app may open. The first start asks for a new password. "Sample day" plays the invented day.
-
-**The pages alone, in a browser, with examples only:**
+The same on macOS, Ubuntu or Debian, and Windows. On Windows, type it into Git Bash, which comes with
+[Git](https://git-scm.com).
 
 ```bash
-./scripts/dev.sh
+git clone https://github.com/veerasareddy/Intellect-V2.git
+cd Intellect-V2
+./scripts/setup.sh
+./scripts/app.sh
 ```
 
-It opens on <http://127.0.0.1:5373/login>; any password will do. Everything there comes from a frozen
-in-browser mock that the engine replaces page by page (ADR-0028). Add `?scenario=TARGET_HIT` (or any
-name in `ui/src/engine/scenarios.ts`) to the address to change the market.
+`setup.sh` installs what is missing: the packages of the system, Node 22, Rust, and the tools of the
+checks. It can run again at any time. `app.sh` builds the app from this folder and starts it with the
+engine, and with data of its own. The first time each takes some minutes. The first start asks for a new
+password; "Sample day" plays an invented day.
+
+The pages alone, in a browser, with examples only: `./scripts/dev.sh`, then
+<http://127.0.0.1:5373/login>; any password will do. Everything there comes from a frozen in-browser
+mock that the engine replaces page by page (ADR-0028). Add `?scenario=TARGET_HIT` (or any name in
+`ui/src/engine/scenarios.ts`) to the address to change the market.
 
 ## Layout
 
@@ -70,13 +70,15 @@ folder and never in this repository.
 
 | Command | Does |
 |---|---|
-| `./scripts/dev.sh` | Start the UI (port 5373) |
+| `./scripts/setup.sh` | Install what is missing to build, start and check |
+| `./scripts/app.sh` | Build the app from this folder and start it |
+| `./scripts/dev.sh` | Start the pages alone in a browser (port 5373) |
 | `node scripts/check-spec.mjs` | Spec checks: ids, tests, operations, config fields, scope |
 | `cd ui && npm run check` | Typecheck, lint, dead-code check and unit tests |
 | `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network |
 | `cargo xtask check` | Every check of the Rust code, with the spec check and the contract check |
 | `cargo xtask mutants` | Turn each comparison of the evaluator and the exit rules around; a test has to fail |
-| `cargo xtask release` | Build the installers of this system into `target/installers/` |
+| `cargo xtask release` | Build the installers of this system into `target/installers/`. On Linux, first the step "tools of the .AppImage" of the workflow |
 | `cargo xtask smoke <installer>` | Install it, test the app in a real window, remove it |
 | `./scripts/review-zip.sh` | Pack the project, and only the project, into one zip for review |
 
@@ -88,10 +90,9 @@ computer went off) could not. End its app, and then remove:
 - on Windows "Intellect V2" in the list of installed apps;
 - on each of them its folder `intellect-smoke-<number>`, which is in the temporary folder.
 
-Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node`
-(outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on
-your PATH. Rust work needs `rustup`, `cargo-deny` and `tauri-cli`; the
-mutation run needs `cargo-mutants`.
+The scripts find Node 22 in `~/.intellect-v2-tools/node`, outside this folder (`INTELLECT_TOOLS`
+moves it), or on your PATH. For the other commands, `setup.sh` prints the line that sets the PATH. Only
+the mutation run needs one tool more, `cargo-mutants`.
 
 ## Rules
 
