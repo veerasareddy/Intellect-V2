@@ -6,7 +6,7 @@ import { PAGES } from '../src/app/route'
 import { CONTRACT_VERSION } from '../src/contract/version'
 import { chart, open as openManual, ticket } from './manualPage'
 import { test } from './replay/engine'
-import { followed, NORMAL, PAPER } from './replay/withBar'
+import { book, followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
 
 const bar = (page: Page) => page.getByRole('region', { name: 'Top bar' })
@@ -67,7 +67,7 @@ test('a refusal and the lost link are in sight from further down the page', asyn
 })
 
 const open = (positions: number, working_orders: number) =>
-  ({ positions: [], totals: { real: { positions, working_orders }, dry_run: { positions: 0, working_orders: 0 } }, unassigned: [] })
+  ({ positions: [], totals: { real: book(positions, working_orders), dry_run: book() }, unassigned: [] })
 for (const [held, said] of [[open(0, 0), null], [open(2, 1), '2 positions open · 1 order working.'], [open(0, 1), '1 order working.']] as const) {
   test(`the permanent line says ${said ?? 'nothing while nothing is open'}`, async ({ page, engine }) => {
     const replay = await signedIn(page, engine, [...usual, ...followed('positions', held)])

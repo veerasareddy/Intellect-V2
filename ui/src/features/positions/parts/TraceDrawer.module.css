@@ -1,0 +1,5 @@
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0 0 14px; font: 12px var(--font-mono); }
+.facts dt { color: var(--text-dim); }
+.facts dd { margin: 0; }
+.events { margin: 0; padding-left: 18px; font: 11.5px/1.6 var(--font-mono); color: #cbd5e1; }
+.events p { margin: 2px 0; color: var(--tone-bad); }

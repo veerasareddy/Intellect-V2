@@ -4,7 +4,10 @@
 export const PAPER = { environment: 'paper', dry_run: { paper: true, live: true }, manual_route: { paper: 'SIM', live: 'SIM' }, kill_switch: false, automated_book: 'DRY' }
 export const NORMAL = { state: 'NORMAL', blocks: [], halt: null }
 
-const EMPTY_BOOK = { positions: 0, working_orders: 0 }
+/** A book with so many positions and working orders and no figure known. */
+export const book = (positions = 0, working_orders = 0) =>
+  ({ positions, working_orders, contracts: 0, covered: 0, cost: null, value: null, net_pnl: null, if_targets_fill: null, max_loss: null, reward_to_risk: null })
+const EMPTY_BOOK = book()
 export const NOTHING_OPEN = { positions: [], totals: { real: EMPTY_BOOK, dry_run: EMPTY_BOOK }, unassigned: [] }
 export const RUNNING = { platform_mode: 'READY', stop: null }
 
@@ -28,6 +31,11 @@ const isCommand = ({ line }: Exchange): boolean =>
 export function withBar(recording: { readonly exchanges: readonly Exchange[] }): object {
   const { exchanges } = recording
   const bar = [['mode', PAPER], ['safety', NORMAL], ['positions', NOTHING_OPEN], ['system', RUNNING]] as const
-  const lines = bar.flatMap(([topic, data]) => (names(exchanges, topic) ? [] : followed(topic, data)))
+  // The Positions page also follows the working orders and asks which broker is connected.
+  const venues = { line: { op: 'venues.list', request: {} }, answer: { venues: [] }, events: [] }
+  const lines = [
+    ...[...bar, ['orders', { orders: [] }] as const].flatMap(([topic, data]) => (names(exchanges, topic) ? [] : followed(topic, data))),
+    ...(exchanges.some((one) => one.line.op === 'venues.list') ? [] : [venues]),
+  ]
   return { exchanges: [...lines, ...exchanges.flatMap((one) => (isCommand(one) ? [one, ...lines] : [one]))] }
 }

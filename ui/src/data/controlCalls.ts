@@ -17,10 +17,6 @@ export interface ControlCommands {
   'system.restart': { body: StopRequest; answer: Accepted }
 }
 
-export interface Held {
-  totals: { real: { positions: number; working_orders: number }; dry_run: { positions: number; working_orders: number } }
-  unassigned: { exec_key: string }[]
-}
 export interface Planned {
   platform_mode: SystemState['platform_mode']
   stop: { restarts: boolean } | null
@@ -29,8 +25,6 @@ export interface Planned {
 export interface ControlTopics {
   mode: { snapshot: Mode; delta: Mode }
   safety: { snapshot: Safety; delta: Safety }
-  /** Of `Positions` and `PositionsChanged` only the counts, which is all that is read yet. */
-  positions: { snapshot: Held; delta: Held }
   /** Of `SystemState` only the planned stop. */
   system: { snapshot: Planned; delta: Planned }
 }

@@ -1,8 +1,9 @@
-// The Positions page: single-leg positions with their working orders nested, and the commands the owner
-// can give them (19-api: /v1/positions, /v1/orders). A value the engine does not know is null and shows as
-// a dash, never as zero. Every command answers "accepted" or a refusal with its reason code.
+// Single-leg positions with their working orders, and their commands, for the Manual page and the
+// Dashboard while they run on the mock (19-api: /v1/positions, /v1/orders). The Positions page reads the
+// engine (`positionsEngine.ts`). A value the engine does not know is null and shows as a dash, never as
+// zero. Every command answers "accepted" or a refusal with its reason code.
 import { z } from 'zod'
-import { deleteJson, getJson, patchJson, postJson, putJson, type ApiResult } from './http'
+import { deleteJson, getJson, patchJson, postJson, type ApiResult } from './http'
 const policy = z.enum(['SYSTEM_MANAGED', 'USER_MANAGED', 'PROTECTION_ONLY', 'UNRESOLVED'])
 const order = z.object({
   order_id: z.string(),
@@ -74,16 +75,11 @@ const positions = z.object({
   }),
   positions: z.array(position),
   orders: z.array(order),
-  pulse: z.object({
-    fills: z.number(), events: z.number(),
-    recent_fills: z.array(z.object({ ts: z.string(), side: z.enum(['BOT', 'SLD']), qty: z.number(), contract: z.string(), price: z.number(), currency: z.string().length(3).nullable() })),
-  }),
 })
 const accepted = z.object({ command_id: z.string(), applied_limit: z.number().optional() })
 export type Positions = z.infer<typeof positions>
 export type PositionRow = Positions['positions'][number]
 export type WorkingOrder = Positions['orders'][number]
-export type ManagementPolicy = z.infer<typeof policy>
 export const fetchPositions = () => getJson('/api/positions', positions)
 const orderPath = (id: string): string => `/api/orders/${encodeURIComponent(id)}`
 const positionPath = (key: string, action: string): string => `/api/positions/${encodeURIComponent(key)}/${action}`
@@ -96,4 +92,3 @@ export const limitExit = (allocationId: string, limit: number): Promise<ApiResul
 export const limitExitAbove = (allocationId: string, pct: number): Promise<ApiResult<Accepted>> => postJson(positionPath(allocationId, 'limit-exit'), { target_pct: pct }, accepted)
 export const marketExit = (allocationId: string): Promise<ApiResult<Accepted>> => postJson(positionPath(allocationId, 'flatten'), {}, accepted)
 export const flattenAll = (): Promise<ApiResult<Accepted>> => postJson('/api/positions/flatten-all', {}, accepted)
-export const setPolicy = (allocationId: string, to: ManagementPolicy): Promise<ApiResult<Accepted>> => putJson(positionPath(allocationId, 'policy'), { policy: to }, accepted)

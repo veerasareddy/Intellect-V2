@@ -71,11 +71,14 @@ describe('controlEngine', () => {
     const { at, channels } = transport()
     const engine = controlEngine(() => true, at)
     engine?.open.subscribe(() => undefined)
-    const book = (positions: number, working_orders: number) => ({ positions, working_orders, contracts: 0 })
+    const book = (positions: number, working_orders: number) => ({
+      positions, working_orders, contracts: 0, covered: 0, cost: null, value: null, net_pnl: null, if_targets_fill: null, max_loss: null, reward_to_risk: null,
+    })
     const said = (real: object, dry_run: object, unassigned: object[] = []) => ({ totals: { real, dry_run }, unassigned })
     channels[0]?.(message('positions', { ...said(book(1, 0), book(1, 2)), positions: [] }))
     expect(engine?.open.get().data).toEqual({ positions: 1, orders: 0, unmatched: 0 })
-    const change = { ...said(book(0, 1), book(0, 0), [{ exec_key: 'x', qty: '1' }]), upsert: [], remove: [] }
+    const sale = { exec_key: 'x', account: 'a', side: 'SELL', at: 'x', qty: '1', px: null, trades: [], contract: null, other_contract: 'X' }
+    const change = { ...said(book(0, 1), book(0, 0), [sale]), upsert: [], remove: [] }
     channels[0]?.({ ...message('positions', change), kind: 'delta', seq: 1 })
     expect(engine?.open.get()).toMatchObject({ data: { positions: 0, orders: 1, unmatched: 1 }, current: true })
   })

@@ -1,191 +1,207 @@
-import { expect, test, type Page } from '@playwright/test'
-import { changeStub, signIn, stubApi } from './helpers'
-const open = async (page: Page): Promise<void> => { await page.goto('/#positions'); await expect(page.getByRole('heading', { level: 1, name: /Positions Dashboard/ })).toBeVisible() }
-const orders = (page: Page) => page.getByRole('region', { name: 'Working orders' })
-const hero = (page: Page) => page.getByRole('region', { name: 'Positions at a glance' })
-const positions = (page: Page) => page.getByRole('table', { name: /Open positions/ })
-const row = (page: Page, id: string) => positions(page).getByRole('row').filter({ hasText: `#${id}` }).first()
-/** The first protective target in the Working Orders panel, and the trade it protects. */
-const firstTarget = async (page: Page): Promise<{ id: string; line: ReturnType<Page['getByRole']> }> => {
-  const line = orders(page).getByRole('row').filter({ has: page.getByRole('button', { name: /Open the story of trade/ }) }).filter({ hasText: 'target' }).first()
-  await expect(line).toBeVisible()
-  const link = await line.getByRole('button', { name: /Open the story of trade/ }).getAttribute('aria-label')
-  return { id: (link ?? '').replace('Open the story of trade ', ''), line }
-}
-test.describe('positions', () => {
-  test('shows the headline figures, every position with its orders nested, and the three panels, with no console errors', async ({ page }) => {
-    const problems: string[] = []
-    page.on('pageerror', (error) => problems.push(error.message))
-    page.on('console', (msg) => { if (msg.type() === 'error') problems.push(msg.text()) })
-    await signIn(page)
-    await open(page)
-    for (const label of ['Net P/L', 'Positions', 'Working orders', 'Deployed → now', 'If targets fill', 'Time left']) await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
-    await expect(positions(page)).toBeVisible()
-    await expect(orders(page).getByRole('heading', { level: 2, name: /Working orders/ })).toBeVisible()
-    await expect(orders(page).getByRole('row').nth(1)).toBeVisible()
-    for (const panel of ['Position scoreboard', 'Target distance', 'Session pulse']) await expect(page.getByRole('heading', { level: 2, name: panel })).toBeVisible()
-    await expect(page.getByRole('note').filter({ hasText: 'Where protection lives' })).toContainText('A target resting at the broker keeps working')
-    expect(problems).toEqual([])
-  })
-  test('says in words whether each position is protected, and where its shield stands', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await expect(page.getByText('Covered').first()).toBeVisible()
-    await expect(page.getByText('None', { exact: true }).first()).toBeVisible()
-    await expect(page.getByText(/time stop in \d+s/).first()).toBeVisible()
-    await expect(page.getByText(/off \(you manage\)/).first()).toBeVisible()
-  })
-  test('the order status reads WORKING after the venue has it, and the route names the account masked', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await expect(orders(page).getByText('WORKING').first()).toBeVisible()
-    await expect(orders(page).getByText(/IBKR ••••\d{4}/).first()).toBeVisible()
-    await expect(positions(page).getByText(/IBKR ••••\d{4} · PAPER/).first()).toBeVisible()
-  })
-  test('a limit exit refuses a bad price in the dialog and sends nothing, then accepts a good one', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const { id } = await firstTarget(page)
-    await row(page, id).getByRole('button', { name: 'Limit' }).click()
-    const dialog = page.getByRole('dialog', { name: new RegExp(`Limit exit for ${id}`) })
-    await expect(dialog).toBeVisible()
-    await dialog.getByLabel('Sell limit price').fill('abc')
-    await dialog.getByRole('button', { name: 'Place limit exit' }).click()
-    await expect(dialog.getByRole('alert')).toContainText('four decimals')
-    await dialog.getByLabel('Sell limit price').fill('-3')
-    await dialog.getByRole('button', { name: 'Place limit exit' }).click()
-    await expect(dialog.getByRole('alert')).toBeVisible()
-    await dialog.getByLabel('Sell limit price').fill('3.10')
-    await dialog.getByRole('button', { name: 'Place limit exit' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'accepted by the engine' })).toContainText(`Limit exit for ${id}`)
-    await expect(dialog).toBeHidden()
-  })
-  test('modifying an order changes its price on the next read, and says when the market moved it', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const { id, line } = await firstTarget(page)
-    const before = await line.innerText()
-    await line.getByRole('button', { name: 'Modify' }).click()
-    const dialog = page.getByRole('dialog', { name: new RegExp(`Change order on ${id}`) })
-    await dialog.getByLabel('New limit price').fill('9.45')
-    await dialog.getByRole('button', { name: 'Change order' }).click()
-    // SPX options above $3 trade in $0.10 steps: the engine puts 9.45 on the grid, and the banner must say so.
-    await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toContainText('You asked for $9.4500; the order rests at $9.5000')
-    await expect(orders(page).getByRole('row').filter({ hasText: `#${id}` }).filter({ hasText: '$9.50' })).toBeVisible()
-    expect(before).not.toContain('$9.50')
-  })
-  test('cancelling a protective target warns that the position becomes yours, and then it is', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const { id, line } = await firstTarget(page)
-    await line.getByRole('button', { name: 'Cancel' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Cancel the protective target?' })
-    await expect(dialog).toContainText('moves to "You manage"')
-    await expect(dialog).toContainText(id)
-    await dialog.getByRole('button', { name: 'Cancel the target' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toBeVisible()
-    await expect(page.getByLabel(`Management of ${id}`)).toHaveValue('USER_MANAGED')
-  })
-  test('the Cancel all in the panel asks first and names how many orders it will touch', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await orders(page).getByRole('button', { name: /Cancel all/ }).click()
-    await expect(page.getByRole('dialog', { name: 'Cancel every working order?' })).toContainText(/all \d+ working orders/)
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('dialog', { name: 'Cancel every working order?' })).toBeHidden()
-  })
-  test('a command on one trade never acts on another trade holding the same contract', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const menus = page.getByRole('combobox', { name: /Management of/ })
-    await expect(menus.first()).toBeVisible()
-    const count = await menus.count()
-    expect(count).toBeGreaterThan(1)
-    const names = await Promise.all(Array.from({ length: count }, (_, i) => menus.nth(i).getAttribute('aria-label')))
-    const before = await Promise.all(Array.from({ length: count }, (_, i) => menus.nth(i).inputValue()))
-    const target = before.lastIndexOf('SYSTEM_MANAGED')
-    expect(target).toBeGreaterThanOrEqual(0)
-    await menus.nth(target).selectOption('PROTECTION_ONLY')
-    await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toBeVisible()
-    await expect(menus.nth(target)).toHaveValue('PROTECTION_ONLY')
-    const after = await Promise.all(Array.from({ length: count }, (_, i) => menus.nth(i).inputValue()))
-    after.forEach((value, i) => { expect(value, names[i] ?? '').toBe(i === target ? 'PROTECTION_ONLY' : before[i]) })
-  })
-  test('Escape closes a confirmation without acting', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const { id } = await firstTarget(page)
+// The Positions page in a browser (REQ-UI-048, T-UI-026). Every exchange here is a TEST MESSAGE
+// (see `positionsPage.ts`): no recording of the engine holds these moments yet.
+import { expect, type Page } from '@playwright/test'
+import { held, order, position, totals, waiting } from '../src/features/positions/testData'
+import { BUSY, command, ENTRY, openPositions } from './positionsPage'
+import { test } from './replay/engine'
+import { message } from './replay/withBar'
+
+const panel = (page: Page) => page.getByRole('region', { name: 'Working orders' })
+const table = (page: Page) => page.getByRole('table', { name: /Open positions/ }).or(page.getByRole('group', { name: 'Open positions table' }))
+const row = (page: Page, id: string) => table(page).getByRole('row').filter({ hasText: `#${id}` }).first()
+const dialog = (page: Page, name: RegExp) => page.getByRole('dialog', { name })
+const ACCEPTED = 'accepted by Intellect'
+const ONE = { positions: held([position()]), orders: [order()] }
+const change = (positions: object) => [message('positions', positions, 1, 'delta')]
+
+test('protection shows its real state, a stuck exit its step and cause, and the panel stands above the positions', async ({ page, engine }) => {
+  const problems: string[] = []
+  page.on('pageerror', (error) => problems.push(error.message))
+  page.on('console', (said) => { if (said.type() === 'error') problems.push(said.text()) })
+  await openPositions(page, engine, BUSY)
+  await expect(row(page, 'T-A')).toContainText('Covered')
+  await expect(row(page, 'T-B')).toContainText('Not covered')
+  await expect(page.getByText(/Exit: .*An earlier sell may still be working.*you are short\./)).toBeVisible()
+  await expect(page.getByText(/This position is short/)).toBeVisible()
+  await expect(panel(page).getByRole('row').filter({ hasText: '#T-N' })).toContainText('no position yet')
+  await expect(panel(page)).toContainText('Refused by the broker: Price outside the range.')
+  await expect(panel(page)).toContainText('“Order price is invalid”')
+  await expect(page.getByRole('region', { name: 'Sales not counted in any trade' })).toContainText('Sold 1 SPX 5970 Call at $5.10')
+  const above = await panel(page).boundingBox()
+  const below = await table(page).first().boundingBox()
+  expect((above?.y ?? Infinity) < (below?.y ?? 0)).toBe(true)
+  await expect(page.getByText('Broker Connected')).toBeVisible()
+  await expect(page.getByText(/Updated \d\d:\d\d:\d\d ET · 3 positions/)).toBeVisible()
+  await expect(page.getByText('6h 00m')).toBeVisible()
+  expect(problems).toEqual([])
+})
+
+test('nothing open reads as nothing open', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([], { totals: { real: totals({ positions: 0, working_orders: 0 }), dry_run: totals({ positions: 0, working_orders: 0 }) } }), orders: [] })
+  await expect(page.getByText('No open positions', { exact: true })).toBeVisible()
+  await expect(panel(page)).toContainText('No working orders.')
+  await expect(page.getByRole('button', { name: /Close all/ })).toBeDisabled()
+  await expect(panel(page).getByRole('button', { name: /Cancel all/ })).toBeDisabled()
+})
+
+test('one press of Sell sends one command after a confirmation, and the list follows the engine', async ({ page, engine }) => {
+  const gone = { upsert: [], remove: ['T-A'], totals: held([]).totals, unassigned: [] }
+  const replay = await openPositions(page, engine, ONE, [command('positions.flatten', { trade_id: 'T-A' }, undefined, change(gone))])
+  await row(page, 'T-A').getByRole('button', { name: 'Sell' }).click()
+  const asked = dialog(page, /Sell at market\?/)
+  await expect(asked).toContainText('Sell all 2 contracts of SPX 5970 Call (#T-A)')
+  await asked.getByRole('button', { name: 'Sell at market' }).dblclick()
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+  await expect(page.getByText('No open positions', { exact: true })).toBeVisible()
+  expect(replay.misses).toEqual([])
+})
+
+test('a close that waits for the broker is asked again by the page, and only the yes sends it with the flag', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([waiting('T-A')]), orders: [] }, [command('positions.flatten', { trade_id: 'T-A', position_unconfirmed: true })])
+  const asked = dialog(page, /Sell without the broker’s answer\?/)
+  await expect(asked).toContainText('If you already sold there, this sale opens a short position.')
+  await expect(row(page, 'T-A')).toContainText('Covered, not confirmed')
+  await asked.getByRole('button', { name: 'Sell anyway' }).click()
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('Close all asks once for those that wait and sells them only with the tick', async ({ page, engine }) => {
+  const stands = { positions: held([waiting('T-A'), position({ trade_id: 'T-B' })]), orders: [] }
+  await openPositions(page, engine, stands, [command('positions.flatten_all', {}, { command_id: 'recorded-id', left_out: [{ trade_id: 'T-A', reason_code: 'R', message: 'The broker has not said what is held' }] })])
+  await dialog(page, /Sell without/).getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: /Close all/ }).click()
+  const asked = dialog(page, /Close every position\?/)
+  await expect(asked.getByRole('checkbox', { name: /Sell these too: SPX 5970 Call \(#T-A\)/ })).not.toBeChecked()
+  await asked.getByRole('button', { name: 'Close all positions' }).click()
+  await expect(page.getByText('Not sold: #T-A: The broker has not said what is held.')).toBeVisible()
+})
+
+test('after a lost answer the page says so, asks what stands and sends nothing again', async ({ page, engine }) => {
+  const replay = await openPositions(page, engine, ONE)
+  await row(page, 'T-A').getByRole('button', { name: 'Sell' }).click()
+  await dialog(page, /Sell at market\?/).getByRole('button', { name: 'Sell at market' }).click()
+  await expect(page.getByText(/not known whether your order arrived\. Nothing was sent again/)).toBeVisible()
+  await page.waitForTimeout(2500)
+  expect(replay.misses.filter((one) => one.startsWith('positions_flatten'))).toHaveLength(1)
+  replay.misses.length = 0
+})
+
+test('a refusal is shown with its reason', async ({ page, engine }) => {
+  const refused = { reason_code: 'MARKET_SELL_REFUSED_LIVE_SELL', message: 'An earlier sell may still be working', evidence: {} }
+  await openPositions(page, engine, ONE, [command('orders.cancel', { order_id: 'o-1' }, refused)])
+  await panel(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  const asked = dialog(page, /Cancel Intellect’s sell order\?/)
+  await expect(asked).toContainText('moves to "You manage"')
+  await asked.getByRole('button', { name: 'Cancel the order' }).click()
+  await expect(page.getByText(/An earlier sell may still be working \(MARKET_SELL_REFUSED_LIVE_SELL\)/)).toBeVisible()
+})
+
+test('a refusal stays, naming its trade, when another sale is accepted, until it is dismissed', async ({ page, engine }) => {
+  const refused = { reason_code: 'SESSION_CLOSED', message: 'The session is closed', evidence: {} }
+  await openPositions(page, engine, { positions: held([position(), position({ trade_id: 'T-B' })]), orders: [] }, [
+    command('positions.flatten', { trade_id: 'T-A' }, refused), command('positions.flatten', { trade_id: 'T-B' }),
+  ])
+  for (const id of ['T-A', 'T-B']) {
     await row(page, id).getByRole('button', { name: 'Sell' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Sell at market?' })
-    await expect(dialog).toContainText(`Sell all`)
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeHidden()
-    await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toHaveCount(0)
-  })
-  test('taking a position over asks first, and keeping it system managed changes nothing', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const { id } = await firstTarget(page)
-    const menu = page.getByLabel(`Management of ${id}`)
-    await expect(menu).toHaveValue('SYSTEM_MANAGED')
-    await menu.selectOption('USER_MANAGED')
-    const dialog = page.getByRole('dialog', { name: `Manage ${id} yourself?` })
-    await expect(dialog).toContainText('The shield and automatic protection stop')
-    await dialog.getByRole('button', { name: 'Cancel' }).click()
-    await expect(menu).toHaveValue('SYSTEM_MANAGED')
-    await menu.selectOption('PROTECTION_ONLY')
-    await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toBeVisible()
-    await expect(menu).toHaveValue('PROTECTION_ONLY')
-  })
-  test('close all and cancel all each ask first and name what they will touch', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await hero(page).getByRole('button', { name: 'Close all' }).click()
-    await expect(page.getByRole('dialog', { name: 'Close every position?' })).toContainText(/all \d+ open positions/)
-    await page.keyboard.press('Escape')
-    await hero(page).getByRole('button', { name: /Cancel all/ }).click()
-    const dialog = page.getByRole('dialog', { name: 'Cancel every working order?' })
-    await expect(dialog).toContainText(/all \d+ working orders/)
-    await dialog.getByRole('button', { name: 'Cancel all orders' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Cancel all orders: accepted' })).toBeVisible()
-  })
-  test('a refused command says why, with the reason code', async ({ page }) => {
-    await stubApi(page, { '/api/positions/flatten-all': { status: 423, json: { reason_code: 'KILL_SWITCH', message: 'Kill switch engaged', evidence: {} } } })
-    await signIn(page)
-    await open(page)
-    await hero(page).getByRole('button', { name: 'Close all' }).click()
-    await page.getByRole('dialog', { name: 'Close every position?' }).getByRole('button', { name: 'Close all positions' }).click()
-    await expect(page.getByRole('alert')).toContainText('Kill switch engaged (KILL_SWITCH)')
-  })
-  test('an unreachable engine says nothing was changed', async ({ page }) => {
-    await stubApi(page, { '/api/orders/cancel-all': 'offline' })
-    await signIn(page)
-    await open(page)
-    await hero(page).getByRole('button', { name: /Cancel all/ }).click()
-    await page.getByRole('dialog', { name: 'Cancel every working order?' }).getByRole('button', { name: 'Cancel all orders' }).click()
-    await expect(page.getByRole('alert')).toContainText('Nothing was changed')
-  })
-  test('says so when the positions cannot be loaded, and shows nothing as current', async ({ page }) => {
-    await stubApi(page, { '/api/positions': 'offline' })
-    await signIn(page)
-    await open(page)
-    await expect(page.getByRole('alert')).toContainText('Data unavailable')
-    await expect(page.getByRole('table')).toHaveCount(0)
-  })
-  test('marks the feed stale, and keeps the last positions, when updates start failing', async ({ page }) => {
-    await stubApi(page, { '/api/positions': 'passthrough' })
-    await signIn(page)
-    await open(page)
-    await expect(page.getByText('Orders feed LIVE')).toBeVisible()
-    await changeStub(page, '/api/positions', 'offline')
-    await expect(page.getByText('Orders feed STALE')).toBeVisible({ timeout: 8000 })
-    await expect(positions(page)).toBeVisible()
-    await expect(page.getByRole('status').filter({ hasText: 'Showing the last positions received' })).toBeVisible()
-  })
-  test('a trade number opens its full story', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await page.getByRole('button', { name: /Open the story of trade/ }).first().click()
-    await expect(page).toHaveURL(/#trade-center\?tab=story&trade=/)
-  })
+    await dialog(page, /Sell at market\?/).getByRole('button', { name: 'Sell at market' }).click()
+  }
+  const failed = page.getByRole('alert').filter({ hasText: '#T-A' })
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+  await expect(failed).toContainText('The session is closed (SESSION_CLOSED)')
+  await failed.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(failed).toHaveCount(0)
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+})
+
+test('an entry without a position can be changed and cancelled', async ({ page, engine }) => {
+  const called: string[] = []
+  await openPositions(page, engine, { positions: held([]), orders: [ENTRY] }, [
+    command('orders.modify', { order_id: 'o-2', limit_px: '4.6', qty: '2' }), command('orders.cancel', { order_id: 'o-2' }),
+  ], { options: { before: (name) => { called.push(name); return undefined } } })
+  await panel(page).getByRole('button', { name: 'Modify' }).click()
+  const form = dialog(page, /Change order on #T-N/)
+  await form.getByLabel('New limit price').fill('4.60')
+  await form.getByRole('button', { name: 'Change order' }).click()
+  // A failure below is then the page's answer; a failure here is that nothing was sent.
+  await expect.poll(() => called).toContain('orders_modify')
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+  await panel(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dialog(page, /Cancel this order\?/).getByRole('button', { name: 'Cancel order' }).click()
+  await expect(page.getByText(`Cancel of the BUY order on #T-N: ${ACCEPTED}`)).toBeVisible()
+})
+
+test('a limit exit refuses a bad price and sends nothing, then sends the good one', async ({ page, engine }) => {
+  await openPositions(page, engine, ONE, [command('positions.limit_exit', { trade_id: 'T-A', price: { limit_px: '6.1' } })])
+  await row(page, 'T-A').getByRole('button', { name: 'Limit' }).click()
+  const form = dialog(page, /Limit exit for #T-A/)
+  await expect(form.getByLabel('Sell limit price')).toHaveValue('5.90')
+  await form.getByLabel('Sell limit price').fill('0')
+  await form.getByRole('button', { name: 'Place limit exit' }).click()
+  await expect(form.getByRole('alert')).toBeVisible()
+  await form.getByLabel('Sell limit price').fill('6.10')
+  await form.getByRole('button', { name: 'Place limit exit' }).click()
+  await expect(page.getByText(ACCEPTED)).toBeVisible()
+})
+
+test('taking a position over and handing it back are each confirmed', async ({ page, engine }) => {
+  const mine = { upsert: [position({ policy: 'USER_MANAGED', hand_back: { due: 'HARD_STOP' } })], remove: [], totals: ONE.positions.totals, unassigned: [] }
+  await openPositions(page, engine, ONE, [
+    command('positions.set_policy', { policy: 'USER_MANAGED', trade_id: 'T-A', target_on: true }, undefined, change(mine)),
+    command('positions.set_policy', { policy: 'SYSTEM_MANAGED', trade_id: 'T-A' }),
+  ])
+  const who = page.getByRole('combobox', { name: 'Management of T-A' })
+  await who.selectOption('USER_MANAGED')
+  await dialog(page, /Manage #T-A yourself\?/).getByRole('button', { name: 'You manage it' }).click()
+  await expect(who).toHaveValue('USER_MANAGED')
+  await who.selectOption('SYSTEM_MANAGED')
+  const back = dialog(page, /Hand #T-A back to Intellect\?/)
+  await expect(back).toContainText('it can be sold right away')
+  await back.getByRole('button', { name: 'Hand it back' }).click()
+  await expect(page.getByText(`Intellect manages #T-A: ${ACCEPTED}`)).toBeVisible()
+})
+
+test('orders that never came are unknown, not live and not none, and Cancel all stays', async ({ page, engine }) => {
+  const unreadable = { positions: held([position()]), orders: [{ ...order(), state: 'NO_SUCH_STATE' as never }] }
+  const replay = await openPositions(page, engine, unreadable)
+  await expect(page.getByText('Orders feed UNKNOWN')).toBeVisible()
+  await expect(panel(page)).toContainText('The working orders are not known yet.')
+  for (const button of await page.getByRole('button', { name: /Cancel all/ }).all()) await expect(button).toBeEnabled()
+  // The unreadable orders make the page ask for them once more, which no exchange answers.
+  expect(replay.misses.every((one) => one.startsWith('resync'))).toBe(true)
+  replay.misses.length = 0
+})
+
+test('the age of a quote counts on, and a refused entry is not called a position to come', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([position()]), orders: [{ ...ENTRY, state: 'REJECTED' }] })
+  await expect(row(page, 'T-A').getByTitle('Age of this quote')).toHaveText(/^[3-9]\.\ds$/, { timeout: 8000 })
+  await expect(panel(page)).toContainText('#T-N')
+  await expect(panel(page)).not.toContainText('no position yet')
+})
+
+test('the record of an order opens from its status', async ({ page, engine }) => {
+  const trace = {
+    order: order(), shown: { bid: '4.90', ask: '5.00', age_ms: 400 }, checked: null, native_contract: 'SPXW  270310C05970000', marketable: false, events: [],
+  }
+  await openPositions(page, engine, ONE, [], { reads: [{ line: { op: 'orders.trace', request: { order_id: 'o-1' } }, answer: trace, events: [] }] })
+  await panel(page).getByRole('button', { name: /open the record of the order on #T-A/ }).click()
+  await expect(dialog(page, /Order record/)).toContainText('SPXW  270310C05970000')
+})
+
+test('a broker question that is no longer answered marks the page as old', async ({ page, engine }) => {
+  let silent = false
+  await openPositions(page, engine, ONE, [], { options: { before: (name) => (silent && name === 'venues_list' ? new Promise<void>(() => undefined) : undefined) } })
+  await expect(page.getByText('Orders feed LIVE')).toBeVisible()
+  silent = true
+  await expect(page.getByText('Orders feed STALE')).toBeVisible({ timeout: 30_000 })
+  await expect(row(page, 'T-A')).toContainText('Covered (old)')
+})
+
+test('when the engine stops answering, nothing still reads as current', async ({ page, engine }) => {
+  await openPositions(page, engine, ONE)
+  await expect(row(page, 'T-A')).toContainText('Covered')
+  await page.evaluate(() => { (window as unknown as { replaySilent: boolean }).replaySilent = true })
+  await expect(row(page, 'T-A')).toContainText('Covered (old)', { timeout: 20_000 })
+  await expect(page.getByText('Orders feed STALE')).toBeVisible()
+  await expect(row(page, 'T-A').getByRole('button', { name: 'Sell' })).toBeDisabled()
 })

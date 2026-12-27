@@ -18,7 +18,7 @@ const fact = z.strictObject({
     z.strictObject({ kind: z.literal('REASON'), value: reason }),
   ]),
 })
-const event = contractSchema<JournalEvent>()(z.strictObject({
+export const JOURNAL_EVENT = contractSchema<JournalEvent>()(z.strictObject({
   event_id: text, at: text, event: text, trade_id: word, order_id: word, facts: z.array(fact),
   reject: z.strictObject({ reason_code: text, message: text, venue_text: word }).nullable(),
 }))
@@ -27,7 +27,7 @@ const configReceipt = contractSchema<ConfigReceipt>()(z.strictObject({
   config_version: count, config_hash: text, resolved: z.record(text, z.strictObject({ value: setting, source: text })), waiting: z.array(text),
   adjustments: z.array(z.strictObject({ field: text, configured: setting, applied: setting, reason: z.strictObject({ reason_code: text, message: text }) })),
 }))
-const timeline = contractSchema<TradeTimeline>()(z.strictObject({ events: z.array(event), config_receipt: configReceipt.nullable() }))
+const timeline = contractSchema<TradeTimeline>()(z.strictObject({ events: z.array(JOURNAL_EVENT), config_receipt: configReceipt.nullable() }))
 
 const figures = contractSchema<ReceiptFigures>()(z.strictObject({
   lots: z.array(z.strictObject({ opened_by: text, closed_by: z.array(text), qty: text, cost: text, exit_vwap: text, realized: AMOUNT, hold_s: count })),
