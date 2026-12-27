@@ -1,6 +1,6 @@
 .legs { width: 100%; border-collapse: collapse; font: 0.78rem var(--font-mono); }
-.legs th { padding: 4px 10px; text-align: left; font: 700 0.6rem var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.legs td { padding: 6px 10px; border-bottom: 1px solid #1e293b30; white-space: nowrap; color: #cbd5e1; }
+.legs th { padding: 4px 6px; text-align: left; font: 700 0.6rem var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.legs td { padding: 6px 6px; border-bottom: 1px solid #1e293b30; white-space: nowrap; color: #cbd5e1; }
 .legs [data-num='true'] { text-align: right; font-variant-numeric: tabular-nums; }
 .label { font-weight: 700; color: #7dd3fc; }
 .side { padding: 1px 7px; border-radius: 5px; font: 700 10px var(--font-mono); text-transform: uppercase; }

@@ -7,8 +7,11 @@ import type { ReceiptView, SpreadView } from '@engine/contract/live'
 import { parsePx, type Px } from '@engine/contract/money'
 import { tickFor } from '@engine/contract/tick'
 import { instrument, TRADEABLE } from '@engine/fixtures/instruments'
+import { SESSION_CLOSE } from '@engine/market'
+import { payoffCurve } from '@engine/spreadPayoff'
 import { breakevens, type LegQuote, type SpreadStructure } from '@engine/spreadPreflight'
 import { engine, iso, real, ref } from './adapter'
+import { accountWire, inRange, streakWire, type Booked, type Days, type RangeQuery } from './spreadAccount'
 import { widthPresets } from './spreadBuilder'
 export const STRUCTURE_LABEL: Readonly<Record<string, string>> = { CREDIT_SPREAD: 'Credit spread', DEBIT_SPREAD: 'Debit spread', IRON_CONDOR: 'Iron condor', STRADDLE: 'Straddle', STRANGLE: 'Strangle' }
 const STATE_TEXT: Readonly<Record<string, string>> = { ENTRY_WORKING: 'Entering', OPEN: 'Open', EXITING: 'Closing', FLAT_PENDING_FINAL: 'Settling' }
@@ -69,6 +72,7 @@ function openWire(v: SpreadView) {
     pnl: Number(v.pnl), pct_of_max: v.pctOfMax, max_loss: Number(v.maxLoss), max_profit: unlimited ? null : dollars(Math.round(v.credit ? entry * v.qty * mult : (width - entry) * v.qty * mult)), width: dollars(width),
     held_s: Math.max(0, Math.round((engine.market.now - v.openedTs) / 1000)), venue: VENUE_LABEL[v.venue], origin: 'MANUAL', state: v.state, state_text: STATE_TEXT[v.state] ?? v.state,
     exits: exitsWire(v), wealth_plan: v.wealthPlan, book: v.book, opened_at: iso(v.openedTs), working: v.working !== null,
+    payoff: payoffCurve(v.legs.map((l) => { const id = parseContractId(l.contract); return { side: l.side, ratio: 1, right: id.right, strike: id.strike } }), entry, v.credit, v.qty, mult).map((p) => ({ price: dollars(p.price), pnl: dollars(p.pnl) })),
   }
 }
 function workingWire(v: SpreadView) {
@@ -94,6 +98,14 @@ function closedReceipts(): Closed[] {
     return t?.spread ? [{ r, spread: t.spread, structure: t.structure, qty: t.qtyOrdered, symbol: symbolOf(t.spread.legs[0]?.contract ?? '') }] : []
   })
 }
+/** Each leg of a closed spread with the price it was filled at going in and coming out, from the receipt's lots (REQ-SPR-006, REQ-UI-031). */
+function legFills(c: Closed) {
+  return c.spread.legs.map((l) => {
+    const lot = c.r.lots.find((x) => x.contract === l.contract)
+    const id = parseContractId(l.contract)
+    return { short: legText(l.contract, l.side), label: contractShort(l.contract), side: l.side, right: id.right, strike: strikeOf(l.contract), qty: c.qty * l.ratio, fill_in: lot ? Number(lot.costPx) : null, fill_out: lot?.exitVwap == null ? null : Number(lot.exitVwap) }
+  })
+}
 function historyWire(c: Closed) {
   const { r, spread } = c
   const inst = instrument(c.symbol)
@@ -104,6 +116,7 @@ function historyWire(c: Closed) {
   const lossTotal = spread.credit ? (spread.width - entry) * units : entry * units
   return {
     trade_id: ref(r.tradeRef), symbol: c.symbol, currency: inst.currency, structure: c.structure, structure_label: STRUCTURE_LABEL[c.structure] ?? c.structure, qty: c.qty, credit: spread.credit,
+    direction: bias(c.structure, spread.legs.map((l) => ({ side: l.side, right: parseContractId(l.contract).right }))), width: dollars(spread.width), risk: dollars(lossTotal), legs: legFills(c),
     entry_net: dollars(entry), close_net: dollars(Math.round(close)), gross: dollars(gross), fees: dollars(px(r.fees)), net: dollars(net), return_pct: lossTotal > 0 ? (net / lossTotal) * 100 : null,
     credit_captured_pct: spread.credit && entry > 0 ? ((entry - close) / entry) * 100 : null, held_s: r.holdS, venue: VENUE_LABEL[r.venue], exit_reason: r.exitReason || 'UNKNOWN',
     closed_at: iso(r.lastExitTs), receipt_status: r.status, wealth_plan: r.wealthPlan, book: r.book,
@@ -145,16 +158,36 @@ function kpiCurrency(rows: readonly { currency: string }[]): string | null {
   const seen = [...new Set(rows.map((r) => r.currency))]
   return seen.length === 0 ? instrument(engine.focus).currency : seen.length === 1 ? (seen[0] ?? null) : null
 }
-export function spreadsWire() {
+const DAY_MS = 86_400_000
+/** A closed spread's day, and the day `n` days before today, in the market zone of its instrument. */
+const days: Days<History> = {
+  of: (h) => dayIn(instrument(h.symbol).exchangeTz, Date.parse(h.closed_at)),
+  ago: (h, n) => dayIn(instrument(h.symbol).exchangeTz, real(engine.market.now) - n * DAY_MS),
+}
+const counts = (h: History): boolean => h.book !== 'DRY' && h.receipt_status !== 'PROVISIONAL'
+const booked = (h: History): Booked => ({ net: h.net, held_s: h.held_s, closed_at: h.closed_at, direction: h.direction, width: h.width })
+/** What the open book risks: the most it could make, and the short strike nearest the market, in points and in expected moves. */
+function riskWire(open: readonly ReturnType<typeof openWire>[]) {
+  const shorts = open.flatMap((o) => o.legs.filter((l) => l.side === 'SELL' && l.cushion_pts !== null).map((l) => ({ trade_id: o.trade_id, label: l.label, pts: l.cushion_pts, em: l.cushion_em })))
+  const nearest = [...shorts].sort((a, b) => (a.em ?? a.pts ?? 0) - (b.em ?? b.pts ?? 0))[0]
+  return {
+    max_profit: open.some((o) => o.max_profit === null) ? null : open.reduce((a, o) => a + (o.max_profit ?? 0), 0),
+    nearest_short: nearest === undefined || nearest.pts === null ? null : { trade_id: nearest.trade_id, label: nearest.label, cushion_pts: nearest.pts, cushion_em: nearest.em },
+  }
+}
+const NO_RANGE: RangeQuery = { range: null, from: null, to: null }
+export function spreadsWire(query: RangeQuery = NO_RANGE) {
   const live = engine.spreadsView()
-  const history = closedReceipts().map(historyWire)
-  const sameDay = (h: History): boolean => { const zone = instrument(h.symbol).exchangeTz; return dayIn(zone, Date.parse(h.closed_at)) === dayIn(zone, real(engine.market.now)) }
-  const closedToday = history.filter(sameDay)
+  const everything = closedReceipts().map(historyWire)
+  const history = everything.filter((h) => inRange(h, query, days))
+  const closedToday = everything.filter((h) => days.of(h) === days.ago(h, 0))
   const open = live.filter((v) => v.state === 'OPEN' || v.state === 'EXITING').map(openWire)
   const mode = engine.modeView()
+  const unrealized = open.reduce((a, o) => a + o.pnl, 0), realizedToday = closedToday.reduce((a, h) => a + h.net, 0)
   return {
     generated_at: iso(), environment: mode.environment.toUpperCase(), real_money: mode.environment === 'live', dry_run: mode.dryRun[mode.environment], kill_switch: mode.killSwitch,
-    kpis: { currency: kpiCurrency([...open, ...closedToday]), open: open.length, unrealized: open.reduce((a, o) => a + o.pnl, 0), at_risk: open.reduce((a, o) => a + o.max_loss, 0), closed_today: closedToday.length, closed_today_pnl: closedToday.reduce((a, h) => a + h.net, 0) },
-    working: live.flatMap((v) => { const w = workingWire(v); return w ? [w] : [] }), open, history, stats: statsWire(history), setup: setupWire(),
+    kpis: { currency: kpiCurrency([...open, ...closedToday]), open: open.length, unrealized, at_risk: open.reduce((a, o) => a + o.max_loss, 0), closed_today: closedToday.length, closed_today_pnl: realizedToday, total_today: unrealized + realizedToday, session_seconds_left: Math.max(0, Math.round((SESSION_CLOSE - engine.market.now) / 1000)) },
+    working: live.flatMap((v) => { const w = workingWire(v); return w ? [w] : [] }), open, history, stats: statsWire(history), account: accountWire(history.filter(counts).map(booked)),
+    streak: streakWire(everything.filter(counts).map(booked)), risk: riskWire(open), range: { range: query.range ?? 'all', from: query.from, to: query.to }, setup: setupWire(),
   }
 }

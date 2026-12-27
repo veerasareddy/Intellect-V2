@@ -1,9 +1,14 @@
 .row td { padding-top: 6px; padding-bottom: 6px; }
 .row[data-open='true'] td { background: rgba(201, 168, 76, 0.05); }
-.what { display: flex; align-items: center; gap: 8px; }
+.what { display: flex; align-items: center; gap: 6px; }
 .what strong { font: 700 12px var(--font-ui); color: #e5edf7; }
-.manage { padding: 4px 10px; border-radius: 6px; font: 700 11px var(--font-ui); color: var(--gold); background: rgba(201, 168, 76, 0.08); border: 1px solid rgba(201, 168, 76, 0.45); cursor: pointer; white-space: nowrap; }
+.manage { padding: 4px 8px; border-radius: 6px; font: 700 11px var(--font-ui); color: var(--gold); background: rgba(201, 168, 76, 0.08); border: 1px solid rgba(201, 168, 76, 0.45); cursor: pointer; white-space: nowrap; }
 .manage:hover { background: rgba(201, 168, 76, 0.18); }
 .manage[aria-expanded='true'] { background: rgba(201, 168, 76, 0.2); }
-.held { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #64748b; }
-.pct { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #94a3b8; }
+.kind { margin-left: 3px; font: 10px var(--font-mono); color: #64748b; text-transform: uppercase; }
+.held { font: 11.5px var(--font-mono); color: #94a3b8; white-space: nowrap; }
+.gain { color: var(--tone-good); }
+.loss { color: var(--tone-bad); }
+.breach { color: var(--tone-bad); font-weight: 700; }
+.noExit { padding: 2px 8px; border-radius: 5px; font: 700 10px var(--font-mono); color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); }
+.struct { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #64748b; }

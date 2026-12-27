@@ -5,6 +5,11 @@ const open = async (page: Page, query = ''): Promise<void> => {
   await expect(page.getByRole('heading', { level: 1, name: /Spreads Command Center/ })).toBeVisible()
   await expect(page.getByRole('heading', { level: 2, name: 'Open spreads' })).toBeVisible()
 }
+/** The ticket is in the Quick spread drawer: open it before placing anything. */
+const openTicket = async (page: Page): Promise<void> => {
+  await page.getByRole('button', { name: /Quick spread/ }).click()
+  await expect(ticket(page)).toBeVisible()
+}
 const ticket = (page: Page) => page.getByRole('region', { name: 'New spread' })
 const review = (page: Page) => ticket(page).getByRole('button', { name: 'Review spread' })
 const checked = async (page: Page): Promise<void> => {
@@ -39,19 +44,41 @@ const manage = async (page: Page): Promise<string> => {
   return id
 }
 test.describe('spreads', () => {
-  test('shows the headline figures, the ticket, working orders, open spreads and closed spreads, with no console errors', async ({ page }) => {
+  test('shows the headline cards, the day, working orders, open spreads, history and account, with no console errors', async ({ page }) => {
     const problems: string[] = []
     page.on('pageerror', (error) => problems.push(error.message))
     page.on('console', (msg) => { if (msg.type() === 'error') problems.push(msg.text()) })
     await signIn(page)
     await open(page)
-    for (const label of ['Open spreads', 'Unrealized P/L', 'Closed today', 'Working orders']) await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
+    const cards = page.getByRole('group', { name: 'Headline figures' })
+    for (const label of ['Open spreads', 'Unrealized P/L', 'Closed today', 'Working orders']) await expect(cards.getByText(label, { exact: true })).toBeVisible()
+    const today = page.getByRole('group', { name: 'Today' })
+    for (const label of ['Session', 'Total today', 'Streak · last 20']) await expect(today.getByText(label, { exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { level: 2, name: 'Working orders' })).toBeVisible()
-    await expect(page.getByRole('heading', { level: 2, name: 'Closed spreads' })).toBeVisible()
-    await expect(ticket(page)).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: /^Trade history/ })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: 'Spreads account' })).toBeVisible()
     await expect(openTable(page).getByRole('row').nth(1)).toContainText('SPX')
     await expect(page.getByText('SIMULATED DATA')).toBeVisible()
     expect(problems).toEqual([])
+  })
+  test('keeps the ticket out of the way until Quick spread is pressed, and closes it with Escape', async ({ page }) => {
+    await signIn(page)
+    await open(page)
+    await expect(ticket(page)).toBeHidden()
+    await openTicket(page)
+    await expect(review(page)).toBeInViewport()
+    await expect(page.getByText('SIMULATED DATA')).toBeInViewport()
+    await page.keyboard.press('Escape')
+    await expect(ticket(page)).toBeHidden()
+  })
+  test('shows each open spread on one flat line with the figures V1 had and the exit rules', async ({ page }) => {
+    await signIn(page)
+    await open(page)
+    const heads = await openTable(page).getByRole('columnheader').allInnerTexts()
+    expect(heads.map((h) => h.toLowerCase())).toEqual(expect.arrayContaining(['qty', 'entry', 'now', 'p/l', 'cushion', 'max profit', 'max loss', 'held', 'exit rules']))
+    const row = openTable(page).getByRole('row').nth(1)
+    await expect(row).toContainText(/\d+\.\d pts/)
+    await expect(row.getByRole('img', { name: /of the way to take profit/ })).toBeVisible()
   })
   test('shows every leg of an open spread on its own line with the live bid and ask, and the exit levels', async ({ page }) => {
     await signIn(page)
@@ -71,7 +98,7 @@ test.describe('spreads', () => {
     await open(page)
     await expect(openTable(page).getByRole('row')).toHaveCount(4, { timeout: 12000 })
     const seen = await page.evaluate(() => new Promise<{ changes: number; added: number; removed: number }>((resolve) => {
-      const cell = document.querySelector('table[aria-label="Open spreads"] tbody tr td:nth-child(2)')
+      const cell = document.querySelector('table[aria-label="Open spreads"] tbody tr td:nth-child(3)')
       if (!cell) throw new Error('no open spread')
       let added = 0, removed = 0, changes = 0, last = cell.textContent
       const observer = new MutationObserver((records) => { for (const r of records) { added += r.addedNodes.length; removed += r.removedNodes.length } })
@@ -83,16 +110,17 @@ test.describe('spreads', () => {
     expect(seen.added).toBe(0)
     expect(seen.removed).toBe(0)
   })
-  test('shows the statistics with what was counted and what was left out', async ({ page }) => {
+  test('shows the detailed statistics with what was counted and what was left out', async ({ page }) => {
     await signIn(page)
     await open(page)
-    await page.getByRole('tab', { name: 'Statistics' }).click()
+    await page.getByText('Detail by structure and how they closed, and what was counted').click()
     await expect(page.getByRole('columnheader', { name: 'Avg credit kept' })).toBeVisible()
     await expect(page.getByText(/Counted: \d+ closed spread/)).toBeVisible()
   })
   test('builds the spread from the live chain, draws what it makes and loses at expiry, and keeps the screen steady while prices move', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     await expect(ticket(page).getByText('Most you can lose')).toBeVisible()
     await expect(ticket(page).getByText('Most you can make')).toBeVisible()
@@ -108,6 +136,7 @@ test.describe('spreads', () => {
   test('sizes from the amount the owner chooses, not only from a wealth plan', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     await ticket(page).getByRole('button', { name: '$250' }).click()
     await expect(ticket(page).getByText(/^1 spread ·/)).toBeVisible({ timeout: 8000 })
@@ -126,6 +155,7 @@ test.describe('spreads', () => {
   test('moves the short strikes one at a time and the legs change with them', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     const legs = ticket(page).getByRole('table', { name: 'Legs of this spread' })
     const before = await legs.innerText()
@@ -136,6 +166,7 @@ test.describe('spreads', () => {
   test('sends a spread only after two presses, and the engine accepts it', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     const before = await total(page)
     await checked(page)
     await review(page).click()
@@ -148,6 +179,7 @@ test.describe('spreads', () => {
   test('goes back from the review without sending anything', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     const before = await total(page)
     await checked(page)
     await review(page).click()
@@ -158,6 +190,7 @@ test.describe('spreads', () => {
   test('places an iron condor: four legs, two presses, accepted', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await ticket(page).getByRole('button', { name: 'Iron condor' }).click()
     await expect(ticket(page).getByRole('button', { name: 'Iron condor' })).toHaveAttribute('aria-pressed', 'true')
     await checked(page)
@@ -169,6 +202,7 @@ test.describe('spreads', () => {
   test('shows a structure that is turned off in Config as disabled, with the reason', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     const straddle = ticket(page).getByRole('button', { name: /^Straddle/ })
     await expect(straddle).toBeDisabled()
     await expect(straddle).toContainText('off in Config')
@@ -176,6 +210,7 @@ test.describe('spreads', () => {
   test('names a broker that cannot take a combo order before anything is sent', async ({ page }) => {
     await signIn(page)
     await open(page, '?scenario=SPREAD_PARTIAL_LEG_REFUSED')
+    await openTicket(page)
     await checked(page)
     await ticket(page).getByLabel('Broker').selectOption('tastytrade')
     await expect(ticket(page).getByText('This broker cannot take a combo order', { exact: true })).toBeVisible({ timeout: 8000 })
@@ -185,6 +220,7 @@ test.describe('spreads', () => {
   test('refuses a custom price above the width in words, and keeps the button off', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     await ticket(page).getByRole('button', { name: 'Custom' }).click()
     await ticket(page).getByLabel(/Net price in USD/).fill('9.00')
@@ -194,6 +230,7 @@ test.describe('spreads', () => {
   test('steps the price by a tick from the big arrows, which makes it a custom price', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     const price = ticket(page).locator('output')
     const before = await price.innerText()
@@ -224,6 +261,7 @@ test.describe('spreads', () => {
   test('changes the price of a working order on its own line: Mid, then Apply', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     const id = await restAt(page, '4.50')
     const row = workingRow(page, id)
@@ -250,6 +288,7 @@ test.describe('spreads', () => {
   test('refuses a price above the width in words, on the row, and keeps the order as it was', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     const id = await restAt(page, '4.50')
     const row = workingRow(page, id)
@@ -263,6 +302,7 @@ test.describe('spreads', () => {
   test('cancels a working order in one click, and the spread never opens', async ({ page }) => {
     await signIn(page)
     await open(page)
+    await openTicket(page)
     await checked(page)
     const id = await restAt(page, '4.50')
     await workingRow(page, id).getByRole('button', { name: /^Cancel the order for/ }).click()
@@ -303,7 +343,7 @@ test.describe('spreads', () => {
     await expect(workingRow(page, id)).toHaveCount(0, { timeout: 8000 })
     await expect(openRow(page, id).getByRole('button', { name: `Close ${id} now` })).toBeEnabled({ timeout: 8000 })
   })
-  test('keeps five open spreads and four working orders on one screen, with the ticket and its Review button in view', async ({ page }) => {
+  test('lists five open spreads and four working orders, one line each, with no sideways scroll', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 })
     await stubApi(page, { '/api/spreads': 'passthrough' })
     await signIn(page)
@@ -317,9 +357,8 @@ test.describe('spreads', () => {
     await expect(workingRow(page, 'S80003')).toBeVisible()
     await expect(openTable(page).getByRole('row')).toHaveCount(6)
     await expect(workingTable(page).getByRole('row')).toHaveCount(5)
-    await expect(review(page)).toBeInViewport()
-    const overflow = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)
-    expect(overflow).toBeLessThanOrEqual(24)
+    const tall = await openTable(page).locator('tbody tr').evaluateAll((rows) => rows.map((r) => Math.round(r.getBoundingClientRect().height)))
+    expect(Math.max(...tall)).toBeLessThanOrEqual(64)
     const wide = await page.evaluate(() => [...document.querySelectorAll('table')].filter((t) => t.parentElement && t.scrollWidth > t.parentElement.clientWidth + 2).map((t) => t.getAttribute('aria-label') ?? 'unnamed'))
     expect(wide).toEqual([])
   })
