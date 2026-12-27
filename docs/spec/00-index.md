@@ -18,6 +18,7 @@
 **Freeze renewed on 2026-12-25 (decision D-76):** with ADR-0055: eighteen places that the session player, the link to the page, the ids of an order, the tables and the settings brought up are exact, and no second sell is placed beside one that may still fill.
 **Freeze renewed on 2026-12-26 (decision D-77):** with ADR-0056: thirty places that the orders, the limits, the stop ladder, the definitions, the password store and the start brought up are exact, and an exit waits for the broker's answer after a start or a lost link.
 **Freeze renewed on 2026-12-27 (decision D-78):** with ADR-0057, on what the shields, the settings, the Studio, the served pages and the log of the database found, and with ADR-0058, on what the emergency log, the alerts, the settlement of a replayed day and the served trades found. Their words have the marks "(ADR-0057)" and "(ADR-0058)".
+**Freeze renewed on 2026-12-27 (decision D-80):** with ADR-0059: every line of code and every test earns its place, and a machine checks the size of the Rust files and functions.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
