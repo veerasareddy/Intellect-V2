@@ -1,6 +1,6 @@
 # ADR-0058 — What the emergency log, the alerts and the served trades found
 
-**Status:** PROPOSED. Nothing in it holds before the owner renews the freeze. Its words stand in the specification with the mark "(ADR-0058)", so that they can be read in their place. ADR-0057 is proposed too, and this text stands on it.
+**Status:** Accepted. **The owner renewed the freeze with this record and ADR-0057 on 2026-12-27** (decision D-78). Its words stand in the specification with the mark "(ADR-0058)". This text stands on ADR-0057. The one question below is still open, and the frozen text stands until the owner answers.
 
 **What changes for you:**
 
