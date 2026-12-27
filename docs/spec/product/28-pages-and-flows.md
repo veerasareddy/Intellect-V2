@@ -77,6 +77,14 @@ What ADR-0042 changed on a page:
 | Positions, Manual | Modify of an automated entry shows a larger quantity and a higher limit as disabled, with the reason: "The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order." | REQ-UI-025, REQ-RSK-001 |
 | Config | The setting for the weekly roll day is gone; a week completes with a posting | REQ-WM-013 |
 
+What ADR-0057 changes on a page:
+
+| Page | Change | Requirement |
+|---|---|---|
+| Positions, Manual | Before the owner hands a position back to Intellect, the page says when a rule is due already: "Intellect judges this position by its rules at once. One of them is due now, so it can be sold right away" (13 §5c) | REQ-PRT-013 |
+| Manual | The pill for the spread width in the option chain shows the gap between bid and ask itself, and no letter T, M or W until the owner names the two limits | REQ-UI-016 |
+| Config | The confirmation of an archive names the money at risk in the open trades of the definition, or "—" with the reason (19 §4) | REQ-STU-012 |
+
 What ADR-0047 changed on a page:
 
 | Page | Change | Requirement |

@@ -542,7 +542,7 @@ impl Engine {
             Some("studio.resume") => {
                 let command = CommandEnvelope::read(request)?;
                 let done = self.core.ask(|core| {
-                    let permitted = core.modes.permits(Action::ConfigApply);
+                    let permitted = core.modes.permits(Action::StudioStart);
                     core.studio(|own| own.resume(command, permitted, Capacity::NoLimit, &[]))
                 })??;
                 return written(&Accepted {

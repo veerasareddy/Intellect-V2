@@ -372,6 +372,10 @@ session ends is ended by the venue (T-FSM-042).
 **Refused before send.** NOT_SENT is terminal and is reached only from CREATED, by the engine's
 own refusal record. If the engine stops before that record is durable, the order is still CREATED
 and the restart treats it as UNKNOWN(`POSSIBLY_SENT`) (T-FSM-145).
+An entry that ends so with `INTENT_VOID` is not proposed again: the next signal is judged for itself (ADR-0057).
+
+**A change while the venue is away (ADR-0057)** is not decided. The answer says so, no record is made, and the order stays as it is. A
+cancel is different: it is kept as a wish (above) and goes as soon as the account is signed in, for an UNKNOWN order once that is found.
 
 **Native identities.** An order may hold several host ids (05 §1a). A status or an execution that
 carries any of them is applied to the order. Where a row says "native identity" it means the whole
@@ -472,13 +476,13 @@ The diagram shows the usual paths. The table is complete.
 | NONE | Entry fill makes required > 0 | OBLIGATED (fill → wire timer starts) | T-FSM-043 |
 | NONE | The owner sets a policy that protects the open quantity (13 §6) | OBLIGATED. A sell of the engine that is still being ended counts until it is dead | T-FSM-257 |
 | OBLIGATED | Protective order sent to the venue, after its record is durable | PLACING | T-FSM-044 |
-| OBLIGATED or GAP | Protection cannot be placed, because evidence is missing or the state is unknown: no target, no contract mapping, venue down, the venue's first list of orders or its position after a start or a reconnect (§Venue connection, ADR-0056), an UNKNOWN sell, a sell in LATE_FILL_WATCH, another sell of the allocation that can still fill, no room under a sell bound (13 §1), the account's submit hold (05 §1a), or the contract's session is closed. The same when the re-check before dispatch refused the order for the venue's state or the submit hold (NOT_SENT) | The same state + `PROTECTION_STATE_UNKNOWN`, `SELL_WOULD_EXCEED_LONG`, `ACCOUNT_SUBMIT_HOLD` or `SESSION_CLOSED` named; nothing placed. An older sell of the allocation that still works is cancelled first, but not when only that list or position is missing (ADR-0056). It is judged again at every change of that evidence and on the 100 ms timer. Inside the session the wait is not silent: past the critical limit of `unprotected_exposure_seconds_over_budget` (20) it raises CRITICAL `protection.gap`, which names what is missing | T-FSM-045 |
+| OBLIGATED or GAP | Protection cannot be placed, because evidence is missing or the state is unknown: no target, no contract mapping, venue down, the venue's first list of orders or its position after a start or a reconnect (§Venue connection, ADR-0056), an UNKNOWN sell, a sell in LATE_FILL_WATCH, another sell of the allocation that can still fill, no room under a sell bound (13 §1), the account's submit hold (05 §1a), or the contract's session is closed. The same when the re-check before dispatch refused the order for the venue's state, the submit hold or the closed session (ADR-0057) (NOT_SENT) | The same state + `PROTECTION_STATE_UNKNOWN`, `SELL_WOULD_EXCEED_LONG`, `ACCOUNT_SUBMIT_HOLD` or `SESSION_CLOSED` named; nothing placed. An older sell of the allocation that still works is cancelled first, but not when only that list or position is missing (ADR-0056). It is judged again at every change of that evidence and on the 100 ms timer. Inside the session the wait is not silent: past the critical limit of `unprotected_exposure_seconds_over_budget` (20) it raises CRITICAL `protection.gap`, which names what is missing | T-FSM-045 |
 | OBLIGATED or GAP | The protective order ends NOT_SENT: withdrawn because its record did not become durable in time | The same state. The order is decided again at once with a new identifier. When `emergency.log` cannot take its record either, it is decided again every `protection.slow_retry_s`, with CRITICAL `protection.gap` | T-FSM-258 |
-| OBLIGATED or GAP | The protective order ends NOT_SENT: refused at the re-check before dispatch, for any other reason than its record, the venue's state or the submit hold | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try | T-FSM-307 |
+| OBLIGATED or GAP | The protective order ends NOT_SENT: refused at the re-check before dispatch, for any other reason than its record, the venue's state, the submit hold or the closed session (ADR-0057) | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try, "—" while that time is not set (13 §3a) | T-FSM-307 |
 | PLACING | The order is live (its ack, or a fill before the ack) and working = required | COVERED | T-FSM-046 |
 | PLACING | The order is live and working < required, because the entry filled further or the room was smaller (13 §1) | GAP → resize, as soon as there is room | T-FSM-259 |
 | PLACING, COVERED or GAP | The protective order is rejected, by its reply or after its ack, with a temporary or unclassified code (13 §3a), or the venue cancels it a second time in this desired version; fewer than three quick tries are used in this version | OBLIGATED (quick try with backoff 100 ms, 400 ms, 1.6 s) | T-FSM-047 |
-| PLACING, COVERED or GAP | The same rejection or cancel, and the three quick tries of this version are used | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try | T-FSM-260 |
+| PLACING, COVERED or GAP | The same rejection or cancel, and the three quick tries of this version are used | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try, "—" while that time is not set (13 §3a, ADR-0057) | T-FSM-260 |
 | PLACING, COVERED or GAP | The protective order is rejected, by its reply or after its ack, with a permanent code (13 §3a) | CANNOT_PLACE: no retry; CRITICAL `protection.gap` that says so | T-FSM-261 |
 | SLOW_RETRY | `protection.slow_retry_s` has passed | OBLIGATED (one try; a further rejection or refusal leads back) | T-FSM-262 |
 | SLOW_RETRY or CANNOT_PLACE | A newer desired version whose quantity or price really differs from the rejected or refused one (13 §2) | OBLIGATED: an order on new terms, at most once per version after a permanent rejection | T-FSM-263 |
@@ -679,7 +683,8 @@ The diagram shows the usual paths. The table is complete.
 try without a pause: at once when the bound leaves room (T-FSM-370), otherwise as soon as there is room and the contract is no longer
 set apart (T-FSM-280, 281). Both reasons share it, and only a released order gives a new one; a wait in HELD does not. The next refusal
 waits for `ladder.round_pause_ms` (T-FSM-308), also when its cause ends earlier. An order that the excess rule withdraws before its
-release counts as refused for `SELL_OVERLAP`; T-FSM-301 is for a released order only.
+release counts as refused for `SELL_OVERLAP`; T-FSM-301 is for a released order only. A new round alone gives no new try when nothing has
+left since the refusals. The owner's own order has no try and uses none: a refused one is an end like any other (T-FSM-292, 293; ADR-0057).
 
 Events that change no step (ADR-0041):
 
@@ -721,12 +726,12 @@ ended (17 §3), the pace of the other open CRITICAL alerts of this file (T-FSM-1
 | CONNECTING | Session established and authenticated | AUTHENTICATED | T-FSM-077 |
 | CONNECTING | Auth failure | DISCONNECTED + `venue.auth_failed` | T-FSM-078 |
 | AUTHENTICATED | Begin order, position and execution sync; the first questions are for the list of all working orders and for the positions | SYNCING (protection allowed, with the limit of "The first list after a start or a reconnect", below, ADR-0056) | T-FSM-079 |
-| SYNCING | Reconciliation complete | PROTECTION_SWEEP | T-FSM-080 |
+| SYNCING | Reconciliation complete, the answer about the executions included (ADR-0057) | PROTECTION_SWEEP | T-FSM-080 |
 | PROTECTION_SWEEP | Every ExposureKey COVERED or reported | READY (entries allowed) | T-FSM-081 |
 | READY | Heartbeat late or partial outage | DEGRADED (entries blocked) | T-FSM-082 |
 | READY or DEGRADED | Connection lost (the IB Gateway socket; the tastytrade session or account streamer) | DOWN → reconnect backoff 1 s, 2 s, 4 s … 30 s | T-FSM-083 |
 | DEGRADED | Heartbeat restored, and no loss of the link was reported or seen since READY | READY. Nothing was missed on a link that stood, so no list is waited for (ADR-0056) | T-FSM-084 |
-| DEGRADED | The venue reports or shows that its link is back after a loss | The list of all working orders and the positions are asked for at once; READY once both are here. Until then it stays DEGRADED, with the limit of "The first list after a start or a reconnect" (below, ADR-0056) | T-FSM-368 |
+| DEGRADED | The venue reports or shows that its link is back after a loss | The list of all working orders, the positions and the executions are asked for at once; READY once all three are here (ADR-0057). Until then it stays DEGRADED, with the limit of "The first list after a start or a reconnect" (below, ADR-0056) | T-FSM-368 |
 
 **The first list after a start or a reconnect (ADR-0056).** After a start, and after a lost link that comes
 back, nobody knows what the owner has done at the broker in between. The list of all working orders says what still rests there, and
@@ -739,13 +744,24 @@ the venue's own link was gone (T-FSM-368). A heartbeat that was only late is no 
   stay and still count as cover.
 - **An exit** waits for the position in every case, and for the list at most `venue.{venue}.ack_timeout_ms` from the first question.
   So it goes as soon as both are here, or after that time with the position alone; the record of the order then says that the list was
-  missing. A further return does not start this time anew, but the position must be named since the last one. While the exit waits, it
+  missing (`OrderCreated`, 10 §2, ADR-0057). A further return does not start this time anew, but the position must be named since the last one. While the exit waits, it
   is HELD with `VENUE_NOT_READY` (T-FSM-280, 281) and cancels no sell of the engine: this wait is judged before any cancel of CLEARING.
 - **While the position is missing,** CRITICAL `position.exit_not_closed` says that the broker has not said what is held, and that the
   owner can flatten. A flatten that the owner has confirmed knowing this (13 §5c) waits for neither.
 - **The room** is that of 13 §1 in every case. A list that comes later and shows a sell of the owner is judged by the excess rule.
-- **What does not wait:** a sell of the engine that takes the place of one that has ended with evidence since the return, for no more
-  contracts than that one had left; a cancel wanted for another reason; a change to fewer; a buy that closes a short.
+- **What does not wait:** a sell of the engine that takes the place of one that has ended since the last return, for no more
+  contracts than the venue has shown as still open, in that answer or in any later word about the order, whichever is fewer, less what
+  has filled since, and never more than the engine counts; a cancel wanted for another reason; a change to fewer; a buy that closes a short.
+- **Ended since the last return (ADR-0057)** means that the venue has shown the order still working in answer to a question asked since the
+  last return, and that its end came after that. An end that is only heard after the return can be older: the owner may have cancelled the
+  order in between and sold the contracts. That the engine has asked for the cancel again, or the venue's own time of the end, does not
+  settle it. Then the new sell waits like every other: an exit as above, a protective sell for both. A position named since the last
+  return is enough and is not asked for again for this.
+- **The executions (ADR-0057)** are asked for at every return and every start, from the beginning of the earliest time that no complete
+  answer has covered yet, after a start for at least a whole day back, and again every `venue.{venue}.ack_timeout_ms` until a complete
+  answer is here. An answer to a narrower question, about one order, does not settle it. No sell waits for it; READY does. Where the venue
+  keeps less (31, T-CONF-010), the answer is complete for what it keeps, and the log names the time that nobody can check. A difference
+  in the position is found all the same.
 
 The venue state DEGRADED is not the platform safety state of the same name: a venue that is not
 READY blocks entries on that venue only, which is the safety state DEGRADED with venue scope
@@ -903,7 +919,7 @@ configuration (19 §4). No section has a machine or a version number of its own.
 | DRAFT | Validation fails for any value of the draft, or the draft changes nothing. A draft that carries `mode.environment`, `mode.dry_run.paper` or `mode.dry_run.live` fails it: only the mode commands write these fields (REQ-A-005) | REJECTED(reason): no version is made and no value of the draft is applied | T-FSM-103 |
 | VALIDATED | Apply: one `ConfigVersionApplied` record for the whole draft, journaled at once whatever the classes of its fields | APPLIED: a new version, the latest. Each field it changes takes effect by its class (the table below). When the commit returns an error the outcome is REJECTED(`HALTED_RESUME_REQUIRED`), not confirmed: the version is not in force until a Resume or the next start finds its record stored (10 §2) | T-FSM-104 |
 | APPLIED | Newer version applied | SUPERSEDED | T-FSM-105 |
-| SUPERSEDED | Owner rolls back to it | APPLIED as a new version number. Its fields take effect by their class like those of any other version; `mode.environment` and the `mode.dry_run.*` fields stay as they are: the new version takes them from the latest version (19 §4). What a rollback does with a manual route is not written here (18). A rollback whose new version would differ from the latest version in no value makes no version and ends REJECTED, as a draft that changes nothing does | T-FSM-106 |
+| SUPERSEDED | Owner rolls back to it | APPLIED as a new version number. Its fields take effect by their class like those of any other version; `mode.environment` and the `mode.dry_run.*` fields stay as they are: the new version takes them from the latest version (19 §4). What a rollback does with a manual route is not written here (18). A rollback whose new version would differ from the latest version in no value, and that brings no scanner or strategy back (12 §9.7, ADR-0057), makes no version and ends REJECTED, as a draft that changes nothing does | T-FSM-106 |
 
 Applied is not yet in force. A field of the latest version is IN_FORCE or WAITING (18
 §Activation):

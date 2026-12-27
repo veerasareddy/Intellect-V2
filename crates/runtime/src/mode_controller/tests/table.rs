@@ -37,6 +37,11 @@ pub(super) const ROWS: &[(&str, Action)] = &[
         Action::CancelClosingBuy,
     ),
     ("Config apply", Action::ConfigApply),
+    ("Studio: apply and resume", Action::StudioStart),
+    (
+        "Every other Studio command but the live approval",
+        Action::StudioOther,
+    ),
     ("Engaging the kill switch", Action::EngageKillSwitch),
     ("Releasing the kill switch", Action::ReleaseKillSwitch),
     ("The planned stop", Action::PlannedStop),
