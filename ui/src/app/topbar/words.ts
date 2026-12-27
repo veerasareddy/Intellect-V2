@@ -25,6 +25,16 @@ export const routeBadge = (mode: Mode): Label => {
   return mode.environment === 'live' ? { text: '🔴 LIVE ACCOUNT — REAL MONEY', tone: 'live' } : { text: 'PAPER ACCOUNT', tone: 'warn' }
 }
 
+/** What is open, with positions and working orders kept apart; empty where nothing is. */
+export const openWords = ({ positions, orders, unmatched }: { positions: number; orders: number; unmatched: number }): string => {
+  const said = (count: number, one: string, more: string) => (count === 0 ? [] : [`${String(count)} ${count === 1 ? one : more}`])
+  return [
+    ...said(positions, 'position open', 'positions open'),
+    ...said(orders, 'order working', 'orders working'),
+    ...said(unmatched, 'sale not matched to a trade', 'sales not matched to a trade'),
+  ].join(' · ')
+}
+
 /** Where a block holds, in words. */
 export const scopeText = (block: SafetyBlock): string => {
   switch (block.scope) {

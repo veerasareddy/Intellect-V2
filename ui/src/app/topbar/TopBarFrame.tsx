@@ -1,11 +1,11 @@
 // The top bar, the lines under it and the page below them. It tells the pages what may not be done
-// and why (`shared/locks`); the lost link turns every command off (REQ-UI-007).
+// and why (`shared/locks`); only the lost link turns every command off (REQ-UI-007).
 import { useMemo, useState, type ReactNode } from 'react'
 import { usePlayer } from '@/app/player/context'
 import type { ControlEngine } from '@/data/controls'
 import { LocksContext } from '@/shared/locks'
 import { Lines, Notices } from './Lines'
-import { commandLock, locksOf } from './locks'
+import { locksOf, NO_ENVIRONMENT, reducingLock, STOPPING } from './locks'
 import { Questions } from './Questions'
 import { ResumeDialog } from './ResumeDialog'
 import { TopBar } from './TopBar'
@@ -26,11 +26,22 @@ interface TopBarFrameProps {
   readonly children: ReactNode
 }
 
-/** Why each kind of control of the bar is off. The kill switch waits for no command and no answer (16 §4). */
-function barHolds(hasEngine: boolean, state: EngineState, command: string | null, waiting: string | null) {
-  if (!hasEngine) return { hold: NO_ENGINE, killHold: NO_ENGINE, resumeOff: NO_ENGINE }
-  const resumeOff = command ?? (waiting === null ? null : `Waiting for the engine’s answer to ${waiting}.`)
-  return { hold: command, killHold: commandLock(true, state, false), resumeOff }
+/**
+ * Why each control of the bar is off. Dry Run needs a known environment and a stop needs that none
+ * runs; the kill switch and Resume have the one lock of the lost link (`locks.ts`).
+ */
+function barHolds(hasEngine: boolean, state: EngineState, waiting: string | null) {
+  // In a browser the bar's own chip says why, so no line under it does and the pages keep their room.
+  if (!hasEngine) return { notice: null, dryHold: NO_ENGINE, stopHold: NO_ENGINE, killHold: NO_ENGINE, resumeOff: NO_ENGINE }
+  const lost = reducingLock(true, state)
+  return {
+    // The lost link has its own banner.
+    notice: lost === null && state.mode === null ? NO_ENVIRONMENT : null,
+    dryHold: lost ?? (state.mode === null ? NO_ENVIRONMENT : null),
+    stopHold: lost ?? (state.stopping === null ? null : STOPPING),
+    killHold: lost,
+    resumeOff: lost ?? (waiting === null ? null : `Waiting for the engine’s answer to ${waiting}.`),
+  }
 }
 
 export function TopBarFrame({ engine, username, signOut, banner, children }: TopBarFrameProps) {
@@ -41,21 +52,20 @@ export function TopBarFrame({ engine, username, signOut, banner, children }: Top
   const [resuming, setResuming] = useState(false)
   const lost = state.lost !== null
   const hasEngine = engine !== null
-  const ending = commands.ending !== null
-  const locks = useMemo(() => locksOf(hasEngine, state, ending), [hasEngine, state, ending])
+  const locks = useMemo(() => locksOf(hasEngine, state), [hasEngine, state])
   // A halt that ends, and a lost link, take the question away for good.
   if (resuming && (lost || !state.safety?.halt)) setResuming(false)
-  useReturnFocus(shutting || resuming || commands.asked !== null || commands.stop !== null)
-  const { hold, killHold, resumeOff } = barHolds(hasEngine, state, locks.command, commands.waiting)
+  // A button that waits for its answer is off and cannot take the focus until then.
+  useReturnFocus(shutting || resuming || commands.waiting !== null || commands.asked !== null || commands.stop !== null)
+  const { notice, dryHold, stopHold, killHold, resumeOff } = barHolds(hasEngine, state, commands.waiting)
   return (
     <LocksContext.Provider value={locks}>
       <div className={styles.top}>
         {banner}
         <div className={styles.inset}>
-          <TopBar hasEngine={hasEngine} state={state} commands={commands} hold={hold} killHold={killHold} username={username}
+          <TopBar hasEngine={hasEngine} state={state} commands={commands} dryHold={dryHold} stopHold={stopHold} killHold={killHold} username={username}
             signOut={signOut} onShutdown={() => { setShutting(true) }} />
-          {/* In a browser the bar's own chip says why, and the pages keep their room. */}
-          <Notices state={state} commands={commands} hold={hasEngine ? locks.command : null} />
+          <Notices state={state} commands={commands} hold={notice} />
         </div>
       </div>
       <div className={styles.under}>

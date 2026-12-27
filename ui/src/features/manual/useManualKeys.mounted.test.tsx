@@ -24,7 +24,7 @@ function pressed(command: string | null): string[] {
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   ends.push(() => { act(() => { root.unmount() }) })
-  act(() => { root.render(<LocksContext.Provider value={{ command, entry: () => command, holds: [] }}><Keys /></LocksContext.Provider>) })
+  act(() => { root.render(<LocksContext.Provider value={{ reducing: command, opening: () => command, holds: [] }}><Keys /></LocksContext.Provider>) })
   for (const [key, shiftKey] of [['x', false], ['X', true], ['F', true]] as const) {
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true })) })
   }

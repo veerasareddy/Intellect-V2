@@ -57,8 +57,8 @@ function Page({ page }: { page: PageKey }) {
 
 /** A page that does not ask `shared/locks` itself is switched off as a whole. */
 function Locked({ children }: { children: ReactNode }) {
-  const { command } = useLocks()
-  return <fieldset className={styles.locked} disabled={command !== null} title={command ?? undefined}>{children}</fieldset>
+  const { reducing } = useLocks()
+  return <fieldset className={styles.locked} disabled={reducing !== null} title={reducing ?? undefined}>{children}</fieldset>
 }
 
 function Pages({ engine, username, signOut }: { engine: ControlEngine | null; username: string; signOut: () => void }) {

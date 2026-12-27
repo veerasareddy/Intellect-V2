@@ -163,12 +163,11 @@ test.describe('manual', () => {
     await dialog.getByRole('button', { name: /^Sell at \+/ }).click()
     await expect(page.getByText(/Limit sell at \+\d+% for .*accepted by the engine/)).toBeVisible()
   })
-  test('names the manual route, and says Dry Run covers automated entries only', async ({ page }) => {
+  test('names the manual route, and leaves Dry Run to the top bar', async ({ page }) => {
     await signIn(page)
     await open(page)
     await expect(page.getByLabel('Send this order to').locator('option:checked')).toHaveText(/IBKR ••••\d{4} · PAPER \(your order broker\)/)
-    await expect(page.getByText(/AUTO: Dry Run (ON|OFF)/)).toBeVisible()
-    await expect(page.getByText('(automated entries only)')).toBeVisible()
+    await expect(page.getByText(/AUTO: Dry Run/i)).toHaveCount(0)
     await expect(ticket(page).getByText(/Sends to/)).toContainText('IBKR')
   })
   test('the keys pick a delta, flip the side and move the strike, but not while typing', async ({ page }) => {

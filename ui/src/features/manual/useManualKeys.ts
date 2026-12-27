@@ -45,7 +45,7 @@ function act(a: HotAction, { session, selectedRow, onAsk }: KeyDeps, locked: boo
 /** The Manual page's keys and what each one does (REQ-UI-021). The legend's open state belongs to the page, so its header button can open it too. */
 export function useManualKeys(deps: KeyDeps): void {
   const { legend, onLegend } = deps
-  const locked = useLocks().command !== null
+  const locked = useLocks().reducing !== null
   useHotkeys((a: HotAction) => {
     if (a.kind === 'legend') onLegend(!legend)
     else if (a.kind === 'escape') { if (legend) onLegend(false); else deps.session.flow.cancel() }

@@ -4,7 +4,7 @@
 import { expect, type Page } from '@playwright/test'
 import { PAGES } from '../src/app/route'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { chart, open, ticket } from './manualPage'
+import { chart, open as openManual, ticket } from './manualPage'
 import { test } from './replay/engine'
 import { followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
@@ -35,7 +35,7 @@ async function signedIn(page: Page, engine: { play: (recording: object) => Promi
 }
 
 test('T-UI-058 with the link lost no key arms or sends an order, and the tabs still work', async ({ page, engine }) => {
-  await open(page, engine)
+  await openManual(page, engine)
   await expect(ticket(page).getByLabel('Loaded contract')).toBeVisible()
   await silence(page)
   await page.keyboard.press('b')
@@ -63,11 +63,14 @@ test('a refusal and the lost link are in sight from further down the page', asyn
   replay.misses.length = 0
 })
 
-for (const [positions, shown] of [[[], 0], [[{ trade_id: 'T1' }], 1]] as const) {
-  test(`the permanent line stands ${String(shown)} times with ${String(positions.length)} trades holding something`, async ({ page, engine }) => {
-    const replay = await signedIn(page, engine, [...usual, ...followed('positions', { positions })])
+const open = (positions: number, working_orders: number) =>
+  ({ positions: [], totals: { real: { positions, working_orders }, dry_run: { positions: 0, working_orders: 0 } }, unassigned: [] })
+for (const [held, said] of [[open(0, 0), null], [open(2, 1), '2 positions open · 1 order working.'], [open(0, 1), '1 order working.']] as const) {
+  test(`the permanent line says ${said ?? 'nothing while nothing is open'}`, async ({ page, engine }) => {
+    const replay = await signedIn(page, engine, [...usual, ...followed('positions', held)])
     await expect(bar(page)).toContainText('AUTO: DRY RUN')
-    await expect(page.getByText('only the resting target sell at the broker protects you')).toHaveCount(shown)
+    await expect(page.getByText('only the resting target sell at the broker protects you')).toHaveCount(said === null ? 0 : 1)
+    if (said !== null) await expect(page.getByText(said, { exact: true })).toBeVisible()
     replay.misses.length = 0
   })
 }

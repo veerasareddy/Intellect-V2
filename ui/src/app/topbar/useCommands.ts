@@ -36,7 +36,6 @@ export function useCommands(engine: ControlEngine | null) {
   const [refused, setRefused] = useState<string | null>(null)
   const [asked, setAsked] = useState<Asked | null>(null)
   const [stop, setStop] = useState<StopAsked | null>(null)
-  const [ending, setEnding] = useState<Ending | null>(null)
 
   /** Sends one command and shows how it was answered. `again` sends the confirmed one. */
   const send = useCallback(async (call: Send, again?: () => void): Promise<void> => {
@@ -70,8 +69,8 @@ export function useCommands(engine: ControlEngine | null) {
     const refusal = answer.kind === 'refused' ? answer.refusal : null
     const asks = refusal?.reason_code === STOP_NEEDS_CONFIRMATION
     setStop(asks ? { of, message: refusal.message, list: stopListOf(refusal.evidence), changed: token !== null } : null)
-    if (answer.kind === 'answer') setEnding(of)
-    else if (!asks) setRefused(refusal === null ? UNANSWERED : `${refusal.message} (${refusal.reason_code})`)
+    // That a stop runs is the engine's to say, on the `system` topic.
+    if (answer.kind !== 'answer' && !asks) setRefused(refusal === null ? UNANSWERED : `${refusal.message} (${refusal.reason_code})`)
   }), [engine, inTurn])
 
   const release = (confirm: boolean): void => {
@@ -84,7 +83,7 @@ export function useCommands(engine: ControlEngine | null) {
   }
 
   return {
-    waiting, refused, asked, stop, ending,
+    waiting, refused, asked, stop,
     forget: useCallback(() => { setRefused(null) }, []),
     cancel: useCallback(() => { setAsked(null) }, []),
     stay: useCallback(() => { setStop(null) }, []),

@@ -12,9 +12,11 @@ interface TopBarProps {
   readonly hasEngine: boolean
   readonly state: EngineState
   readonly commands: Commands
-  /** Why no control that needs the engine can be used; null where one can. */
-  readonly hold: string | null
-  /** The same for the kill switch, which waits for nothing else. */
+  /** Why Dry Run cannot be changed; null where it can. */
+  readonly dryHold: string | null
+  /** The same for Restart and Shutdown. */
+  readonly stopHold: string | null
+  /** The same for the kill switch, which waits for nothing but the link. */
   readonly killHold: string | null
   readonly username: string
   readonly signOut: () => void
@@ -52,9 +54,10 @@ function Status({ hasEngine, state }: Pick<TopBarProps, 'hasEngine' | 'state'>) 
   )
 }
 
-function KillSwitch({ state, commands, killHold }: Pick<TopBarProps, 'state' | 'commands' | 'killHold'>) {
+function KillSwitch({ hasEngine, state, commands, killHold }: Pick<TopBarProps, 'hasEngine' | 'state' | 'commands' | 'killHold'>) {
   const engaged = state.mode?.kill_switch
-  const text = engaged === undefined ? 'Kill switch' : engaged ? 'Release kill switch' : 'Engage kill switch'
+  // Where the engine has not said, engaging is what can be asked: it only reduces.
+  const text = engaged ? 'Release kill switch' : hasEngine ? 'Engage kill switch' : 'Kill switch'
   return (
     <button type="button" className={styles.kill} data-on={engaged === true} disabled={killHold !== null} title={killHold ?? undefined}
       onClick={engaged ? commands.release : commands.engage}>{text}</button>
@@ -62,13 +65,13 @@ function KillSwitch({ state, commands, killHold }: Pick<TopBarProps, 'state' | '
 }
 
 /** Why a control that waits its turn is off; null where it can be used. */
-const offWhy = ({ hold, commands }: Pick<TopBarProps, 'hold' | 'commands'>): string | null =>
+const offWhy = (hold: string | null, commands: Commands): string | null =>
   hold ?? (commands.waiting === null ? null : `Waiting for the engine’s answer to ${commands.waiting}.`)
 
-function DryRun(props: Pick<TopBarProps, 'state' | 'commands' | 'hold'>) {
+function DryRun(props: Pick<TopBarProps, 'state' | 'commands' | 'dryHold'>) {
   const { mode } = props.state
   const on = mode?.dry_run[mode.environment] ?? false
-  const why = offWhy(props)
+  const why = offWhy(props.dryHold, props.commands)
   const text = mode === null ? 'Dry Run unknown' : on ? 'Turn Dry Run off' : 'Turn Dry Run on'
   return (
     <button type="button" className={styles.dry} disabled={why !== null} title={why ?? undefined}
@@ -78,7 +81,7 @@ function DryRun(props: Pick<TopBarProps, 'state' | 'commands' | 'hold'>) {
 
 function Session(props: TopBarProps) {
   const { commands, state, username, signOut, onShutdown } = props
-  const why = offWhy(props)
+  const why = offWhy(props.stopHold, commands)
   const lost = state.lost !== null
   return (
     <>
@@ -89,7 +92,7 @@ function Session(props: TopBarProps) {
       <span className={styles.divider} />
       <span className={styles.avatar}>{username.charAt(0).toUpperCase()}</span>
       <span className={styles.name}>{username}</span>
-      <button type="button" className={styles.signOut} aria-label="Sign out" disabled={lost} title={lost ? (props.hold ?? undefined) : 'Sign out'} onClick={signOut}>
+      <button type="button" className={styles.signOut} aria-label="Sign out" disabled={lost} title={lost ? (props.killHold ?? undefined) : 'Sign out'} onClick={signOut}>
         <Icon name="logout" size={11} strokeWidth={2.2} />
       </button>
     </>

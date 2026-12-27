@@ -8,7 +8,7 @@ import type {
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
-  StudioChange, Mode, Safety, SafetyResume, SetDryRun, SetKillSwitch, StopRequest,
+  StudioChange, Mode, Safety, SafetyResume, SetDryRun, SetKillSwitch, StopRequest, SystemState,
 } from '@/contract/types'
 import { after, createLink, type After } from './link'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
@@ -83,13 +83,23 @@ interface Commands extends StudioCommands {
   'system.shutdown': { body: StopRequest; answer: Accepted }
   'system.restart': { body: StopRequest; answer: Accepted }
 }
+export interface Held {
+  totals: { real: { positions: number; working_orders: number }; dry_run: { positions: number; working_orders: number } }
+  unassigned: { exec_key: string }[]
+}
+export interface Planned {
+  platform_mode: SystemState['platform_mode']
+  stop: { restarts: boolean } | null
+}
 interface Topics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   mode: { snapshot: Mode; delta: Mode }
   safety: { snapshot: Safety; delta: Safety }
-  /** Of `Positions` and `PositionsChanged` only the trades, which is all that is read yet. */
-  positions: { snapshot: { positions: { trade_id: string }[] }; delta: { upsert: { trade_id: string }[]; remove: string[] } }
+  /** Of `Positions` and `PositionsChanged` only the counts, which is all that is read yet. */
+  positions: { snapshot: Held; delta: Held }
+  /** Of `SystemState` only the planned stop. */
+  system: { snapshot: Planned; delta: Planned }
   events: { snapshot: RecentEvents; delta: JournalEvent }
   studio: { snapshot: Definitions; delta: StudioChange }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }

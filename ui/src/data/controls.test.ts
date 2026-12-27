@@ -67,18 +67,25 @@ describe('controlEngine', () => {
     expect(engine?.mode.get().data).toBeNull()
   })
 
-  it('keeps which trades hold something, from the positions and their changes', () => {
+  it('keeps what is open, in all books together, from the positions and their changes', () => {
     const { at, channels } = transport()
     const engine = controlEngine(() => true, at)
-    engine?.exposed.subscribe(() => undefined)
-    const totals = { LIVE: {}, PAPER: {}, DRY: {} }
-    channels[0]?.(message('positions', { positions: [{ trade_id: 'a', book: 'DRY' }], totals, unassigned: [] }))
-    expect(engine?.exposed.get().data).toEqual(['a'])
-    channels[0]?.({ ...message('positions', { upsert: [{ trade_id: 'b' }, { trade_id: 'a' }], remove: [], totals, unassigned: [] }), kind: 'delta', seq: 1 })
-    expect(engine?.exposed.get().data).toEqual(['a', 'b'])
-    channels[0]?.({ ...message('positions', { upsert: [], remove: ['a', 'b'], totals, unassigned: [] }), kind: 'delta', seq: 2 })
-    expect(engine?.exposed.get().data).toEqual([])
-    expect(engine?.exposed.get().current).toBe(true)
+    engine?.open.subscribe(() => undefined)
+    const book = (positions: number, working_orders: number) => ({ positions, working_orders, contracts: 0 })
+    const said = (real: object, dry_run: object, unassigned: object[] = []) => ({ totals: { real, dry_run }, unassigned })
+    channels[0]?.(message('positions', { ...said(book(1, 0), book(1, 2)), positions: [] }))
+    expect(engine?.open.get().data).toEqual({ positions: 2, orders: 2, unmatched: 0 })
+    const change = { ...said(book(0, 1), book(0, 0), [{ exec_key: 'x', qty: '1' }]), upsert: [], remove: [] }
+    channels[0]?.({ ...message('positions', change), kind: 'delta', seq: 1 })
+    expect(engine?.open.get()).toMatchObject({ data: { positions: 0, orders: 1, unmatched: 1 }, current: true })
+  })
+
+  it('keeps whether a planned stop runs, from the system topic', () => {
+    const { at, channels } = transport()
+    const engine = controlEngine(() => true, at)
+    engine?.system.subscribe(() => undefined)
+    channels[0]?.(message('system', { platform_mode: 'SHUTTING_DOWN', sessions: {}, stop: { began: 'x', restarts: true, asked: null } }))
+    expect(engine?.system.get().data).toEqual({ platform_mode: 'SHUTTING_DOWN', stop: { restarts: true } })
   })
 
   it('takes the two topics as the engine sends them', () => {

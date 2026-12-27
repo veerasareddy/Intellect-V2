@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PlayerContext, type Player } from '@/app/player/context'
 import type { Accepted, Mode, Safety, StopList } from '@/contract/types'
 import type { Answer } from '@/data/bridge'
-import type { ControlEngine } from '@/data/controls'
+import type { ControlEngine, Open, Planned } from '@/data/controls'
 import { SILENT_MS } from '@/data/link'
 import { useCommandLock, useLocks } from '@/shared/locks'
 import { TopBarFrame } from './TopBarFrame'
@@ -44,7 +44,8 @@ function fake() {
   return {
     mode: copy<Mode>(),
     safety: copy<Safety>(),
-    exposed: copy<readonly string[]>(),
+    open: copy<Open>(),
+    system: copy<Planned>(),
     linkStale: () => stale,
     lose: () => { stale = true },
     find: () => { stale = false },
@@ -66,12 +67,12 @@ afterEach(() => {
 /** A page as the app's pages are: a command that asks `shared/locks`, and a tab that does not. */
 function Probe({ name }: { name: string }) {
   const lock = useCommandLock()
-  const { holds, entry } = useLocks()
+  const { holds, opening } = useLocks()
   return (
     <>
       <button type="button" {...lock()}>{name} command</button>
       <button type="button">{name} tab</button>
-      <output data-holds={holds.map((hold) => hold.label).join('|')} data-entry={entry('SPX') ?? ''} />
+      <output data-holds={holds.map((hold) => hold.label).join('|')} data-entry={opening('SPX') ?? ''} />
     </>
   )
 }
@@ -93,9 +94,16 @@ const say = async (engine: Fake, mode: Mode | null, safety: Safety | null = NORM
   await act(async () => {
     if (mode !== null) engine.mode.set({ data: mode, current: true, problem: null })
     if (safety !== null) engine.safety.set({ data: safety, current: true, problem: null })
-    if (mode !== null) engine.exposed.set({ data: [], current: true, problem: null })
+    if (mode !== null) engine.open.set({ data: NOTHING_OPEN, current: true, problem: null })
+    if (mode !== null) engine.system.set({ data: RUNNING, current: true, problem: null })
     await Promise.resolve()
   })
+}
+const NOTHING_OPEN: Open = { positions: 0, orders: 0, unmatched: 0 }
+const RUNNING: Planned = { platform_mode: 'READY', stop: null }
+const STOPPING: Planned = { platform_mode: 'SHUTTING_DOWN', stop: { restarts: true } }
+const planned = async (engine: Fake, data: Planned) => {
+  await act(async () => { engine.system.set({ data, current: true }); await Promise.resolve() })
 }
 const holds = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-holds') ?? ''
 const entry = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-entry') ?? ''
@@ -150,18 +158,19 @@ describe('what the bar says (T-UI-003)', () => {
     expect(bar(view)).not.toContain('SIM')
   })
 
-  it('shows an unknown environment as unknown and enables no control but Sign out', async () => {
+  it('shows an unknown environment as unknown, and holds entries and Dry Run only', async () => {
     const engine = fake()
     const view = await mount(engine)
     await say(engine, null)
     expect(bar(view)).toContain('ENVIRONMENT UNKNOWN')
     expect(bar(view)).not.toContain('PAPER')
     expect(words(view)).toContain('Waiting for the engine to say which environment it is in.')
-    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system', 'Page command']) {
-      expect(disabled(view, name)).toBe(true)
-      expect(button(view, name).title).toContain('which environment')
-    }
-    expect(disabled(view, 'Sign out')).toBe(false)
+    expect(disabled(view, 'Dry Run unknown')).toBe(true)
+    expect(button(view, 'Dry Run unknown').title).toContain('which environment')
+    expect(entry(view)).toContain('which environment')
+    for (const name of ['Engage kill switch', 'Restart system', 'Shutdown system', 'Sign out', 'Page command']) expect(disabled(view, name)).toBe(false)
+    await press(view, 'Engage kill switch')
+    expect(engine.killSwitch.mock.calls).toEqual([[true]])
   })
 
   it('shows a copy that is no longer current as unknown, never as it was', async () => {
@@ -172,7 +181,8 @@ describe('what the bar says (T-UI-003)', () => {
     expect(bar(view)).toContain('ENVIRONMENT UNKNOWN')
     expect(bar(view)).toContain('SAFETY UNKNOWN')
     expect(words(view)).not.toContain('Positions stay open')
-    expect(disabled(view, 'Kill switch')).toBe(true)
+    // Not known to be engaged, so it can be engaged: that only reduces.
+    expect(disabled(view, 'Engage kill switch')).toBe(false)
   })
 
   it('says why the engine gave no modes, and asks again when pressed', async () => {
@@ -209,10 +219,18 @@ describe('what the bar says (T-UI-003)', () => {
     expect(words(view)).toContain(line)
     await say(engine, PAPER)
     expect(words(view)).not.toContain(line)
-    await act(async () => { engine.exposed.set({ data: ['tr_1'] }); await Promise.resolve() })
+    for (const [open, said] of [
+      [{ positions: 2, orders: 1, unmatched: 0 }, '2 positions open · 1 order working.'],
+      [{ positions: 1, orders: 0, unmatched: 0 }, '1 position open.'],
+      [{ positions: 0, orders: 2, unmatched: 0 }, '2 orders working.'],
+      [{ positions: 0, orders: 0, unmatched: 1 }, '1 sale not matched to a trade.'],
+    ] as const) {
+      await act(async () => { engine.open.set({ data: open }); await Promise.resolve() })
+      expect(words(view)).toContain(said + line)
+    }
+    await act(async () => { engine.open.set({ data: NOTHING_OPEN, current: false }); await Promise.resolve() })
     expect(words(view)).toContain(line)
-    await act(async () => { engine.exposed.set({ data: [], current: false }); await Promise.resolve() })
-    expect(words(view)).toContain(line)
+    expect(words(view)).not.toContain('open.')
   })
 })
 
@@ -452,6 +470,7 @@ describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
     await say(engine, PAPER, null)
     expect(holds(view)).toBe('Safety state')
     expect(entry(view)).toBe('The safety state is not known.')
+    for (const name of ['Page command', 'Engage kill switch', 'Restart system']) expect(disabled(view, name)).toBe(false)
   })
 
   it('holds entries for the kill switch and for HALTED, and locks no other command', async () => {
@@ -524,11 +543,55 @@ describe('the planned stop', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
     await press(view, 'Restart anyway')
     expect(engine.restart.mock.calls.at(-1)).toEqual(['st_1'])
+    // That it restarts is the engine's to say, not the page's.
+    expect(words(view)).not.toContain('Intellect is restarting.')
+    await planned(engine, STOPPING)
     expect(words(view)).toContain('Intellect is restarting.')
     expect(words(view)).toContain('seconds so far')
-    expect(disabled(view, 'Turn Dry Run off')).toBe(true)
+  })
+
+  it('locks entries, Restart and Shutdown while the engine stops, and nothing else, until it says so', async () => {
+    vi.useFakeTimers()
+    const engine = fake()
+    const view = await mount(engine)
+    await say(engine, PAPER)
+    await planned(engine, { platform_mode: 'SHUTTING_DOWN', stop: { restarts: false } })
+    const stopped = () => {
+      expect(words(view)).toContain('Intellect is closing.')
+      expect(entry(view)).toBe('Intellect is stopping.')
+      for (const name of ['Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
+    }
+    stopped()
+    for (const name of ['Engage kill switch', 'Turn Dry Run off', 'Page command', 'Banner command']) expect(disabled(view, name)).toBe(false)
+    // Silence says nothing: the stop still stands, and every command waits for the link.
+    engine.lose()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(words(view)).toContain('Intellect is closing.')
     expect(disabled(view, 'Page command')).toBe(true)
-    expect(disabled(view, 'Engage kill switch')).toBe(false)
+    engine.find()
+    await act(async () => { engine.system.set({ current: false }); await vi.advanceTimersByTimeAsync(1_000) })
+    stopped()
+    // "Keep running", a stop that failed or a new start: the engine says another mode.
+    await planned(engine, RUNNING)
+    expect(words(view)).not.toContain('Intellect is closing.')
+    expect(entry(view)).toBe('')
+    expect(disabled(view, 'Restart system')).toBe(false)
+  })
+
+  it('gives the focus back to Resume once its answer is there', async () => {
+    const engine = fake()
+    let answer: (a: Answer<Accepted>) => void = () => undefined
+    engine.resume.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    const view = await mount(engine)
+    await say(engine, PAPER, HALTED)
+    button(view, 'Resume').focus()
+    await press(view, 'Resume')
+    await type(view, 'pw')
+    button(view, 'Resume').blur()
+    await press(view, 'Resume trading')
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { answer(refused('HALT_CONDITION_UNHEALTHY', 'Still unhealthy.')); await Promise.resolve() })
+    expect(document.activeElement).toBe(button(view, 'Resume'))
   })
 
   it('speaks of a played day only when one is loaded and every row is simulated', async () => {
@@ -561,7 +624,7 @@ describe('the lost engine link (REQ-UI-007)', () => {
     expect(banner()).toContain(`for ${String(SILENT_MS / 1000 + 3)} seconds`)
     expect(bar(view)).toContain('ENGINE LINK LOST')
     expect(bar(view)).toContain('ENVIRONMENT UNKNOWN')
-    for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system', 'Sign out', 'Page command', 'Banner command']) expect(disabled(view, name)).toBe(true)
+    for (const name of ['Engage kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system', 'Sign out', 'Page command', 'Banner command']) expect(disabled(view, name)).toBe(true)
     engine.find()
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(view.querySelector('[data-link="lost"]')).toBeNull()

@@ -1,9 +1,9 @@
-// What the top bar reads from the engine and asks of it (19 §4): the topics `mode` and `safety`,
-// the kill switch, Dry Run, Resume, and the planned stop. Inside the app only. Answers are passed
+// What the top bar reads from the engine and asks of it (19 §4): the topics `mode`, `safety`,
+// `positions` and `system`, the kill switch, Dry Run, Resume, and the planned stop. Inside the app only. Answers are passed
 // on as the engine sent them, and nothing here changes what the topics say.
 import { z } from 'zod'
 import type { Halt, Mode, Safety, SafetyBlock } from '@/contract/types'
-import { ACCEPTED, contractSchema, createBridge, insideApp, type Transport } from './bridge'
+import { ACCEPTED, contractSchema, createBridge, insideApp, type Held, type Planned, type Transport } from './bridge'
 import { topicCopies } from './topics'
 
 const environment = z.enum(['paper', 'live'])
@@ -28,12 +28,33 @@ const safety = contractSchema<Safety>()(z.strictObject({
   state: z.enum(['NORMAL', 'DEGRADED', 'HALTED']), blocks: z.array(block), halt: halt.nullable(),
 }))
 
-// Of the positions only which trades hold something: the bar asks whether anything is open (25 §10).
-const trade = z.object({ trade_id: z.string() })
-const held = contractSchema<{ positions: { trade_id: string }[] }>()(z.object({ positions: z.array(trade) }))
-const heldChange = contractSchema<{ upsert: { trade_id: string }[]; remove: string[] }>()(
-  z.object({ upsert: z.array(trade), remove: z.array(z.string()) }),
-)
+// Of the positions only the engine's own counts: the bar asks what is open (25 §10). A snapshot
+// and a change both carry them whole.
+const counts = z.object({ positions: z.number(), working_orders: z.number() })
+const held = contractSchema<Held>()(z.object({
+  totals: z.object({ real: counts, dry_run: counts }), unassigned: z.array(z.object({ exec_key: z.string() })),
+}))
+// Of the system topic only whether a planned stop runs.
+const planned = contractSchema<Planned>()(z.object({
+  platform_mode: z.enum(['BOOTING', 'REPLAYING', 'RECONCILING', 'READY', 'EXIT_ONLY', 'HALTED', 'SHUTTING_DOWN']),
+  stop: z.object({ restarts: z.boolean() }).nullable(),
+}))
+
+/** What is open, in all books together. */
+export interface Open {
+  readonly positions: number
+  readonly orders: number
+  /** Sales that no trade has been named for. */
+  readonly unmatched: number
+}
+
+const openOf = ({ totals, unassigned }: Held): Open => ({
+  positions: totals.real.positions + totals.dry_run.positions,
+  orders: totals.real.working_orders + totals.dry_run.working_orders,
+  unmatched: unassigned.length,
+})
+
+export type { Planned }
 
 /** The engine's side of the top bar, or null in a browser, where there is no engine. */
 export function controlEngine(inside: () => boolean = insideApp, transport?: Transport) {
@@ -47,11 +68,15 @@ export function controlEngine(inside: () => boolean = insideApp, transport?: Tra
     (_key, listener) => bridge.subscribe('safety', { snapshot: safety, delta: safety }, listener),
     (_held, change) => change,
   )()
-  const exposed = topicCopies<readonly string[], { upsert: { trade_id: string }[]; remove: string[] }>(
-    (_key, listener) => bridge.subscribe('positions', { snapshot: held, delta: heldChange }, (event) => {
-      listener(event.kind === 'snapshot' ? { ...event, data: event.data.positions.map((one) => one.trade_id) } : event)
+  const open = topicCopies<Open, Open>(
+    (_key, listener) => bridge.subscribe('positions', { snapshot: held, delta: held }, (event) => {
+      listener(event.kind === 'snapshot' || event.kind === 'delta' ? { ...event, data: openOf(event.data) } : event)
     }),
-    (ids, change) => [...new Set([...ids, ...change.upsert.map((one) => one.trade_id)])].filter((id) => !change.remove.includes(id)),
+    (_held, change) => change,
+  )()
+  const system = topicCopies<Planned, Planned>(
+    (_key, listener) => bridge.subscribe('system', { snapshot: planned, delta: planned }, listener),
+    (_held, change) => change,
   )()
   // `confirm` is sent only after the engine asked for it.
   const asked = (confirm: boolean) => (confirm ? { confirm } : {})
@@ -59,8 +84,8 @@ export function controlEngine(inside: () => boolean = insideApp, transport?: Tra
   return {
     mode: modes,
     safety: safeties,
-    /** The trades that hold something. */
-    exposed,
+    open,
+    system,
     linkStale: () => bridge.linkStale(),
     killSwitch: (engaged: boolean, confirm = false) => bridge.command('mode.set_kill_switch', { engaged, ...asked(confirm) }, ACCEPTED).send(),
     dryRun: (at: Mode['environment'], enabled: boolean, confirm = false) =>

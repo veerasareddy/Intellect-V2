@@ -6,7 +6,7 @@ import { useNow } from '@/shared/useNow'
 import { useState } from 'react'
 import type { Commands } from './useCommands'
 import type { EngineState } from './useEngineState'
-import { scopeText } from './words'
+import { openWords, scopeText } from './words'
 import styles from './TopBar.module.css'
 
 /** The engine has no command for it in this build. */
@@ -23,7 +23,7 @@ function Lost({ seconds }: { seconds: number }) {
   )
 }
 
-/** A restart or a shutdown the engine has accepted, and for how long it has been under way. */
+/** A restart or a shutdown the engine says runs, and for how long this page has heard of it. */
 function Ending({ of }: { of: 'restart' | 'shutdown' }) {
   const [began] = useState(() => Date.now())
   const seconds = Math.max(0, Math.floor((useNow().getTime() - began) / 1000))
@@ -42,12 +42,12 @@ interface NoticeProps {
 }
 
 export function Notices({ state, commands, hold }: NoticeProps) {
-  const { lost, problem } = state
-  const { waiting, ending, refused } = commands
+  const { lost, problem, stopping } = state
+  const { waiting, refused } = commands
   return (
     <>
       {lost === null ? null : <Lost seconds={lost} />}
-      {hold === null || lost !== null || ending !== null ? null : <p className={styles.line}>{hold}</p>}
+      {hold === null ? null : <p className={styles.line}>{hold}</p>}
       {waiting === null ? null : <p className={styles.line} role="status">Waiting for the engine’s answer to {waiting}.</p>}
       {problem === null ? null : (
         <div className={styles.line} role="alert">
@@ -55,7 +55,7 @@ export function Notices({ state, commands, hold }: NoticeProps) {
           <button type="button" onClick={state.retry}>Try again</button>
         </div>
       )}
-      {ending === null ? null : <Ending of={ending} />}
+      {stopping === null ? null : <Ending of={stopping} />}
       {refused === null ? null : (
         <div className={styles.refused} role="alert">
           <span>{refused}</span>
@@ -63,6 +63,18 @@ export function Notices({ state, commands, hold }: NoticeProps) {
         </div>
       )}
     </>
+  )
+}
+
+/** The permanent line while exposure is open (25 §10), with what is open; unknown counts as open. */
+function Exposure({ open }: { open: EngineState['open'] }) {
+  const said = open === null ? null : openWords(open)
+  if (said === '') return null
+  return (
+    <p className={styles.line}>
+      {said === null ? null : <strong>{said}.</strong>}
+      <span>{ENGINE_SIDE}</span>
+    </p>
   )
 }
 
@@ -107,10 +119,10 @@ interface LinesProps {
 }
 
 export function Lines({ state, resumeOff, onResume }: LinesProps) {
-  const { mode, safety, exposed } = state
+  const { mode, safety, open } = state
   return (
     <>
-      {exposed ? <p className={styles.line}>{ENGINE_SIDE}</p> : null}
+      <Exposure open={open} />
       {mode?.kill_switch ? <Engaged /> : null}
       {safety?.state === 'DEGRADED' ? <Blocks blocks={safety.blocks} /> : null}
       {safety?.halt ? <Halted halt={safety.halt} off={resumeOff} onResume={onResume} /> : null}
