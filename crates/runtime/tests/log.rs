@@ -69,7 +69,9 @@ mod tests {
 
     /// Runs one test of this file alone in a process of its own.
     fn run_alone(test: &str) -> Output {
-        let temp = Temp::new(test);
+        // SQLite opens no path of more than 260 characters on Windows, and a run has a long folder.
+        let short: String = test.chars().take(20).collect();
+        let temp = Temp::new(&short);
         let mut child = Command::new(env::current_exe().unwrap());
         child
             .args([&format!("tests::{test}"), "--exact", "--nocapture"])

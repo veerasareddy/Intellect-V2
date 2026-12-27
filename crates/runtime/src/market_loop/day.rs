@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
-use std::{env, fmt, fs, io, process, thread};
+use std::{env, fmt, fs, io, process};
 use storage::market_db::{MarketDb, MarketDbError};
 use storage::paths::BUILD;
 use storage::recording::{RecordedDay, RecordingError, read_day, write_day};
@@ -119,25 +119,13 @@ fn remove_all(name: &str) -> io::Result<()> {
         let is_named_so = entry.file_name().to_string_lossy().starts_with(name);
         // Every run and every word is a folder, so a file of such a name is somebody else's.
         if is_named_so && !entry.file_type()?.is_file() {
-            removed = removed.and(remove_now(&entry.path()));
+            removed = removed.and(remove(&entry.path()));
         }
     }
     removed
 }
 
-/// Removes what this run has just closed. On Windows another program, such as a virus scanner, can
-/// hold such a file for a moment, so it is tried again for about a second.
-pub(crate) fn remove(folder: &Path) -> io::Result<()> {
-    for _ in 0..20 {
-        if remove_now(folder).is_ok() {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    remove_now(folder)
-}
-
-fn remove_now(folder: &Path) -> io::Result<()> {
+fn remove(folder: &Path) -> io::Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
