@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import styles from './Chip.module.css'
 
-export type ChipTone = 'neutral' | 'live' | 'warn' | 'offline'
+type ChipTone = 'neutral' | 'live' | 'warn' | 'offline'
 
 /** A small status pill. The text says what it means; the colour only reinforces it. */
 export function Chip({ tone = 'neutral', children }: { tone?: ChipTone; children: ReactNode }) {

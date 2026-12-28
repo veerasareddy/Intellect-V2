@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import styles from './KeyValueRow.module.css'
 
-export type Tone = 'good' | 'warn' | 'bad' | 'muted'
+type Tone = 'good' | 'warn' | 'bad' | 'muted'
 
 interface RowProps {
   readonly label: string

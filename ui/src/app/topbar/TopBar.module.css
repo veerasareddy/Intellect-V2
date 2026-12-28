@@ -1,7 +1,7 @@
 /* The look of the Dashboard's control bar, which this bar takes the place of. It is kept low, so
    that a full page still fits one screen. The loaded-day banner stands above it, edge to edge. */
 .top { position: sticky; top: var(--banner-height); z-index: 10002; }
-.inset { padding: 4px var(--space-4) 0; }
+.inset { padding: 4px var(--space-4) 0; background: var(--bg-body-start); }
 .under { padding: 0 var(--space-4); }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 1400px; margin: 0 auto; padding: 3px 12px; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border: 1px solid #334155; border-radius: 14px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4); }
 .brand { color: var(--gold); font: 700 11px var(--font-mono); letter-spacing: 2px; }

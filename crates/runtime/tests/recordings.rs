@@ -209,6 +209,15 @@ const STORY: [&str; 11] = [
     STATUS,
 ];
 
+/// What the Dashboard asks when it is shown, and the topics it lets go when it is left.
+const DASHBOARD: [&str; 6] = [
+    r#"{"op":"subscribe","topics":["risk","trades","studio"]}"#,
+    r#"{"op":"unsubscribe","topics":["risk","trades","studio"]}"#,
+    r#"{"op":"dashboard.summary","request":{}}"#,
+    r#"{"op":"market.history_readiness","request":{}}"#,
+    TRADES,
+    DEFINITIONS,
+];
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -241,7 +250,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 25] = [
+const RECORDINGS: [(&str, Before, Script); 26] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -318,6 +327,11 @@ const RECORDINGS: [(&str, Before, Script); 25] = [
     ("trade-story.json", Before::LoadedForATrade, |engine| {
         engine.trades_once();
         engine.tells_the_story();
+    }),
+    // The same day, and the Dashboard is opened after the trade.
+    ("dashboard.json", Before::LoadedForATrade, |engine| {
+        engine.trades_once();
+        engine.send_all(&DASHBOARD);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {

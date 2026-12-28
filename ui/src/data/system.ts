@@ -1,9 +1,8 @@
-// The running system: the contract check at start, how far the start is, and option readiness.
+// The running system: the contract check at start, and how far the start is.
 import { z } from 'zod'
 import type { DataState, SystemVersion } from '@/contract/types'
 import { CONTRACT_VERSION } from '@/contract/version'
 import { contractSchema, createBridge, insideApp, type Transport } from './bridge'
-import { getJson } from './http'
 import { STATUS } from './owner'
 
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
@@ -73,22 +72,3 @@ export function engineCheck(inside: () => boolean = insideApp, transport?: Trans
 }
 
 export const checkEngine = engineCheck()
-
-const readiness = z.object({
-  symbol: z.string(),
-  strikes_total: z.number(),
-  strikes_ready: z.number(),
-  strikes_warming: z.number(),
-  strikes_empty: z.number(),
-  pct_ready: z.number(),
-  eta_minutes: z.number().nullable(),
-  vog_min_bars: z.number(), moxy_warm_bars: z.number(), window_sessions: z.number(), window_bars: z.number(),
-  strikes_vog_ready: z.number(), strikes_moxy_warm: z.number(), strikes_full_history: z.number(),
-  ready: z.boolean(), gate_pct: z.number(), data_source: z.string(), last_topup_at: z.string(), next_topup_at: z.string(),
-  states: z.object({ COMPLETE: z.number(), FILLING: z.number(), GAPPED: z.number(), LISTED_LATE: z.number(), VENDOR_UNAVAILABLE: z.number(), UNFILLED: z.number() }),
-  excluded: z.array(z.object({ contract: z.string(), state: z.string(), reason: z.string() })),
-})
-
-export type OptionReadiness = z.infer<typeof readiness>
-
-export const fetchOptionReadiness = () => getJson('/api/health/option-readiness', readiness)

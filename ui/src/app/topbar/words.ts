@@ -1,7 +1,7 @@
 // The words of the top bar (16 §6). They turn what the engine said into text and decide nothing.
 // A value that the engine has not said is "unknown", never one of the known ones.
 import { z } from 'zod'
-import type { Mode, SafetyBlock } from '@/contract/types'
+import type { Mode } from '@/contract/types'
 
 export interface Label {
   readonly text: string
@@ -33,19 +33,6 @@ export const openWords = ({ positions, orders, unmatched }: { positions: number;
     ...said(orders, 'order working', 'orders working'),
     ...said(unmatched, 'sale not matched to a trade', 'sales not matched to a trade'),
   ].join(' · ')
-}
-
-/** Where a block holds, in words. */
-export const scopeText = (block: SafetyBlock): string => {
-  switch (block.scope) {
-    case 'PLATFORM': return 'All trading'
-    case 'VENUE': return `Broker ${block.key}`
-    case 'ACCOUNT': return `Account ${block.key}`
-    case 'INSTRUMENT': return block.key
-    case 'EXPOSURE': return `Contract ${block.key}`
-    case 'STRATEGY': return `Strategy ${block.key}`
-    case 'PLAN': return `Automated entries of plan ${block.key.wealth_plan} (${block.key.environment})`
-  }
 }
 
 /** What the engine says starts again, or what turns on, when it asks for a confirmation (19 §4). */
