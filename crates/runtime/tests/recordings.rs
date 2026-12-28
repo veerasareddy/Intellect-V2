@@ -37,13 +37,16 @@ const WRITE: &str = "cargo test -p runtime --test recordings -- --ignored";
 /// 2026-01-01.
 const NOW: TsNs = TsNs(1_767_225_600_000_000_000);
 
-const SECTION: &str = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
+const CONFIG: &str = r#"{"op":"subscribe","topics":["config"]}"#;
+const SCHEMA: &str = r#"{"op":"config.schema","request":{}}"#;
 
 /// The test values that are sent. A file has `NOT_STORED` where one of them stood.
 const PASSWORD: &str = "correct horse battery";
 const WRONG: &str = "correct horse staple";
 const SHORT: &str = "short";
 const NOT_STORED: &str = "not stored";
+/// The `reauth` of a change that asks for no password.
+const NO_PASSWORD: &str = "null";
 /// The keys of a request or an answer whose values are never written.
 const SECRETS: [&str; 3] = ["password", "password_again", "recovery_code"];
 
@@ -52,9 +55,6 @@ const AFTER_A_SESSION_NS: i64 = 43_201 * 1_000_000_000;
 
 /// The number of the first command that only sets the engine up.
 const SETUP: u64 = 1000;
-
-/// What the Config page sends when it is shown.
-const OPENED: [&str; 2] = [r#"{"op":"subscribe","topics":["config"]}"#, SECTION];
 
 /// What the sign-in card asks. It asks for the state every few seconds until the pages open, so an
 /// answer stands after each of its commands, also after the last one.
@@ -258,7 +258,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 26] = [
+const RECORDINGS: [(&str, Before, Script); 31] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -357,7 +357,7 @@ const RECORDINGS: [(&str, Before, Script); 26] = [
     // Every page is visited while the day stands in its first second.
     ("player-pages.json", Before::Loaded, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
+        engine.config_opened();
         engine.send_all(&MARKET);
         engine.send_all(&WITHOUT_OPTIONS);
         engine.send_all(&PRICE_TOPICS);
@@ -541,18 +541,17 @@ const RECORDINGS: [(&str, Before, Script); 26] = [
     }),
     ("sign-in-and-out.json", Before::SignedOut, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
+        engine.config_opened();
         engine.command("session.logout", "{}");
         engine.send(r#"{"op":"unsubscribe","topics":["config"]}"#);
         engine.send(PLAYER_ENDED);
         engine.sign_in();
-        engine.send_all(&OPENED);
-        engine.save_and_apply(15);
-        engine.send(SECTION);
+        engine.config_opened();
+        engine.review_and_save(r#"{"backups.keep":15}"#, NO_PASSWORD);
     }),
     ("sign-in-session-over.json", Before::SignedOut, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
+        engine.config_opened();
         engine.later(AFTER_A_SESSION_NS);
         engine.command("config.save_draft", r#"{"values":{"backups.keep":15}}"#);
         engine.send(r#"{"op":"unsubscribe","topics":["config"]}"#);
@@ -562,26 +561,81 @@ const RECORDINGS: [(&str, Before, Script); 26] = [
     }),
     ("config-apply.json", Before::SignedOut, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
+        engine.config_opened();
         for keep in [15, 16] {
-            engine.save_and_apply(keep);
-            engine.send(SECTION);
+            engine.review_and_save(&format!(r#"{{"backups.keep":{keep}}}"#), NO_PASSWORD);
         }
         engine.send(r#"{"op":"resync","topic":"config"}"#);
         engine.send(r#"{"op":"unsubscribe","topics":["config"]}"#);
     }),
     ("config-refused.json", Before::SignedOut, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
+        engine.config_opened();
         engine.send(r#"{"op":"config.section","request":{"section":"No such section"}}"#);
         engine.command("config.apply", r#"{"draft_hash":"none"}"#);
     }),
+    // Fewer backups than the least that is allowed: the check refuses it, and no apply follows.
     ("config-rejected.json", Before::SignedOut, |engine| {
         engine.sign_in();
-        engine.send_all(&OPENED);
-        // Fewer backups than the least that is allowed.
-        engine.save_and_apply(2);
-        engine.send(SECTION);
+        engine.config_opened();
+        engine.check(r#"{"backups.keep":2}"#);
+    }),
+    // One change of each class: in force now, from the next trade, and after a restart.
+    ("settings-waiting.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        let values = r#"{"owner.session_hours":10,"shield.rapid.hard_stop_pct":"0.25","market.option_bar_sessions":7}"#;
+        engine.review_and_save(values, NO_PASSWORD);
+    }),
+    // A change that raises a risk limit asks for the password, and a wrong one is refused.
+    ("settings-reauth.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        let hash = engine.check(r#"{"risk.max_daily_loss_owner":"1500"}"#);
+        engine.apply(&hash, &format!(r#"{{"password":"{WRONG}"}}"#));
+        engine.apply(&hash, &format!(r#"{{"password":"{PASSWORD}"}}"#));
+        engine.read_sections();
+    }),
+    // History, restore and export: version 2 is made, read, and put back as version 3.
+    ("settings-history.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        engine.review_and_save(r#"{"backups.keep":15}"#, NO_PASSWORD);
+        engine.send(r#"{"op":"config.versions","request":{}}"#);
+        engine.send(r#"{"op":"config.export","request":{}}"#);
+        engine.command("config.validate", r#"{"rollback_to":1,"values":{}}"#);
+        engine.command(
+            "config.rollback",
+            r#"{"version":1,"values":{},"base":2,"reauth":null}"#,
+        );
+        engine.read_sections();
+        engine.send(r#"{"op":"config.versions","request":{}}"#);
+    }),
+    // A played day is loaded: its settings are shown, and the state of the engine says that it is.
+    ("settings-played-day.json", Before::Loaded, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+    }),
+    // A bundle of version 1 is imported when version 2 stands, and a bundle that was changed is not read.
+    ("settings-import.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        let exported = engine.send(r#"{"op":"config.export","request":{}}"#);
+        engine.review_and_save(r#"{"backups.keep":15}"#, NO_PASSWORD);
+        let bundle = exported["bundle"].clone();
+        let damaged = Value::from(bundle.as_str().unwrap().replace("14", "15"));
+        engine.command(
+            "config.import",
+            &format!(r#"{{"bundle":{damaged},"values":{{}}}}"#),
+        );
+        let saved = engine.command(
+            "config.import",
+            &format!(r#"{{"bundle":{bundle},"values":{{}}}}"#),
+        );
+        let hash = saved["draft_hash"].clone();
+        engine.command("config.validate", &format!(r#"{{"draft_hash":{hash}}}"#));
+        engine.apply(&hash, "null");
+        engine.read_sections();
     }),
 ];
 
@@ -612,6 +666,8 @@ struct Recorder {
     day_plays: bool,
     /// Whether a list of what is open names `OPEN`.
     has_a_position: bool,
+    /// The headings of the manifest, in the order the Config page asks for their sections.
+    headings: Vec<String>,
 }
 
 /// What a trading core with a position has answered to a stop. Its test compares it
@@ -815,12 +871,45 @@ impl Recorder {
         self.clock.set(TsNs(NOW.0 + ns), MonoNs(ns));
     }
 
-    fn save_and_apply(&mut self, keep: u32) {
-        let body = format!(r#"{{"values":{{"backups.keep":{keep}}}}}"#);
-        let saved = self.command("config.save_draft", &body);
-        let hash = &saved["draft_hash"];
-        let body = format!(r#"{{"draft_hash":{hash},"reauth":null}}"#);
+    /// What the Config page sends when it is shown: the topic, the manifest, each of its sections and
+    /// the state of the engine.
+    fn config_opened(&mut self) {
+        self.send(CONFIG);
+        let schema = self.send(SCHEMA);
+        let mut headings: Vec<String> = Vec::new();
+        for field in schema["fields"].as_array().unwrap() {
+            let heading = field["section"].as_str().unwrap().to_owned();
+            if !headings.contains(&heading) {
+                headings.push(heading);
+            }
+        }
+        self.headings = headings;
+        self.read_sections();
+        self.send(STATUS);
+    }
+    /// The page reads every section anew when the topic tells of a change.
+    fn read_sections(&mut self) {
+        for heading in self.headings.clone() {
+            let section = format!(r#"{{"section":"{heading}"}}"#);
+            self.send(&format!(r#"{{"op":"config.section","request":{section}}}"#));
+        }
+    }
+    /// The draft of these values and its check. Gives the name of the draft.
+    fn check(&mut self, values: &str) -> Value {
+        let saved = self.command("config.save_draft", &format!(r#"{{"values":{values}}}"#));
+        let hash = saved["draft_hash"].clone();
+        self.command("config.validate", &format!(r#"{{"draft_hash":{hash}}}"#));
+        hash
+    }
+    fn apply(&mut self, hash: &Value, reauth: &str) {
+        let body = format!(r#"{{"draft_hash":{hash},"reauth":{reauth}}}"#);
         self.command("config.apply", &body);
+    }
+    /// Review & save: the draft, its check and the apply, and then the sections again.
+    fn review_and_save(&mut self, values: &str, reauth: &str) {
+        let hash = self.check(values);
+        self.apply(&hash, reauth);
+        self.read_sections();
     }
 
     /// A draft from this template.
@@ -986,6 +1075,7 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         day_loaded: false,
         day_plays: false,
         has_a_position: false,
+        headings: Vec::new(),
     };
     if before != Before::NoOwner {
         // Numbers that the recording never reaches, so that it counts from 1.
