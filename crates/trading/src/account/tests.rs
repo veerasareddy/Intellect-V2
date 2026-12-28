@@ -25,6 +25,7 @@ mod ladder;
 mod ledger;
 mod limit;
 mod lost;
+mod net;
 mod others;
 mod outage;
 mod oversell;
@@ -265,6 +266,7 @@ struct Desk {
     holds: Option<DefinitionVersion>,
     can_record: bool,
     only_less_risk: bool,
+    is_replaying: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
     reads_back: bool,
@@ -370,6 +372,7 @@ impl Desk {
             holds: None,
             can_record: true,
             only_less_risk: false,
+            is_replaying: false,
             reads_back: true,
             timeouts: vec![(1, 300)],
             set_by: 0,
@@ -497,6 +500,7 @@ impl Desk {
             holds_to_settlement: &|strategy| self.holds == Some(strategy.version),
             can_record: self.can_record,
             only_less_risk: self.only_less_risk,
+            is_replaying: self.is_replaying,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),

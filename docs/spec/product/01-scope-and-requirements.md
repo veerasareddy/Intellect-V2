@@ -115,6 +115,7 @@ added without an ADR and a new freeze.
 - **REQ-A-030** Option-series records SHALL be append-only and versioned; every order, execution and trade SHALL store the series version it was created under, a deliverable adjustment SHALL be a new option class, and a series change that alters settlement, multiplier or deliverable while exposure is open SHALL be refused.
 - **REQ-A-031** Each venue adapter SHALL declare its capabilities, permissions, authentication needs, pacing limits and order semantics, and the engine SHALL check that declaration before routing; an unsupported action SHALL be refused with a reason and SHALL NOT be emulated silently.
 - **REQ-A-032** Every time-of-day rule SHALL name its IANA time zone (the instrument's calendar zone for session rules, `owner.timezone` for owner schedules); no rule SHALL take a zone by inference.
+- **REQ-A-033** The Rust code SHALL hold no product code that no requirement needs or that repeats existing code, and no test that proves only what another test proves; a file SHALL hold at most 500 lines of product code and a function at most 80, and the build SHALL refuse what is longer, except the entries of one recorded list, which SHALL only shrink (ADR-0059).
 
 ### RSK — Risk authority (ADR-0029, ADR-0024, ADR-0042)
 

@@ -83,3 +83,4 @@ Any "yes" means changes are required.
 15. Can a trade become FINAL, or an order be released, while something can still fill?
 16. Does this add rule, sizing, ledger, protection or fill logic under `ui/`?
 17. Does this relax a configured rule to produce a trade?
+18. Does this add a line that no requirement needs, repeat something that exists, or add a test that proves only what another one proves? (ADR-0059)

@@ -13,7 +13,7 @@ mod tests;
 use crate::engine::{Job, Owned, SubscriberId, Subscription, ToThread};
 use crate::invariants::{
     self, BACKLOG, CLOCK, COMMIT, DATABASE, DISK, FILL_TO_PROTECTION, Found, Invariant, JOURNAL,
-    LATE_FILLS, Level, OVER_CAPITAL, REPLACE_GAP, SIGNAL_TO_HANDOFF, STALE_FEEDS,
+    LATE_FILLS, Level, OVER_CAPITAL, REPLACE_GAP, SIGNAL_TO_HANDOFF, STALE_FEEDS, WITHOUT_COVER,
 };
 use crate::market_loop::Market;
 use crate::mode_controller::{Action, ModeController};
@@ -251,7 +251,7 @@ impl Health {
 
     /// Without a core, and before its first word, nobody knows anything and nothing is wrong. One
     /// that has ended, or that is silent, is a fault.
-    fn hear_the_core(&mut self) -> [Found; 2] {
+    fn hear_the_core(&mut self) -> [Found; 3] {
         let observed = match self.parts.core.as_ref().map(ToCore::observed) {
             Some(Ok(Some(observed))) if !self.is_silent(observed.at) => Ok(observed),
             None | Some(Ok(None)) => Err(Level::NotYet),
@@ -260,7 +260,14 @@ impl Health {
         let late = observed.map(|it| it.late_fills);
         let over = observed.and_then(|it| it.over_capital.ok_or(Level::Failed));
         let over = over.map(|by| u64::try_from(by.micros()).unwrap_or(u64::MAX));
-        [or_level(&LATE_FILLS, late), or_level(&OVER_CAPITAL, over)]
+        // A part of a microsecond counts as a whole one, so nothing above a limit looks like it.
+        let bare = observed.map(|it| it.without_cover.as_nanos().div_ceil(1_000));
+        let bare = bare.map(|micros| u64::try_from(micros).unwrap_or(u64::MAX));
+        [
+            or_level(&LATE_FILLS, late),
+            or_level(&OVER_CAPITAL, over),
+            or_level(&WITHOUT_COVER, bare),
+        ]
     }
 
     /// Two looks have to find the same old word. The time of a played session can jump, and the core

@@ -11,6 +11,7 @@ mod mutants;
 mod notices;
 mod release;
 mod settings;
+mod size;
 mod smoke;
 
 use std::env;
@@ -23,10 +24,10 @@ const USAGE: &str = "\
 usage: cargo xtask <subcommand>
 
 subcommands:
-  check         format, clippy, the generated contract, tests, cargo-deny, the
-                golden files, one implementation per concept, the manifest of
-                the settings, the architecture test, and spec-check when Node
-                is present
+  check         the size of files and functions, format, clippy, the generated
+                contract, tests, cargo-deny, the golden files, one
+                implementation per concept, the manifest of the settings, the
+                architecture test, and spec-check when Node is present
   gen-config    writes the manifest of the settings and their reference page
   gen-contract  writes the generated files of the UI contract
   mutants [<part>/<parts>]
@@ -180,6 +181,7 @@ fn check_from(
 ) -> Result<Option<&'static str>, String> {
     let cargo = cargo.ok_or(NOT_FROM_CARGO)?;
     let root = workspace_root(manifest_dir)?;
+    size::check(&root)?;
     run_steps(&CHECK, |step| run_step(&cargo, &root, step))?;
     architecture(&cargo, &root)?;
     match run_checker(node, &root) {
@@ -303,6 +305,17 @@ mod tests {
     #[cfg(unix)]
     const ARCHITECTURE_HOLDS: fn(&OsStr, &Path) -> Result<(), String> = |_, _| Ok(());
 
+    /// A tree in which the check of the size finds nothing.
+    #[cfg(unix)]
+    fn without_code() -> Temp {
+        let tree = Temp::new("tree");
+        for folder in ["crates", "desktop", "xtask/src"] {
+            std::fs::create_dir_all(tree.0.join(folder)).unwrap();
+        }
+        std::fs::write(tree.0.join("xtask/src/size.txt"), "").unwrap();
+        tree
+    }
+
     #[test]
     fn a_missing_or_unknown_subcommand_lists_the_subcommands() {
         for args in [
@@ -318,13 +331,17 @@ mod tests {
     #[test]
     fn check_runs_its_steps_with_the_cargo_it_is_given() {
         // `true` and `false` stand in for cargo, and the steps run in the folder of the test.
-        let node = OsStr::new("true");
+        let (node, tree) = (OsStr::new("true"), without_code());
         let check = |cargo: &str| {
-            let cargo = Some(cargo.into());
-            check_from(cargo, Some("./xtask".into()), ARCHITECTURE_HOLDS, node)
+            let folder = Some(tree.0.join("xtask").into());
+            check_from(Some(cargo.into()), folder, ARCHITECTURE_HOLDS, node)
         };
         assert_eq!(check("true"), Ok(None));
         assert!(check("false").unwrap_err().contains("`cargo fmt --check`"));
+        // The size comes first: no cargo has to run for it.
+        std::fs::write(tree.0.join("crates/long.rs"), "use a;\n".repeat(501)).unwrap();
+        let message = check("no-such-program").unwrap_err();
+        assert!(message.contains("crates/long.rs: has 501"), "{message}");
         // No such folder: if a real cargo is ever started here, it must not run this test again.
         let folder = Some("no-such-folder/xtask".into());
         let refused = check_from(None, folder, ARCHITECTURE_HOLDS, node);
@@ -403,18 +420,19 @@ mod tests {
     #[test]
     fn the_checker_decides_in_both_commands() {
         // `true` stands in for cargo, and the other programs for node.
+        let tree = without_code();
         let check = |node: &str| {
-            let cargo = Some("true".into());
+            let folder = Some(tree.0.join("xtask").into());
             let node = OsStr::new(node);
-            check_from(cargo, Some("./xtask".into()), ARCHITECTURE_HOLDS, node)
+            check_from(Some("true".into()), folder, ARCHITECTURE_HOLDS, node)
         };
         let spec_check = |node: &str| spec_check_from(Some("./xtask".into()), OsStr::new(node));
 
         assert_eq!(check("true"), Ok(None));
         assert_eq!(spec_check("true"), Ok(()));
 
-        // `src` is there and no folder can be started, so it is not the same as an absent node.
-        for (node, reason) in [("false", "failed: "), ("./src", "could not be started: ")] {
+        // `/` is there and no folder can be started, so it is not the same as an absent node.
+        for (node, reason) in [("false", "failed: "), ("/", "could not be started: ")] {
             let named = format!("xtask: `node scripts/check-spec.mjs` {reason}");
             assert!(check(node).unwrap_err().starts_with(&named), "{node}");
             assert!(spec_check(node).unwrap_err().starts_with(&named), "{node}");
@@ -435,9 +453,10 @@ mod tests {
     fn a_failed_step_is_reported_before_the_next_is_considered() {
         // The architecture step fails too, and with false for node the checker as well, so the
         // message tells which ran first.
+        let tree = without_code();
         for node in ["no-such-program", "false"] {
             let check = |cargo: &str| {
-                let (cargo, folder) = (Some(cargo.into()), Some("./xtask".into()));
+                let (cargo, folder) = (Some(cargo.into()), Some(tree.0.join("xtask").into()));
                 let broken = |_: &OsStr, _: &Path| Err("architecture".to_owned());
                 check_from(cargo, folder, broken, OsStr::new(node)).unwrap_err()
             };

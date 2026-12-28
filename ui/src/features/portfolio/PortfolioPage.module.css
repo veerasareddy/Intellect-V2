@@ -14,3 +14,4 @@
 .error { max-width: 520px; margin: 32px auto; padding: 22px 26px; border-radius: 14px; font: 12px/1.6 var(--font-ui); color: #94a3b8; background: linear-gradient(135deg, #1a0f0f 0%, #0f172a 100%); border: 1px solid #ef444466; box-shadow: 0 0 24px rgba(239, 68, 68, 0.15); }
 .error strong { display: block; margin-bottom: 8px; font-size: 16px; color: #ef4444; }
 .loading { padding: 24px 18px; font: 0.9rem var(--font-ui); color: #64748b; }
+.stale { margin: 0 0 12px; font: 12px var(--font-ui); color: #e2c87a; }

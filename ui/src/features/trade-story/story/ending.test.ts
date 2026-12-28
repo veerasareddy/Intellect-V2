@@ -1,7 +1,7 @@
 // How a trade was bought and how it ended, over events in the form of the contract.
 import { describe, expect, it } from 'vitest'
 import type { Fact, JournalEvent, Receipt, Trade } from '@/contract/types'
-import { viewOf } from '../study/viewOf'
+import { viewOf } from '@/shared/study/engineStudy'
 import { priceNumber, priceText } from '../logic/values'
 import { cardsOf } from './cards'
 import { expiredAs, expiryOf, managementChanges, ownerManages } from './ending'

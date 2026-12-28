@@ -32,6 +32,7 @@ mod trace;
 mod turns;
 mod values;
 mod view;
+mod wiring;
 
 pub use entry::Offer;
 pub use inbox::{NotRecorded, NotTaken, Stopped, ToCore};
@@ -82,12 +83,13 @@ use std::time::Duration;
 use storage::journal::{Answer, JournalWriter};
 use trace::{Made, Traces};
 use trading::account::{
-    Account, AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Why, Wiring,
+    Account, AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Why,
 };
 use trading::risk::Now;
 use trading::risk::approve::{RiskAuthority, Seat, Sources};
 use trading::signal::plan::Plan;
 use values::Values;
+use wiring::{Records, wired};
 
 /// How many events of the venue one lap takes. After so many the others have their turn, whatever
 /// the venue still has to say.
@@ -368,7 +370,7 @@ impl Core {
                  nobody knows how long it may wait"
             );
         }
-        let records = (self.can_record(), self.has_failed);
+        let records = self.records();
         let (ids, venue) = (&mut *self.ids, &mut *self.venue);
         let resumed = wired(&self.world, ids, venue, records, |wiring| {
             restored.resume(ts_ns, mono_ns, wiring)
@@ -504,13 +506,15 @@ impl Core {
         Ok(has_worked || left < EVENTS)
     }
 
-    /// No record says what an exit waits for, so the core leaves it for the alerts (17 §1). It waits
-    /// for nobody who reads it.
+    /// No record says what an exit waits for, or what the net has found, so the core leaves it for
+    /// the alerts (17 §1). It waits for nobody who reads it.
     fn name_the_exits(&mut self) {
         let accounts = self.seats.iter().map(Seat::account);
-        let exits: Vec<_> = accounts.flat_map(Account::open_exits).collect();
-        if exits != self.named.exits {
+        let exits: Vec<_> = accounts.clone().flat_map(Account::open_exits).collect();
+        let gaps: Vec<_> = accounts.flat_map(Account::open_gaps).cloned().collect();
+        if exits != self.named.exits || gaps != self.named.gaps {
             self.named.exits = exits;
+            self.named.gaps = gaps;
             self.inbox.names(self.named.clone());
         }
     }
@@ -522,6 +526,8 @@ impl Core {
         }
         self.observes_at = MonoNs(now.0.saturating_add(OBSERVES));
         let accounts = self.seats.iter().map(Seat::account);
+        let without_cover = accounts.clone().map(Account::longest_without_cover);
+        let without_cover = without_cover.max().unwrap_or_default();
         let kept_open = accounts.flat_map(Account::not_flat);
         let late_fills = kept_open.filter(|it| matches!(it.why, Why::LateFill(_)));
         let late_fills = u64::try_from(late_fills.count()).unwrap_or(u64::MAX);
@@ -535,6 +541,7 @@ impl Core {
             at: now,
             late_fills,
             over_capital,
+            without_cover,
         });
     }
 
@@ -980,7 +987,7 @@ impl Core {
         let at = at.ok_or(Fault::NotKnown)?;
         let seat = self.seats.remove(at);
         self.begun = self.clock.mono_ns();
-        let records = (self.can_record(), self.has_failed);
+        let records = self.records();
         let (ids, venue) = (&mut *self.ids, &mut *self.venue);
         let stepped = wired(&self.world, ids, venue, records, |wiring| {
             seat.step(input, wiring)
@@ -988,6 +995,14 @@ impl Core {
         let (seat, step) = stepped?;
         self.seats.insert(at, seat);
         Ok(step)
+    }
+
+    fn records(&self) -> Records {
+        Records {
+            can_record: self.can_record(),
+            only_less_risk: self.has_failed,
+            is_replaying: self.failure.is_resuming(),
+        }
     }
 
     /// Whether a record that is made now goes at once into the journal, or into the emergency log
@@ -1169,35 +1184,6 @@ impl World {
             },
         })
     }
-}
-
-fn wired<T>(
-    world: &World,
-    ids: &mut dyn IdSource,
-    venue: &mut dyn Venue,
-    (can_record, only_less_risk): (bool, bool),
-    act: impl FnOnce(&mut Wiring) -> T,
-) -> T {
-    act(&mut Wiring {
-        ids,
-        identify: &mut |order_id| venue.identify(order_id),
-        series: &|id, version| world.series(id, version),
-        fees: &|underlying| world.fees(world.venue, underlying),
-        // The market data have no official close yet.
-        official_close: &|_, _| None,
-        session: &|underlying, now| world.session(underlying, now),
-        capabilities: &world.capabilities,
-        // `trade.cancel_entry_remainder_on_flat` is not in the manifest yet.
-        cancels_remainder: &|_| false,
-        ladder: &|version| world.values.ladder(version),
-        shield: &|version, shield| world.values.shield(version, shield),
-        market_time: &|underlying, from, to| world.market_time(underlying, from, to),
-        liquidation_offset: &|version| world.values.liquidation_offset(version),
-        holds_to_settlement: &|strategy| world.values.holds(strategy),
-        can_record,
-        only_less_risk,
-        waits: WAITS,
-    })
 }
 
 /// The settlement price of a series on a played day that is over: the last value of its index, if

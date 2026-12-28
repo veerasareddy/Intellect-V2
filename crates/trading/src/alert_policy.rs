@@ -11,7 +11,7 @@ mod exits;
 mod tests;
 
 pub use checks::{Checked, is_checked, of_a_check};
-pub use exits::{OpenExit, of_exits};
+pub use exits::{OpenExit, is_named, of_a_stranger, of_exits, of_gap};
 
 use exits::TAKEN_OVER;
 
@@ -160,14 +160,6 @@ pub fn lane_of(key: &str) -> Lane {
     known.map_or(Lane::Critical, |known| known.lane)
 }
 
-/// Whether the trading core names this state, and no record does. Such a state is over as soon as
-/// the core does not name it any more.
-pub fn is_named(key: &str, cause: &str) -> bool {
-    key == NOT_CLOSED.name || key == OWNER_AT_EXPIRY.name || cause == UNKNOWN_ACCOUNT
-}
-
-const UNKNOWN_ACCOUNT: &str = "unknown_account";
-
 /// Whether an open alert is repeated every 60 s (17 §3). What the end of an exit says is sent once.
 pub fn is_repeated(key: &str, cause: &str) -> bool {
     [GAP.name, NOT_CLOSED.name].contains(&key) && !exits::is_said_once(cause)
@@ -207,6 +199,7 @@ pub fn can_be_critical(event: &Event) -> bool {
 /// What it remembers is of the records before, and only for the words. After a start it is empty,
 /// and a text says then what is not known.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct AlertPolicy {
     cancels: HashMap<OrderId, CancelCause>,
     /// Why the broker refused a sell.
@@ -671,22 +664,6 @@ pub fn halted_by(cause: HaltCause) -> Raise {
                 "Intellect is halted and opens no new trade. {what}. Compare your positions with \
                  the app of your broker. It does not end by itself: when you have found the cause, \
                  press Resume"
-            ),
-        )
-    }
-}
-
-/// A broker reported about an account that this engine does not have. No record holds that.
-pub fn of_a_stranger(account: &intellect_core::scope::AccountRef) -> Raise {
-    Raise {
-        state: Some(UNKNOWN_ACCOUNT.to_owned()),
-        ..raise(
-            MISMATCH,
-            AlertScope::Account(account.clone()),
-            format!(
-                "Your broker reported about the account {account}, which Intellect does not trade. \
-                 Nothing of the report was counted, and Intellect protects nothing there. If \
-                 something is open in that account, look after it in the app of your broker"
             ),
         )
     }

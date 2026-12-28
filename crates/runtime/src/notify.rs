@@ -26,7 +26,7 @@ use crate::publisher::Publisher;
 use crate::trading_core::ToCore;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text as in_full};
 use api::ops::transport::Topic;
-use api::types::system::{AckAlert, Alerts, AlertsRequest};
+use api::types::system::{AckAlert, Alerts};
 use intellect_core::event::{Event, ModeChanged, Record};
 use intellect_core::id::{EventId, IdSource, OrderId, canonical_text};
 use intellect_core::reason::Reason;
@@ -46,7 +46,7 @@ use storage::journal::{JournalError, JournalWriter};
 use storage::read::{ReadError, Reader, StoredAlert};
 use trading::alert_policy::{
     AlertPolicy, Known, Lane, OrderFacts, Raise, halted_by, is_checked, is_named, of_a_stranger,
-    of_exits,
+    of_exits, of_gap,
 };
 
 /// How many requests can wait for the thread.
@@ -63,12 +63,6 @@ const REPEATS: i64 = 60 * SECOND;
 /// A cause that comes back so soon after its alert first opened opens the same one again. It is a
 /// fixed value and no setting (ADR-0047).
 const COMES_BACK: i64 = 5 * 60 * SECOND;
-
-/// `alerts.in_app.retention_days`. It is not in the manifest yet, so this is its shipped value.
-const RETENTION: i64 = 90 * 24 * 3_600 * SECOND;
-
-/// How many finished alerts one page of the inbox has.
-const PAGE: usize = 50;
 
 /// Stands in the place of the count once the thread has ended.
 const NOBODY_COUNTS: u32 = u32::MAX;
@@ -480,6 +474,7 @@ impl Notify {
                     at: &|moment| registry.local_time(InstrumentId::Spy, moment),
                 };
                 let mut states = of_exits(&named.exits, &known);
+                states.extend(named.gaps.iter().map(|gap| of_gap(gap, &known)));
                 states.extend(named.strangers.iter().map(of_a_stranger));
                 self.named(states, is_named);
             }
@@ -595,41 +590,6 @@ impl Notify {
         let alerts = alerts.collect();
         let now = self.clock.ts_ns();
         self.topic.snapshot(number, now, Alerts { alerts })
-    }
-
-    /// `alerts.inbox`: every alert that is not finished, and then the finished ones, page by page.
-    pub(crate) fn page(&self, asked: &AlertsRequest) -> Result<Alerts, ReadError> {
-        let before = asked.before.as_ref().map(|id| id.0);
-        let is_open = |entry: &&Entry| !entry.is_finished();
-        let mut alerts = Vec::new();
-        if before.is_none() {
-            let open = self.book.values().rev().filter(is_open);
-            alerts.extend(open.map(|entry| inbox::shown(&self.registry, entry)));
-        }
-        // Behind an alert that is not finished the finished ones begin.
-        let before = before.filter(|id| self.book.get(id).is_none_or(Entry::is_finished));
-        let since = TsNs(self.clock.ts_ns().0.saturating_sub(RETENTION));
-        let finished = self.finished(since, before)?;
-        alerts.extend(finished.iter().map(|it| inbox::shown(&self.registry, it)));
-        Ok(Alerts { alerts })
-    }
-
-    /// The book knows better than the table, which can be behind it.
-    fn finished(&self, since: TsNs, before: Option<EventId>) -> Result<Vec<Entry>, ReadError> {
-        let count = u32::try_from(PAGE + self.book.len()).unwrap_or(u32::MAX);
-        let stored = self.inbox.reader.finished_alerts(since, before, count)?;
-        let stored = stored.into_iter();
-        let mut rows: Vec<_> = stored
-            .filter(|row| !self.book.contains_key(&row.alert.alert_id))
-            .collect();
-        let own = self.book.values().filter(|entry| entry.is_finished());
-        // Those in the book ended minutes ago, so each is inside the window.
-        let own = own.map(|entry| entry.row.clone());
-        let own = own.filter(|row| before.is_none_or(|before| row.alert.alert_id < before));
-        rows.extend(own);
-        rows.sort_by_key(|row| std::cmp::Reverse(row.alert.alert_id));
-        rows.truncate(PAGE);
-        Ok(rows.into_iter().map(|row| Entry::new(row, true)).collect())
     }
 
     /// `alerts.ack`. A second one for the same alert changes nothing.

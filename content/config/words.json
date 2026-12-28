@@ -2,7 +2,7 @@
   "fields": {
     "backups.keep": {
       "factor": "1",
-      "help": "Intellect keeps this many backups of its data and deletes the oldest when a new one is made.",
+      "help": "This version of Intellect makes no backups by itself yet, so this number does nothing now. Once it makes them, it keeps this many and deletes the oldest when a new one is made; with a higher number you can go back further, and the backups take more disk space.",
       "label": "Backups kept",
       "level": "basic",
       "ui_widget": "number",
@@ -10,8 +10,8 @@
     },
     "expiry.liquidation_offset_min": {
       "factor": "1",
-      "help": "Intellect starts to sell an option that is still held this many minutes before it stops trading for good, unless you manage the trade yourself. When the market closes early, the sale starts earlier too. With fewer minutes there is less time to get out before the close.",
-      "label": "Sell before the last close",
+      "help": "This many minutes before an option expires (earlier when the market closes early), Intellect starts to sell it, unless you manage the trade yourself, and opens no trade that it would have to sell at once. With fewer minutes there is less time to get out before the close.",
+      "label": "Sell before an option expires",
       "level": "advanced",
       "ui_widget": "number",
       "unit": "minutes"
@@ -42,7 +42,7 @@
     },
     "lane.{lane}.cooldown_minutes": {
       "factor": "1",
-      "help": "After a trade on a signal, the strategy takes the same signal again only when this many minutes have passed. With 0 it can enter again at once.",
+      "help": "After a trade, the strategy waits this many minutes before it takes another signal of the same scanner for the same instrument and side (call or put). A shorter wait can mean more trades and more money lost; at 0 it can enter again at once.",
       "label": "Rest between entries",
       "level": "basic",
       "ui_widget": "number",
@@ -50,15 +50,15 @@
     },
     "lane.{lane}.entry_discount_pct": {
       "factor": "100",
-      "help": "The strategy puts its buy order this far below the quote that it starts from. With a larger share an option costs less, and fewer orders are filled.",
-      "label": "Buy below the quote by",
+      "help": "The strategy puts its buy order this far below the price that it starts from: the bid, the ask or the middle of the two, as the strategy says. With a larger share an option costs less, and fewer orders are filled.",
+      "label": "Buy below the quoted price by",
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
     },
     "lane.{lane}.max_concurrent": {
       "factor": "1",
-      "help": "The strategy opens no trade while it has this many open ones. With more of them, more of your money is at risk at the same time.",
+      "help": "The strategy opens no trade while this many of its trades are open or wait for their buy order to fill. With a higher number more of your money is at risk at the same time.",
       "label": "Open trades at once",
       "level": "basic",
       "ui_widget": "number",
@@ -74,7 +74,7 @@
     },
     "lane.{lane}.target_delta": {
       "factor": "100",
-      "help": "The strategy buys the option whose delta is nearest to this one. An option with a higher delta costs more and moves more with the price of the instrument.",
+      "help": "Delta says how far an option's price moves when the instrument's price moves by one dollar (30 % is 30 cents). The strategy buys the option whose delta is nearest to this, unless its scanner names the option, and makes no trade when none is close enough; a higher delta means a costlier option.",
       "label": "Delta of the option to buy",
       "level": "basic",
       "ui_widget": "percent",
@@ -82,21 +82,21 @@
     },
     "lane.{lane}.target_pct": {
       "factor": "100",
-      "help": "Intellect offers the position for sale at this much more than you paid. The strategy uses this target where you have set no other one for the instrument or for the level of the VIX. Whether the price gets there is never certain.",
+      "help": "Intellect offers the option for sale at this much more than you paid, unless this strategy has another target for the instrument or for the level of the VIX. A larger target asks for more but is reached less often, and whether the price gets there is never certain.",
       "label": "Profit target",
       "level": "basic",
       "ui_widget": "percent",
       "unit": "%"
     },
     "lane.{lane}.vog.bypass": {
-      "help": "Before an entry, the strategy checks the price history of the option that it would buy. When this is on, it enters also when that history is missing, too short or too old, and the trade is marked. Such a trade opens without the check.",
+      "help": "Before an entry, the strategy checks the price history of the option that it would buy. When this is on and that history is missing, too short or too old, it enters without the check and marks the trade; a check that does not pass still stops the entry.",
       "label": "Enter without the check when price history is missing",
       "level": "advanced",
       "ui_widget": "toggle"
     },
     "lane.{lane}.vog.fresh_bars": {
       "factor": "1",
-      "help": "The check of an option before an entry needs at least this many price bars of today. With fewer it has no result. With 0 it can rest on the prices of earlier days alone.",
+      "help": "The check of an option before an entry needs at least this many price bars of today, and with fewer it has no result. A smaller number lets it rest more on earlier days, and at 0 on earlier days alone.",
       "label": "Price bars of today an option needs before an entry",
       "level": "advanced",
       "ui_widget": "number",
@@ -112,7 +112,7 @@
     },
     "lane.{lane}.vog.min_bars": {
       "factor": "1",
-      "help": "Before an entry, the strategy checks the price history of the option that it would buy. With fewer bars than this the check has no result, and the strategy enters only when you have allowed it to go on without one.",
+      "help": "Before an entry, the strategy checks the price history of the option that it would buy. With fewer price bars than this the check has no result, and there is no entry unless you allowed one without the check; a smaller number lets the check rest on less history.",
       "label": "Price bars an option needs before an entry",
       "level": "advanced",
       "ui_widget": "number",
@@ -120,7 +120,7 @@
     },
     "lane.{lane}.vog.no_go_cooldown_s": {
       "factor": "1",
-      "help": "When an option does not pass the last check before an entry, the strategy leaves it alone for this long. With a shorter time it checks the same option again sooner.",
+      "help": "When an option does not pass the check before an entry, the strategy leaves it alone for this long. With a shorter time it checks the same option again sooner.",
       "label": "Wait after a check that did not pass",
       "level": "advanced",
       "ui_widget": "number",
@@ -136,7 +136,7 @@
     },
     "market.feed_down_s": {
       "factor": "1",
-      "help": "When no price of an instrument has come for this long, Intellect treats its feed as lost and raises an alert. A longer time means that you hear of it later.",
+      "help": "When the price feed of an instrument has sent nothing for this long, Intellect shows it as lost and no longer as late. The alert has come and new trades have stopped before that, when the feed was late.",
       "label": "Price feed is lost after",
       "level": "advanced",
       "ui_widget": "number",
@@ -144,7 +144,7 @@
     },
     "market.feed_stale_s": {
       "factor": "1",
-      "help": "When no price of an instrument has come for this long, Intellect asks for its prices again and opens no trade on it until they are back. With a longer time a trade can open on a price that has already moved.",
+      "help": "When the price feed of an instrument has sent nothing for this long, not even a sign that a price is unchanged, Intellect raises an alert, asks for its prices again and opens no trade on it until they are back. With a longer time a trade can open on a price that has already moved, and you hear later that the stops of open trades can act late.",
       "label": "Price feed is late after",
       "level": "advanced",
       "ui_widget": "number",
@@ -160,8 +160,8 @@
     },
     "md.exec_quote_max_age_ms": {
       "factor": "0.001",
-      "help": "When the bid or the ask of an option is older than this and the feed has not confirmed it since, Intellect opens no trade on it, and a stop sells at the market price instead of at a limit. With a longer time an order can go out on a price that is no longer there.",
-      "label": "Oldest price an order may use",
+      "help": "When the bid or the ask of an option is older than this and the price feed has not confirmed it since, Intellect opens no trade on it. With a longer time a buy order can go out on a price that is no longer there.",
+      "label": "Oldest price a new trade may use",
       "level": "basic",
       "ui_widget": "number",
       "unit": "seconds"
@@ -176,7 +176,7 @@
     },
     "oss.{scanner}.delta_min": {
       "factor": "100",
-      "help": "The scanner looks only at options whose delta is at least this. With a lower one it also looks at options whose price hardly moves with that of the instrument.",
+      "help": "The scanner looks only at options whose delta (how far the option's price moves when the instrument moves by one dollar; 10 % is 10 cents) is at least this. With a lower one it also looks at options whose price hardly moves with that of the instrument.",
       "label": "Lowest delta",
       "level": "advanced",
       "ui_widget": "percent",
@@ -184,7 +184,7 @@
     },
     "oss.{scanner}.price_min": {
       "factor": "1",
-      "help": "The scanner looks only at options that cost at least this much. With a lower price it also looks at options that are farther from the price of the instrument.",
+      "help": "The scanner looks only at options whose quoted price is at least this; one contract usually costs 100 times that price. With a lower price it also looks at options that are farther from the price of the instrument.",
       "label": "Lowest option price",
       "level": "basic",
       "ui_widget": "number",
@@ -192,7 +192,7 @@
     },
     "owner.session_hours": {
       "factor": "1",
-      "help": "When you have not used Intellect for this many hours, it locks and asks for your password again. Only looking at prices and option figures does not count as use. An open trade goes on as before while it is locked.",
+      "help": "When you have not used Intellect for this many hours, it locks and asks for your password again; only looking at prices and option figures does not count as use, and open trades go on while it is locked. With more hours, someone else at your computer can use it for longer.",
       "label": "Stay signed in for",
       "level": "basic",
       "ui_widget": "number",
@@ -209,15 +209,15 @@
     "risk.fat_finger_pct": {
       "factor": "100",
       "help": "Intellect refuses an entry whose limit is further than this from the middle between the bid and the ask, because such a price is probably a slip. With a larger distance a mistyped price can go out and fill.",
-      "label": "Largest distance of an entry price",
+      "label": "Largest distance of an entry price from the market",
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
     },
     "risk.intent_ttl_ms": {
       "factor": "0.001",
-      "help": "An approved entry that has not gone out within this time is dropped and never sent. With a longer time an order can go out on prices that have already moved.",
-      "label": "Time an approved entry may wait",
+      "help": "A new entry that waits longer than this to be approved, or to be sent after that, is dropped and never sent. With a longer time an order can go out on prices that have already moved.",
+      "label": "Time a new entry may wait",
       "level": "advanced",
       "ui_widget": "number",
       "unit": "seconds"
@@ -256,7 +256,7 @@
     },
     "risk.max_position_cost_pct": {
       "factor": "1",
-      "help": "Intellect refuses an entry that costs more than this share of your risk capital, also one that you place yourself. An option can lose all that it cost, so a larger share can cost you more in one trade.",
+      "help": "Intellect refuses an entry, also one you place yourself, that costs more than this share of your risk capital: the money in your account, or your capital to trade with at most when that is less. An option can lose all that it cost, so a larger share can cost you more in one trade.",
       "label": "Largest cost of one trade",
       "level": "basic",
       "ui_widget": "percent",
@@ -272,14 +272,14 @@
     },
     "risk.per_trade_risk_pct": {
       "factor": "1",
-      "help": "Intellect buys as many contracts as keep the planned loss of an automated trade within this share of your risk capital, and makes no trade when not even one contract fits. With a larger share every losing trade costs you more.",
+      "help": "Intellect buys as many contracts as keep the planned loss of an automated trade within this share of your risk capital (your account's money, or your capital to trade with at most when that is less), and makes no trade when not even one fits. With a larger share every losing trade costs you more.",
       "label": "Risk of one automated trade",
       "level": "basic",
       "ui_widget": "percent",
       "unit": "%"
     },
     "risk.size_on_full_premium": {
-      "help": "When this is on, the planned loss of a trade is the whole price of the option. When it is off, it is the loss at the hard stop, so Intellect buys more contracts, and a price that falls through the stop costs you more than planned.",
+      "help": "When this is on, the planned loss of a trade is the whole price of the option. When it is off, it is the loss at which the trade is sold, so Intellect buys more contracts, and a price that falls past that point costs you more than planned.",
       "label": "Plan for the loss of the whole price",
       "level": "basic",
       "ui_widget": "toggle"
@@ -294,14 +294,14 @@
     },
     "shield.fresh_bid_max_age_s": {
       "factor": "1",
-      "help": "A stop sets the limit of its sell order by the bid of the option only while that bid is no older than this. When it is older, the stop sells at the market price at once. With a longer time the limit can stand on a bid that is no longer there.",
+      "help": "While the bid of an option is older than this, Intellect judges its stops by the broker's own value of the option, or by the old bid if there is none, and a stop that sells does so at the market price, without a limit. With a longer time a stop can go by a bid that is no longer there.",
       "label": "Oldest bid a stop may use",
       "level": "advanced",
       "ui_widget": "number",
       "unit": "seconds"
     },
     "shield.{shield}.extension_loss_enabled": {
-      "help": "After the time stop has raised the sell price of a trade with a gain, the trade gets some extra minutes. When this is on and the trade falls into a loss in these minutes, Intellect lowers its sell price once, so that it gets out sooner and with a loss.",
+      "help": "After the time stop has set a new sell price for a trade without a loss, the trade gets some extra minutes. When this is on and the trade falls into a loss in these minutes, Intellect lowers its sell price once, to your entry price or below it, so that it can get out sooner, usually with a loss.",
       "label": "Lower the sell price after a turn into a loss",
       "level": "advanced",
       "ui_widget": "toggle"
@@ -328,7 +328,7 @@
         "custom_pct": "Move the sell price to your own distance from the entry",
         "market_sell": "Sell now"
       },
-      "help": "What Intellect does when a trade has been open for the longest time. When it only moves the sell price, the trade can stay open for longer, and the stop at a loss goes on.",
+      "help": "What Intellect does when a trade has been open for the longest time. When it only moves the sell price, the trade can stay open longer; it then ends at that price, at the stop at a loss, before the option expires or, if you have switched that on, when its sell order is far from the market.",
       "label": "What happens after the longest time",
       "level": "advanced",
       "ui_widget": "select"
@@ -343,14 +343,14 @@
     },
     "shield.{shield}.max_hold_minutes": {
       "factor": "1",
-      "help": "When a trade has been open for this many minutes of the trading session, Intellect ends it in the way you have chosen. After the time stop has locked a gain, the trade keeps its extra minutes even when they end later than this.",
+      "help": "When a trade has been open for this many minutes of the trading session, Intellect sells it or moves its sell price, as you have chosen; a longer time leaves your money at risk longer. A trade that the time stop found without a loss keeps its extra minutes even when they end later than this.",
       "label": "Longest time a trade stays open",
       "level": "basic",
       "ui_widget": "number",
       "unit": "minutes"
     },
     "shield.{shield}.soft_stop_enabled": {
-      "help": "When this is on, Intellect lowers the sell price of a trade that has a larger loss at the time stop or after it, so that it sells on a small recovery. When it is off, only the stop at a loss and the longest time end such a trade.",
+      "help": "When this is on, Intellect lowers the sell price of a trade that has a larger loss at the time stop or after it, so that it can sell on a small recovery, usually still with a loss; it does not do so for a trade that the time stop found without a loss. When it is off, the sell price is not lowered for such a loss, and the other rules decide.",
       "label": "Sell a losing trade on a small recovery",
       "level": "advanced",
       "ui_widget": "toggle"
@@ -365,14 +365,14 @@
     },
     "shield.{shield}.soft_stop_pct": {
       "factor": "100",
-      "help": "From the time stop on, a trade that has lost this share of its entry price counts as a losing trade, and Intellect lowers its sell price. At 0 every trade without a gain counts as one.",
+      "help": "From the time stop on, a trade that has lost this share of its entry price counts as a losing trade, and Intellect lowers its sell price if that is switched on; a trade that the time stop found without a loss never counts. A smaller share does this sooner, and at 0 every other trade without a gain counts; a share that is not below the loss at which a trade is sold does nothing, because the trade is sold first.",
       "label": "Loss at which the sell price is lowered",
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
     },
     "shield.{shield}.stale_sell_enabled": {
-      "help": "When this is on, Intellect sells a trade from the time stop on if its sell order waits too far above the market. When it is off, such an order goes on waiting, and the other stops decide.",
+      "help": "When this is on, from the time stop on Intellect sells a trade at once if its sell order waits too far above the price of the option, often with a loss. When it is off, such an order goes on waiting, and the other stops decide.",
       "label": "Sell when the sell order is far from the market",
       "level": "advanced",
       "ui_widget": "toggle"
@@ -380,22 +380,22 @@
     "shield.{shield}.stale_sell_gap_pct": {
       "factor": "100",
       "help": "A sell order waits too far away when its price is more than this share above the price of the option. A smaller share sells sooner, often at a loss. At 0 any sell order above the market counts.",
-      "label": "Distance that is too far",
+      "label": "How far from the market is too far",
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
     },
     "shield.{shield}.time_stop_extension_minutes": {
       "factor": "1",
-      "help": "How many more minutes a trade gets after the time stop has locked its gain. The longest time does not end the trade within these minutes. At 0 it gets none.",
-      "label": "Extra minutes for a trade with a gain",
+      "help": "How many more minutes a trade gets when the time stop finds it without a loss. The longest time does not end the trade within these minutes, so with more of them it can stay open longer. At 0 it gets none.",
+      "label": "Extra minutes for a trade without a loss",
       "level": "advanced",
       "ui_widget": "number",
       "unit": "minutes"
     },
     "shield.{shield}.time_stop_minutes": {
       "factor": "1",
-      "help": "When a trade has been open for this many minutes of the trading session, Intellect moves its sell price nearer to your entry price. Before that only the first sell price, the stop at a loss and the longest time can end it.",
+      "help": "When a trade has been open for this many minutes of the trading session, Intellect changes its sell price to the one set for the time stop. Before that only the first sell price, the stop at a loss and the longest time can end it, so a longer time gives the first sell price more time.",
       "label": "Time stop after",
       "level": "basic",
       "ui_widget": "number",
@@ -403,7 +403,7 @@
     },
     "shield.{shield}.time_stop_negative_trail_pct": {
       "factor": "100",
-      "help": "How far above your entry price Intellect puts the sell price when a trade has a loss at the time stop. A larger share asks for more, and the order can fail to fill. At 0 the sell price is your entry price.",
+      "help": "How far above your entry price Intellect puts the sell price when a trade has a loss at the time stop that is too small for the lower sell price of a losing trade, or when that lower price is switched off. A larger share asks for more, and the order can fail to fill. At 0 the sell price is your entry price.",
       "label": "Sell price at the time stop with a loss",
       "level": "advanced",
       "ui_widget": "percent",
@@ -412,7 +412,7 @@
     "shield.{shield}.time_stop_trail_pct": {
       "factor": "100",
       "help": "How far above your entry price Intellect puts the sell price when a trade has no loss at the time stop. A larger share asks for more, and the order can fail to fill. At 0 the sell price is your entry price.",
-      "label": "Sell price at the time stop with a gain",
+      "label": "Sell price at the time stop without a loss",
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
@@ -462,7 +462,7 @@
     "AUTO: DRY RUN": "The trades that your strategies open are only simulated; the exits of positions at your broker go on, and an order of your own goes where the label beside BUY and SELL says.",
     "AUTO: PAPER ORDERS": "Your strategies send their orders to the paper account of your broker, where no real money moves.",
     "AUTO: REAL ORDERS": "Strategies that you have approved for live trading send their orders to your live broker account and use real money; all others are only simulated.",
-    "DEGRADED": "Something blocks some or all new trades until its cause is gone; the exit of an open trade is never blocked.",
+    "DEGRADED": "Something blocks some or all new trades until its cause is gone; open trades can still be sold, though a sale can have to wait, for example for your broker's answer after a lost connection.",
     "DRY RUN ONLY": "You have not approved this version of the strategy for live trading, so it opens no trade with real money.",
     "HALTED": "Intellect has found a serious fault and opens no trade until you resume it with your password; it goes on watching open trades unless an alert tells you to close them at your broker.",
     "LIVE": "This is the environment of your real broker accounts, where every order that is not marked as simulated uses real money.",

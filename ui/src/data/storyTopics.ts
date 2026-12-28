@@ -42,7 +42,7 @@ function hear({ changed, lost }: StoryHeard, topic: StoryTopic) {
 }
 
 /** Reads the copy of `mode` along with the top bar, and leaves it to the bar at the end. */
-function followMode({ changed, lost }: StoryHeard, transport?: Transport): () => void {
+export function followMode({ changed, lost }: { readonly changed: (topic: 'mode') => void; readonly lost: (topic: 'mode', why: string | null) => void }, transport?: Transport): () => void {
   const copy = modeCopy(transport)
   const tell = (): void => {
     const { current, problem } = copy.get()

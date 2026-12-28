@@ -8,6 +8,7 @@
 .row dd[data-tone='bad'] { color: var(--tone-bad); }
 .bar { display: flex; height: 14px; overflow: hidden; border-radius: 4px; background: rgba(148, 163, 184, 0.1); }
 .segment { display: flex; align-items: center; justify-content: center; width: var(--share, 0%); font: 700 0.6rem var(--font-mono); color: #fff; }
-.segment[data-kind='win'] { background: var(--tone-good); }
+.segment[data-kind='win'] { background: var(--tone-good); color: #0b1424; }
 .segment[data-kind='flat'] { background: #64748b; }
-.segment[data-kind='loss'] { background: var(--tone-bad); }
+.segment[data-kind='loss'] { background: var(--tone-bad); color: #0b1424; }
+.note { margin: 4px 0 0; text-align: center; font: italic 0.65rem/1.4 var(--font-ui); color: #7d8ba6; }

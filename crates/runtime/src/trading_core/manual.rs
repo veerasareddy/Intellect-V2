@@ -511,7 +511,7 @@ impl Core {
             config: version,
             ticket: ticket.clone(),
         };
-        let records = (self.can_record(), self.has_failed);
+        let records = self.records();
         let (world, seats) = (&self.world, &mut self.seats);
         let judged = world.lend(Action::ManualEntry, |sources| {
             RiskAuthority.judge(asked, book, now, seats, sources)
@@ -708,7 +708,7 @@ impl Core {
     ) -> Result<Option<Result<(), Refusal>>, Fault> {
         let refused = |reason| Ok(Some(Err(Refusal::Because(reason))));
         let now = self.now();
-        let records = (self.can_record(), self.has_failed);
+        let records = self.records();
         let cannot_record = self.cannot_record();
         let (world, seats) = (&self.world, &mut self.seats);
         let seat = seats

@@ -137,10 +137,15 @@ impl Bench {
     }
 
     fn says(&self, late_fills: u64, over: Option<i128>) {
+        self.says_all(late_fills, over, Duration::ZERO);
+    }
+
+    fn says_all(&self, late_fills: u64, over: Option<i128>, without_cover: Duration) {
         self.core.says(Observed {
             at: self.clock.mono_ns(),
             late_fills,
             over_capital: over.map(|micros| Money::from_micros(micros, CurrencyCode::Usd)),
+            without_cover,
         });
     }
 
@@ -188,7 +193,7 @@ fn an_engine_with_nothing_wrong_breaks_nothing_and_calls_nothing_healthy_that_it
     let mut bench = Bench::new("healthy");
     bench.says(0, Some(0));
     let found = bench.looks();
-    assert_eq!(found.len(), 20);
+    assert_eq!(found.len(), 21);
     let not_on_target = found
         .iter()
         .filter(|it| it["reading"]["level"] != "ON_TARGET");
@@ -354,12 +359,30 @@ fn req_a_022_a_core_that_is_silent_is_a_fault_and_never_healthy() {
 }
 
 #[test]
-fn req_a_022_without_a_core_its_two_rows_have_no_value_and_are_no_fault() {
+fn req_a_022_without_a_core_its_rows_have_no_value_and_are_no_fault() {
     let mut bench = Bench::new("no-core");
     bench.health.parts.core = None;
-    assert_eq!(bench.looks().len(), 20);
-    for of in [&LATE_FILLS, &OVER_CAPITAL] {
+    assert_eq!(bench.looks().len(), 21);
+    for of in [&LATE_FILLS, &OVER_CAPITAL, &WITHOUT_COVER] {
         assert_eq!(bench.level(of), "NOT_MEASURED");
+    }
+    assert_eq!(bench.told(), [""; 0]);
+}
+
+/// The limit is passed and not only reached. The owner hears of it from the net itself (13 §6).
+#[test]
+fn req_a_022_a_position_without_cover_is_a_warning_at_once_and_critical_above_two_seconds() {
+    let mut bench = Bench::new("without-cover");
+    let limit = Duration::from_secs(2);
+    let nanosecond = Duration::from_nanos(1);
+    for (time, level) in [
+        (Duration::ZERO, "ON_TARGET"),
+        (nanosecond, "WARNING"),
+        (limit, "WARNING"),
+        (limit + nanosecond, "CRITICAL"),
+    ] {
+        bench.says_all(0, Some(0), time);
+        assert_eq!(bench.level(&WITHOUT_COVER), level, "{time:?}");
     }
     assert_eq!(bench.told(), [""; 0]);
 }

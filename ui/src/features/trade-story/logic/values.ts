@@ -3,6 +3,7 @@
 import type { Amount } from '@/contract/types'
 import { dateWritten, percentWritten, written } from '@/shared/decimal'
 import { etClock } from '@/shared/etTime'
+import { priceNumber } from '@/shared/figures'
 import { formatMoney, minorUnits } from '@/shared/money'
 import { formatDelta } from './delta'
 import { accountWords, spoken, venueName } from './names'
@@ -20,8 +21,7 @@ const INSTANT = 1e17
 /** The words the engine writes where a price would stand: a market order has no price. */
 const PRICE_WORDS: Readonly<Record<string, string>> = { MKT: 'Market' }
 
-/** The number of a price, or null where the engine wrote a word or nothing. Every price is read here, so none becomes NaN. */
-export const priceNumber = (text: string | null): number | null => (text === null || !/^-?\d+(\.\d+)?$/.test(text) ? null : Number(text))
+export { priceNumber }
 
 /** How many decimals the engine's text has that say something: none of them is rounded away. */
 const decimals = (text: string, least: number): number => Math.max(least, (text.split('.')[1] ?? '').replace(/0+$/, '').length)

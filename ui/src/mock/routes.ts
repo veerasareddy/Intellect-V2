@@ -1,7 +1,6 @@
 // UI REST endpoints answered from the V2 mock engine. Reads come from adapter.ts; actions call the
 // V2 engine's own commands, so every rule (preflight, protection, ledger, wealth) is the V2 one.
 import * as A from './adapter'
-import { analyticsWire } from './analytics'
 import { portfolioWire } from './portfolio'
 import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
@@ -10,7 +9,6 @@ import { handleSpreads } from './spreadCommands'
 import { handleSettings } from './settingsCommands'
 import { handleStudio } from './studioCommands'
 import { handleWealth } from './wealthCommands'
-import { studyWire } from './tradeStudy'
 import { EXPIRY } from '@engine/market'
 import healthFull from './fixtures/health_full.json'
 import configInstruments from './fixtures/config_instruments.json'
@@ -19,7 +17,6 @@ import flowHistory from './fixtures/flow_ES_history.json'
 export interface MockResponse { status?: number; body: unknown }
 type Body = Record<string, unknown> | undefined
 const ok = (body: unknown): MockResponse => ({ body })
-const fail = (status: number, message: string): MockResponse => ({ status, body: { detail: { status: 'rejected', message }, message } })
 
 /** Layout fixtures (scrubbed, no account data). Freshen every timestamp so the UI freshness checks pass. */
 function fresh<T>(v: T): T {
@@ -55,14 +52,9 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   // ── spreads ──
   // ── portfolio, wealth, trades ──
   if (GET && path === '/api/portfolio') return ok(portfolioWire())
-  if (GET && path === '/api/analytics') return ok(analyticsWire(q.get('range'), q.get('book')))
   if (GET && path === '/api/positions') return ok(positionsWire())
   const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
-  if (GET && path.startsWith('/api/trades/') && path.endsWith('/study')) {
-    const study = studyWire(decodeURIComponent(path.slice('/api/trades/'.length, -'/study'.length)))
-    return study ? ok(study) : fail(404, 'No such trade')
-  }
   // ── config (read-only on the mock; the manifest-generated Config replaces it, 28 A12) ──
   return undefined
 }

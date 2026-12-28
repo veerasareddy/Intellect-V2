@@ -95,3 +95,6 @@ engine, Sonnet builds the UI and the Tauri shell, GPT Astra proposes research hy
 plans, Fable audits and plans, and Veera approves scope, architecture, strategies and live use.
 Every milestone task list and every exit report is reviewed by a model that did not write it
 before the owner signs (ADR-0036).
+
+**The size is part of the exit report (ADR-0059):** the lines of product code and of tests for each crate, beside those of
+the milestone before, and the reason where a crate grew.

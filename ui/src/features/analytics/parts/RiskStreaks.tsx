@@ -1,21 +1,33 @@
-import type { Analytics } from '@/data/analytics'
+import type { StatsSummary } from '@/contract/types'
+import { written } from '@/shared/decimal'
+import { amountSign, amountText, fallText, toneOfSign } from '@/shared/figures'
 import { KeyValueRow } from '@/shared/KeyValueRow'
 import { Panel } from '@/shared/Panel'
-import { money, ratio } from '../logic/format'
+
 const trades = (n: number): string => `${String(n)} ${n === 1 ? 'trade' : 'trades'}`
+
+type Line = readonly [label: string, tone: 'good' | 'bad' | 'muted', value: string]
+
+function lines(s: StatsSummary): readonly Line[] {
+  return [
+    ['Longest win streak', 'good', trades(s.win_streak)],
+    ['Longest loss streak', s.loss_streak > 0 ? 'bad' : 'muted', trades(s.loss_streak)],
+    ['Deepest fall', amountSign(s.max_drawdown) !== 0 ? 'bad' : 'muted', fallText(s.max_drawdown)],
+    ['Now below peak', 'muted', amountSign(s.from_peak) === 0 ? 'at its peak' : amountText(s.from_peak, false)],
+    ['Best trade', toneOfSign(amountSign(s.best)), amountText(s.best)],
+    ['Worst trade', toneOfSign(amountSign(s.worst)), amountText(s.worst)],
+    ['Reward to risk', 'muted', written(s.risk_reward)],
+  ]
+}
+
+const LABELS = ['Longest win streak', 'Longest loss streak', 'Deepest fall', 'Now below peak', 'Best trade', 'Worst trade', 'Reward to risk'] as const
+
 /** The best and worst of it: streaks, the deepest fall, the best and worst trade, and the reward against the risk. */
-export function RiskStreaks({ data }: { data: Analytics }) {
-  const s = data.summary
-  const c = data.currency
+export function RiskStreaks({ summary }: { summary: StatsSummary | null }) {
+  const shown: readonly Line[] = summary === null ? LABELS.map((label) => [label, 'muted', '—']) : lines(summary)
   return (
     <Panel title="Risk and streaks">
-      <KeyValueRow label="Longest win streak" tone="good">{trades(s.max_win_streak)}</KeyValueRow>
-      <KeyValueRow label="Longest loss streak" tone={s.max_loss_streak > 0 ? 'bad' : 'muted'}>{trades(s.max_loss_streak)}</KeyValueRow>
-      <KeyValueRow label="Deepest fall" tone={s.max_drawdown > 0 ? 'bad' : 'muted'}>{s.trades === 0 ? '—' : money(-s.max_drawdown, c)}</KeyValueRow>
-      <KeyValueRow label="Now below peak" tone="muted">{s.trades === 0 ? '—' : s.from_peak === 0 ? 'at its peak' : money(s.from_peak, c)}</KeyValueRow>
-      <KeyValueRow label="Best trade" tone="good">{money(s.best, c, { sign: true })}</KeyValueRow>
-      <KeyValueRow label="Worst trade" tone="bad">{money(s.worst, c, { sign: true })}</KeyValueRow>
-      <KeyValueRow label="Reward to risk" tone="muted">{ratio(s.risk_reward)}</KeyValueRow>
+      {shown.map(([label, tone, value]) => <KeyValueRow key={label} label={label} tone={tone}>{value}</KeyValueRow>)}
     </Panel>
   )
 }
