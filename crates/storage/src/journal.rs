@@ -19,6 +19,7 @@
 //! owner's Resume those that waited in memory (10 §2, "Emergency log").
 
 mod hang;
+mod progress;
 
 use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
@@ -28,6 +29,7 @@ use intellect_core::contract::AllocationId;
 use intellect_core::event::{Event, EventError, EventType, LinkedId, Record};
 use intellect_core::id::{EventId, IdError, IdempotencyKey, OrderId};
 use intellect_core::time::{MonoNs, TsNs};
+use progress::{End, Progress, State, locked};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
 use std::fmt;
@@ -37,7 +39,7 @@ use std::mem;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -381,105 +383,6 @@ impl<R> Drop for JournalWriter<R> {
             tracing::error!("the journal writer had failed: {error}");
         }
     }
-}
-
-/// What the thread has reached, for every other thread to read.
-struct Progress {
-    state: Mutex<State>,
-    changed: Condvar,
-}
-
-struct State {
-    durable_seq: u64,
-    /// `None` while the thread commits.
-    end: Option<End>,
-    /// A replay waits or runs.
-    replays: bool,
-    /// How many are done.
-    replayed: u64,
-    /// What was handed over does not come back in time (`hang`).
-    has_given_up: bool,
-    /// The `next_seq` that a shutdown has found.
-    next_at_end: Option<u64>,
-}
-
-impl State {
-    /// Whether the record with this `seq` is durable. `None` while that can still change.
-    fn stored(&self, seq: u64) -> Option<Result<(), JournalError>> {
-        if self.durable_seq >= seq {
-            return Some(Ok(()));
-        }
-        self.over().map(Err)
-    }
-}
-
-#[derive(Clone)]
-enum End {
-    Stopped,
-    Failed(Arc<rusqlite::Error>),
-    Panicked,
-}
-
-impl End {
-    fn error(&self) -> JournalError {
-        match self {
-            Self::Stopped => JournalError::Stopped,
-            Self::Failed(error) => JournalError::Commit(Arc::clone(error)),
-            Self::Panicked => JournalError::Panicked,
-        }
-    }
-}
-
-impl Progress {
-    fn new(durable_seq: u64) -> Self {
-        let state = State {
-            durable_seq,
-            end: None,
-            replays: false,
-            replayed: 0,
-            has_given_up: false,
-            next_at_end: None,
-        };
-        Self {
-            state: Mutex::new(state),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn change(&self, change: impl FnOnce(&mut State)) {
-        change(&mut locked(&self.state));
-        self.changed.notify_all();
-    }
-
-    fn wait_for<T>(&self, ready: impl Fn(&State) -> Option<T>) -> T {
-        let mut state = locked(&self.state);
-        loop {
-            if let Some(value) = ready(&state) {
-                return value;
-            }
-            let changed = self.changed.wait(state);
-            state = changed.unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    fn is_running(&self) -> bool {
-        let state = locked(&self.state);
-        state.over().is_none() && !state.replays
-    }
-
-    /// Why nothing more is taken. While the thread still commits and replays nothing, only a
-    /// shutdown is a reason.
-    fn refusal(&self) -> JournalError {
-        let state = locked(&self.state);
-        if state.replays && !state.has_given_up {
-            return JournalError::Replaying;
-        }
-        state.over().unwrap_or(JournalError::Stopped)
-    }
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What the thread stores for a record. The other calls tell what the thread does beside that: the
