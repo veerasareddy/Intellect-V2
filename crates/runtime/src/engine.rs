@@ -16,7 +16,7 @@ mod start;
 mod starting;
 
 use crate::boot::failed::Failed;
-use crate::boot::{BootError, before};
+use crate::boot::{BootError, before, findings};
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::definitions::{self, Definition, Definitions};
 use crate::failure;
@@ -62,7 +62,7 @@ use api::types::trading::{
     AssignExecution, Flatten, JournalEvent, LimitExit, RecentEvents, SetPolicy,
 };
 use intellect_core::event::{
-    Event, LinkedId, ModeChanged, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
+    Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
 use intellect_core::id::{
     CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId, SeededIds,
@@ -1342,6 +1342,8 @@ impl Records {
     ) -> Result<Self, StartError> {
         let (build, trial) = (starting.build.clone(), config_authority::try_stored);
         let updates = || starting.updates();
+        // Before anything opens the database (10 §4).
+        let aside = boot::log::set_aside(dir, &lock).map_err(StartError::Integrity)?;
         let is_new = update::open(dir, &lock, build.as_deref(), trial, &updates);
         let is_new = is_new.map_err(StartError::of_update)?;
         boot::definitions::check(dir).map_err(StartError::Integrity)?;
@@ -1373,10 +1375,9 @@ impl Records {
         ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
         let mut ids = SharedIds(Arc::new(Mutex::new(ids)));
         // Without an owner nothing can have been open, so that is no finding.
-        if let Some(last_record) = cut_off.filter(|_| install_id.is_some()) {
-            tracing::warn!("the run before this one was cut off");
-            let key = IdempotencyKey::of(format!("UNPLANNED STOP {durable}").as_bytes());
-            let event = Event::ModeChanged(ModeChanged::UnplannedStopFound { last_record });
+        let cut_off = cut_off.filter(|_| install_id.is_some());
+        let first = findings(&reader, durable, cut_off, aside).map_err(StartError::Modes)?;
+        for (key, event) in first {
             let recorded = record_system(&journal, &**clock, &mut ids, None, key, event);
             recorded.map_err(StartError::Build)?;
         }
@@ -2093,7 +2094,9 @@ pub(crate) mod tests {
     use crate::player::{Begin, Session};
     use crate::publisher::MESSAGES;
     use api::types::market::PlayedWith;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, VenueStateChanged};
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, ModeChanged, VenueStateChanged,
+    };
     use intellect_core::reason::Kind;
     use intellect_core::scope::VenueId;
     use intellect_core::time::VirtualClock;

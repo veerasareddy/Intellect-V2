@@ -1,8 +1,14 @@
-//! A start that fails, and one behind an end that nobody had planned (04 §6, 10 §2).
+//! A start that fails, one behind an end that nobody had planned (04 §6, 10 §2), and one that finds
+//! a damaged log of the database (10 §4, scenario 116).
 
 use super::*;
 use crate::owner::store::SecretStore;
-use storage::sql_for_tests::hold;
+use std::fs::File;
+use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
+use storage::boot::log::set_aside;
+use storage::instance::InstanceLock;
+use storage::sql_for_tests::{hold, keep_log};
 
 pub const PASSWORD: &str = "correct horse battery";
 const HALTED: &str = "HALTED_RESUME_REQUIRED";
@@ -465,4 +471,242 @@ fn a_mark_that_the_run_outlives_hides_no_crash() {
     let engine = install.start().unwrap();
     assert_eq!(install.findings().len(), 1);
     the_one(&alerts(&engine), UNPLANNED_STOP);
+}
+
+const LOG_SET_ASIDE: &str = "engine.journal.log_set_aside.v1";
+
+impl Install {
+    /// A run that changes a setting and ends as a process that is killed: its newest records are in
+    /// the log alone. Returns the log.
+    fn is_killed(&self, n: u32, keep: i64) -> Vec<u8> {
+        let kept = keep_log(&self.temp.0).unwrap();
+        let engine = self.start().unwrap();
+        change(&engine, n, keep);
+        engine.shutdown().unwrap();
+        kept.close().unwrap();
+        let log = fs::read(self.log()).unwrap();
+        assert!(log.len() > 32);
+        log
+    }
+
+    fn log(&self) -> PathBuf {
+        let mut log = self.temp.0.intellect_db().into_os_string();
+        log.push("-wal");
+        log.into()
+    }
+
+    /// The names of the files that were put aside.
+    fn aside(&self) -> Vec<String> {
+        let names = fs::read_dir(self.temp.0.path()).unwrap();
+        let names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names
+            .filter(|it| it.starts_with("intellect-log_set-aside_"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// What the records of the logs that were put aside name.
+    fn set_aside(&self) -> Vec<Option<String>> {
+        let records = self.temp.journal().into_iter();
+        let named = records.filter_map(|it| match it.event {
+            Event::ModeChanged(ModeChanged::LogSetAside { file }) => Some(file),
+            _ => None,
+        });
+        named.collect()
+    }
+}
+
+/// One byte of the middle frame of this round of the log is wrong.
+fn in_the_middle(log: &mut [u8]) {
+    let page = usize::try_from(u32::from_be_bytes(log[8..12].try_into().unwrap())).unwrap();
+    let frames = log[32..].chunks(page + 24);
+    let of_this_round = frames.take_while(|it| it.len() > 16 && it[8..16] == log[16..24]);
+    let middle = of_this_round.count() / 2;
+    log[32 + middle * (page + 24) + 24 + 100] ^= 1;
+}
+
+fn is_halted_by_the_data(engine: &Engine) {
+    let halted = safety(engine);
+    assert_eq!(halted["state"], "HALTED", "{halted}");
+    assert_eq!(halted["halt"]["cause"], "database_integrity", "{halted}");
+}
+
+/// Scenario 116: the log lies beside the database byte for byte, the start goes on and is halted.
+/// A stop and an exit run, no entry goes before the Resume, also after a second restart, and the
+/// Resume is accepted. A whole log gives neither a file nor a record.
+#[test]
+fn scenario_116_a_damaged_log_is_put_aside_and_no_entry_goes_before_the_resume() {
+    let install = Install::new("scenario-116");
+    install.is_killed(0x42, 16);
+    let engine = install.start().unwrap();
+    assert_ne!(safety(&engine)["state"], "HALTED");
+    assert!(alerts(&engine).iter().all(|(key, _)| key != LOG_SET_ASIDE));
+    engine.shutdown().unwrap();
+    assert_eq!((install.aside(), install.set_aside()), (vec![], vec![]));
+
+    let mut log = install.is_killed(0x44, 17);
+    in_the_middle(&mut log);
+    fs::write(install.log(), &log).unwrap();
+    let engine = install.start().unwrap();
+    let aside = install.aside();
+    let [name] = &aside[..] else {
+        panic!("{aside:?}");
+    };
+    assert!(fs::read(install.temp.0.path().join(name)).unwrap() == log);
+    assert_eq!(install.set_aside(), [Some(name.clone())]);
+    is_halted_by_the_data(&engine);
+    assert!(engine.modes.has_finished_its_start());
+    let entries = [
+        Action::AutomatedEntry,
+        Action::ManualEntry,
+        Action::AddToEntry,
+    ];
+    for action in entries {
+        let refused = engine.modes.permits(action).unwrap_err();
+        assert_eq!(refused.code.to_string(), HALTED, "{action:?}");
+    }
+    for action in [
+        Action::RiskReducingExit,
+        Action::ProtectiveExit,
+        Action::Flatten,
+    ] {
+        assert_eq!(engine.modes.permits(action), Ok(()), "{action:?}");
+    }
+    let alerts = alerts(&engine);
+    let told = the_one(&alerts, LOG_SET_ASIDE);
+    for part in [
+        "could not be read whole",
+        "a kill switch, a halt or a lowered limit",
+        "until you press Resume",
+        "engage the kill switch first",
+        &format!("as {name}. Keep that file"),
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    the_one(&alerts, "safety.halted.v1");
+    engine.shutdown().unwrap();
+
+    // The writer emptied the log, so nothing of the old damage is left.
+    let engine = install.start().unwrap();
+    is_halted_by_the_data(&engine);
+    assert_eq!(install.aside(), [name.as_str()]);
+    assert_eq!(install.set_aside(), [Some(name.clone())]);
+    assert_eq!(
+        resume(&engine, 0x50, PASSWORD),
+        json!({"command_id": id(0x50)})
+    );
+    assert_ne!(safety(&engine)["state"], "HALTED");
+    // No venue is linked, so the platform is not READY, and the halt is no reason any more.
+    for action in entries {
+        let refused = engine.modes.permits(action).err();
+        assert_ne!(
+            refused.map(|it| it.code.to_string()).as_deref(),
+            Some(HALTED)
+        );
+    }
+    engine.shutdown().unwrap();
+    let engine = install.start().unwrap();
+    assert_ne!(safety(&engine)["state"], "HALTED");
+    assert_eq!(install.set_aside().len(), 1);
+}
+
+/// Scenario 116: the process was killed after the copy and before the record. The next start says
+/// it once, and makes no second file.
+#[test]
+fn scenario_116_a_start_killed_after_the_copy_leaves_the_record_to_the_next() {
+    let install = Install::new("scenario-116-killed");
+    let mut log = install.is_killed(0x42, 16);
+    log[20] ^= 1;
+    fs::write(install.log(), &log).unwrap();
+    let lock = InstanceLock::take(&install.temp.0).unwrap();
+    let found = set_aside(&install.temp.0, &lock).unwrap();
+    drop(lock);
+    let [name] = &found.files[..] else {
+        panic!("{:?}", found.files);
+    };
+    let engine = install.start().unwrap();
+    is_halted_by_the_data(&engine);
+    assert_eq!(install.aside(), [name.as_str()]);
+    assert_eq!(install.set_aside(), [Some(name.clone())]);
+    let told = alerts(&engine);
+    assert!(the_one(&told, LOG_SET_ASIDE).contains(name.as_str()));
+}
+
+/// Scenario 116: the copy cannot be written. The start goes on in the same way, with its record,
+/// no part of a file stays, and the alert says that the rest of the log is lost.
+#[test]
+fn scenario_116_a_log_that_cannot_be_put_aside_is_said_and_the_start_goes_on() {
+    let install = Install::new("scenario-116-full");
+    let mut log = install.is_killed(0x42, 16);
+    log[20] ^= 1;
+    fs::write(install.log(), &log).unwrap();
+    let time = UNIX_EPOCH + Duration::new(1_798_296_843, 123_456_700);
+    let file = File::options().write(true).open(install.log()).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    let name = "intellect-log_set-aside_2026-12-26T14-54-03.123456700Z.partial";
+    let part = install.temp.0.path().join(name);
+    fs::create_dir(&part).unwrap();
+    let engine = install.start().unwrap();
+    is_halted_by_the_data(&engine);
+    assert!(engine.modes.has_finished_its_start());
+    assert_eq!(install.set_aside(), [None]);
+    assert_eq!(install.aside(), [name]);
+    let told = alerts(&engine);
+    let told = the_one(&told, LOG_SET_ASIDE);
+    assert!(told.contains("could not be put aside, so what it held behind the damage is lost"));
+    engine.shutdown().unwrap();
+    fs::remove_dir(&part).unwrap();
+    // The log is whole again, and nothing more is said.
+    let engine = install.start().unwrap();
+    is_halted_by_the_data(&engine);
+    assert_eq!((install.aside(), install.set_aside()), (vec![], vec![None]));
+}
+
+/// Scenario 116 (ADR-0057): a log that cannot be read at all is a failed start. Here the data
+/// directory cannot be listed, so nobody knows whether a copy was put aside before.
+#[test]
+#[cfg(unix)]
+fn scenario_116_a_log_that_cannot_be_read_is_a_failed_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let install = Install::new("scenario-116-unread");
+    let folder = install.temp.0.path();
+    let before = install.content();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+    let engine = install.start();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let engine = engine.unwrap();
+    is_halted_by_the_data(&engine);
+    let told = alerts(&engine);
+    let told = the_one(&told, "safety.halted.v1");
+    assert!(
+        told.contains("the log of the database cannot be read"),
+        "{told}"
+    );
+    assert!(told.contains("It knows no position"), "{told}");
+    engine.shutdown().unwrap();
+    assert_eq!(install.content(), before);
+    assert_eq!(install.set_aside(), []);
+}
+
+/// SQLite cannot read the database without its log either, so not even the owner is known, and no
+/// engine starts (04 §6, 25 §7). Every file stays as it was.
+#[test]
+fn a_log_that_nobody_can_read_starts_no_engine_and_is_named() {
+    let install = Install::new("unread-log");
+    fs::create_dir(install.log()).unwrap();
+    let before = install.content();
+    let refused = install.start().err().unwrap();
+    assert!(matches!(
+        refused,
+        StartError::Integrity(IntegrityError::Log(_))
+    ));
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("the log of the database cannot be read"),
+        "{said}"
+    );
+    assert_eq!(install.content(), before);
+    assert!(install.log().is_dir());
 }
