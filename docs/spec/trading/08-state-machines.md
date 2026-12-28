@@ -644,12 +644,12 @@ The diagram shows the usual paths. The table is complete.
 |---|---|---|---|
 | — or DONE | A stop exit is decided: a shield exit or the liquidation window (13 §5d), and the contract's session is open | CLEARING, next step RUNG0, first round | T-FSM-273 |
 | —, DONE, ROUND_PAUSE, OWNER_ORDER or ENDED; or CLEARING or HELD when their next step is OWNER_ORDER | The owner orders an exit through the ladder (`positions.flatten`, `positions.flatten_all`), under any policy; or such an exit is taken up again after a restart (13 §5c) | CLEARING, next step RUNG0, a new round; a HELD ladder stays HELD with that next step | T-FSM-290 |
-| CLEARING | No sell can still fill, the next step is a rung, and a fresh bid gives a valid rung price | RUNG0, RUNG1, RUNG2 or RUNG3, whichever is next: LMT at bid − 2 ticks for the quantity left or the room, never above the rung before it | T-FSM-068 |
-| CLEARING | No sell can still fill, the next step is a rung, and there is no fresh bid or no valid rung price | MKT immediately, reason named (`LADDER_SKIPPED:*`) | T-FSM-069 |
+| CLEARING | No sell can still fill, the next step is a rung, and a qualified bid (13 §5, ADR-0060) gives a valid rung price | RUNG0, RUNG1, RUNG2 or RUNG3, whichever is next: LMT at bid − 2 ticks for the quantity left or the room, never above the rung before it | T-FSM-068 |
+| CLEARING | No sell can still fill, the next step is a rung, and there is no qualified bid or no valid rung price | MKT immediately, reason named (`LADDER_SKIPPED:*`) | T-FSM-069 |
 | CLEARING | No sell can still fill, and the next step is the market order | MKT: a market order for the quantity left or the room | T-FSM-274 |
 | CLEARING | No sell can still fill, quantity is left, the next step is the pause, and no order of this round was rejected with a permanent code | ROUND_PAUSE; CRITICAL `position.exit_not_closed` from the first round on | T-FSM-275 |
 | CLEARING | No sell can still fill, and the next step is the owner's own order | OWNER_ORDER: the owner's order is created, for the quantity left or the room | T-FSM-276 |
-| RUNG0 | 1 s elapsed, quantity left | RUNG1, from the fresh bid − 2 ticks, never upward. **A lower price:** in place where `replace_mode` is ATOMIC_AMEND and the order works without an unsettled change; otherwise CLEARING, next step RUNG1. **A price that is not lower:** a working order stays as it is, and only the step advances. **No fresh bid or no valid price:** CLEARING, next step RUNG1, which then goes to the market order at once | T-FSM-070 |
+| RUNG0 | 1 s elapsed, quantity left | RUNG1, from the qualified bid − 2 ticks, never upward. **A lower price:** in place where `replace_mode` is ATOMIC_AMEND and the order works without an unsettled change; otherwise CLEARING, next step RUNG1. **A price that is not lower:** a working order stays as it is, and only the step advances. **No qualified bid or no valid price:** CLEARING, next step RUNG1, which then goes to the market order at once | T-FSM-070 |
 | RUNG1 | 1 s elapsed, quantity left | RUNG2 in the same way, or CLEARING, next step RUNG2 | T-FSM-071 |
 | RUNG2 | 1 s elapsed, quantity left | RUNG3 in the same way, or CLEARING, next step RUNG3 | T-FSM-072 |
 | RUNG3 | 1 s elapsed, quantity left | CLEARING, next step MKT | T-FSM-073 |
@@ -778,8 +778,8 @@ READY blocks entries on that venue only, which is the safety state DEGRADED with
 |---|---|---|---|
 | — | Subscription started | WARMING | T-FSM-085 |
 | WARMING | First valid quote and chain snapshot | LIVE | T-FSM-086 |
-| WARMING, LIVE or RECOVERING | No data > 15 s (unchanged-but-live keepalive counts as data) | STALE + re-subscribe | T-FSM-087 |
-| STALE | No data > 60 s | DOWN + alert `marketdata.stale` | T-FSM-088 |
+| WARMING, LIVE or RECOVERING | No data > 15 s (unchanged-but-live keepalive counts as data) | STALE + re-subscribe + alert `marketdata.stale` (ADR-0060) | T-FSM-087 |
+| STALE | No data > 60 s | DOWN; the alert `marketdata.stale` stays open (ADR-0060) | T-FSM-088 |
 | STALE or DOWN | Data resumes | RECOVERING | T-FSM-089 |
 | RECOVERING | 3 consecutive valid updates; for a feed that was never LIVE also the first valid quote and the chain snapshot | LIVE + alert `marketdata.recovered` | T-FSM-090 |
 | any | The market thread has ended, or its heartbeat is older than `market.feed_down_s` (04 §7a, ADR-0053) | DOWN, every instrument at once + alert `marketdata.stale` | T-FSM-363 |

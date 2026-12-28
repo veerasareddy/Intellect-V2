@@ -141,8 +141,8 @@ the current epoch. An unchanged quote stays qualified only while the feed confir
 that subscription (heartbeat, or other contracts on the same connection updating); an unchanged
 quote with no liveness evidence is not called stale, it is called `UNCONFIRMED`.
 
-Uses: entry gate, preflight PASS, sizing price, every stop-ladder rung (a rung with no
-qualified bid goes to MKT, named, 13 §5). UI render throttling (10/s coalescing) applies only
+Uses: entry gate, preflight PASS, sizing price, every stop-ladder rung, of which only the bid side is judged (a rung with no
+qualified bid goes to MKT, named, 13 §5, ADR-0060). UI render throttling (10/s coalescing) applies only
 to display and never to these checks.
 
 ## 4. Bars

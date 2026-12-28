@@ -73,6 +73,7 @@ carries a dated note at its top.
 | [0057](0057-what-shields-settings-studio-and-log-found.md) | What the shields, the settings, the Studio and the log found | Accepted; freeze renewed (D-78) |
 | [0058](0058-what-emergency-log-alerts-and-served-trades-found.md) | What the emergency log, the alerts and the served trades found | Accepted; freeze renewed (D-78) |
 | [0059](0059-the-engine-stays-small.md) | The engine stays small: every line earns its place, and a machine checks the size | Accepted; freeze renewed (D-80) |
+| [0060](0060-what-the-rest-of-m1-needs.md) | What the rest of M1 needs: the owner's answers, the simulator as a venue, and the places the last packages found | Proposed; waits for the owner |
 
 ## 2. Owner decision register
 
