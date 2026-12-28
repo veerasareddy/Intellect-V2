@@ -13,6 +13,7 @@ use intellect_core::reason::Reason;
 use intellect_core::time::MonoNs;
 use intellect_core::trading_types::OrderPurpose;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::mem;
 use std::sync::mpsc::{SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -347,6 +348,15 @@ impl Failure {
             Err(_) => self.pauses(now),
         }
         ids
+    }
+
+    /// The emergency log does not answer in time, so every open append counts as failed. Gives what
+    /// they bring. A Resume that waits for the file ends with `no`.
+    pub fn gives_up(&mut self, no: Reason) -> Vec<EventId> {
+        if !self.commits() {
+            self.goes_on(no);
+        }
+        mem::take(&mut self.open).into_values().flatten().collect()
     }
 
     // The owner's Resume (08 T-FSM-299, T-FSM-300).

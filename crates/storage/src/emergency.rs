@@ -46,10 +46,10 @@ enum Job {
 
 #[derive(Default)]
 struct State {
-    /// The number of the last append that was handed over.
-    last: u64,
-    /// Appends without an answer.
-    outstanding: u64,
+    /// Appends and reads so far, and how many of them have an answer. The first is also the number of
+    /// the last one.
+    asked: u64,
+    answered: u64,
     /// The caller waits no longer for one of them.
     is_overdue: bool,
     holds_records: bool,
@@ -107,23 +107,31 @@ impl EmergencyWriter {
         if state.is_overdue {
             return Err(NotTaken::Overdue);
         }
-        let number = state.last + 1;
+        let number = state.asked + 1;
         self.send(Job::Append(number, records))?;
-        state.last = number;
-        state.outstanding += 1;
+        state.asked = number;
         Ok(number)
     }
 
-    /// The caller has waited too long for an answer (`journal.hang_limit_ms`) and has withdrawn what
-    /// depends on it. Nothing more is taken until every append has its answer.
-    pub fn give_up(&self) {
+    /// Somebody has waited too long for an answer (`journal.hang_limit_ms`), and what depends on it
+    /// is withdrawn. No append is taken until every answer is there. `false`: nothing is new.
+    pub fn give_up(&self) -> bool {
         let mut state = locked(&self.state);
-        state.is_overdue = state.outstanding > 0;
+        let is_new = !state.is_overdue && state.asked > state.answered;
+        state.is_overdue |= is_new;
+        is_new
     }
 
-    /// Whether an append has no answer yet. Then there is no Resume (08 T-FSM-299).
+    /// How many appends and reads were asked for, and how many have an answer.
+    pub fn awaited(&self) -> (u64, u64) {
+        let state = locked(&self.state);
+        (state.asked, state.answered)
+    }
+
+    /// Whether an append or a read has no answer yet. Then there is no Resume (08 T-FSM-299).
     pub fn is_outstanding(&self) -> bool {
-        locked(&self.state).outstanding > 0
+        let (asked, answered) = self.awaited();
+        asked > answered
     }
 
     /// Whether the file holds a record, or an append that failed may have left one. Then a Resume
@@ -134,7 +142,10 @@ impl EmergencyWriter {
 
     /// Reads the file again, for the owner's Resume.
     pub fn read(&self) -> Result<(), NotTaken> {
-        self.send(Job::Read)
+        let mut state = locked(&self.state);
+        self.send(Job::Read)?;
+        state.asked += 1;
+        Ok(())
     }
 
     /// Lays the file out anew. The proof says that its records are in the journal. A file with a
@@ -177,6 +188,7 @@ impl<D: Disk, T: Fn(Told)> Writer<D, T> {
                 }
                 Job::Read => {
                     let found = self.read();
+                    self.answered();
                     self.tell(Told::Found(found));
                 }
                 Job::Reset => self.lay_out(),
@@ -203,8 +215,8 @@ impl<D: Disk, T: Fn(Told)> Writer<D, T> {
     /// Before the answer is told, so that whoever hears it can hand over again.
     fn answered(&self) {
         let mut state = locked(&self.state);
-        state.outstanding -= 1;
-        state.is_overdue &= state.outstanding > 0;
+        state.answered += 1;
+        state.is_overdue &= state.asked > state.answered;
     }
 
     fn tell(&self, told: Told) {
@@ -282,7 +294,7 @@ fn takes_back(record: &Record, of: &Record) -> bool {
 pub enum NotTaken {
     /// The latch is in the append and is not its first record.
     LatchNotFirst,
-    /// An append that was given up has no answer yet.
+    /// What was given up has no answer yet.
     Overdue,
     /// The thread has ended.
     Stopped,

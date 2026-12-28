@@ -9,32 +9,33 @@
 //! An engine that plays a session is the same one with other records, another clock and a feed
 //! (`player`).
 
+mod opening;
 mod preview;
 mod settings;
+mod start;
 mod starting;
 
+use crate::boot::failed::Failed;
+use crate::boot::{BootError, before};
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::definitions::{self, Definition, Definitions};
 use crate::failure;
-use crate::health::{self, Health, ToHealth};
-use crate::log;
-use crate::market_loop::{self, Drive, Market, Threads, day, shown_time};
+use crate::health::ToHealth;
+use crate::market_loop::{Drive, Market, Threads, day, shown_time};
 use crate::mode_controller::{Action, ModeController, halted_by};
 use crate::notify::{self, Inbox, Notify, ToNotify};
 use crate::owner::recovery::{self, When};
 use crate::owner::session::SharedSession;
-use crate::owner::store::{SecretStore, StoreError};
+use crate::owner::store::StoreError;
 use crate::owner::{Owner, SecretError};
 use crate::owner_commands::OwnerCommands;
 use crate::player::desk::{OfRun, Running, Trading};
-use crate::player::{
-    self, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
-};
+use crate::player::{self, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED};
 use crate::preview::PreviewError;
 use crate::publisher::Publisher;
-use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
+use crate::stop::{self, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
-use crate::trades::{self, Newest, Shown, Sources, Trades};
+use crate::trades::{self, Trades};
 use crate::trading_core;
 use crate::trading_core::owner::Word;
 use api::contract_version::CONTRACT_VERSION;
@@ -61,7 +62,7 @@ use api::types::trading::{
     AssignExecution, Flatten, JournalEvent, LimitExit, RecentEvents, SetPolicy,
 };
 use intellect_core::event::{
-    Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
+    Event, LinkedId, ModeChanged, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
 use intellect_core::id::{
     CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId, SeededIds,
@@ -84,7 +85,7 @@ use storage::boot::update::{self, UpdateError};
 use storage::boot::{self, IntegrityError};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
-use storage::paths::{BUILD, COMMIT, build_name};
+use storage::paths::{BUILD, COMMIT};
 use storage::read::{ReadError, Reader};
 use trading::signal::plan::Capacity;
 use uuid::Uuid;
@@ -128,6 +129,10 @@ pub struct Engine {
     owner: Arc<Owner>,
     /// The session that is played, `None` after a normal start.
     loaded: Option<Loaded>,
+    /// Why the start did not finish, `None` when it did (04 §6).
+    failed: Option<Failed>,
+    /// The owner's own data directory.
+    data: PathBuf,
     control: Mutex<Control>,
     commands: OwnerCommands,
     previews: preview::Previews,
@@ -136,292 +141,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine on this data directory. After an error everything is closed again and
-    /// nothing stored was repaired or replaced.
-    pub fn start(
-        dir: &DataDir,
-        clock: Arc<dyn Clock>,
-        ids: Box<dyn IdSource>,
-        store: Arc<dyn SecretStore>,
-    ) -> Result<Self, StartError> {
-        Self::start_as(build_name(BUILD, COMMIT), dir, clock, ids, store)
-    }
-
-    /// The same for a host that has the lock already: the shell, whose window opens before the data
-    /// is checked (04 §6), and the start behind a Restart, which can be told to play a session. One
-    /// that cannot be played gives a normal start, and the topic `player` and the log say why
-    /// (33 §5). Until this has ended `starting` answers.
-    pub fn start_locked(
-        lock: InstanceLock,
-        starting: &Starting,
-        dir: &DataDir,
-        clock: Arc<dyn Clock>,
-        ids: Box<dyn IdSource>,
-        store: Arc<dyn SecretStore>,
-        restart: Restart,
-    ) -> Result<Self, StartError> {
-        let begin = match restart {
-            Restart::Normal => Begin::Normal(None),
-            Restart::NotLoaded(why) => {
-                let why = Refusal::read(&why).inspect_err(|error| {
-                    tracing::warn!("why the session is not loaded cannot be read: {error}");
-                });
-                Begin::Normal(why.ok())
-            }
-            // Before all else, so that a second start with the same arguments is a normal one.
-            Restart::Load(load) if !day::was_asked(dir.path(), &load, clock.ts_ns()) => {
-                // The owner has asked for nothing, so the page has nothing to say.
-                let why = "no Intellect that has just ended was asked for it";
-                not_loaded(&load.session, &why);
-                Begin::Normal(None)
-            }
-            Restart::Load(load) => match player::check(&load) {
-                Ok(session) => Begin::Play(load, session),
-                Err(refusal) => {
-                    not_loaded(&load.session, &refusal);
-                    Begin::Normal(Some(refusal))
-                }
-            },
-        };
-        Self::start_with(lock, starting, begin, dir, clock, ids, store)
-    }
-
-    /// The same as `start` as the build of this name.
-    pub(crate) fn start_as(
-        build: Option<String>,
-        dir: &DataDir,
-        clock: Arc<dyn Clock>,
-        ids: Box<dyn IdSource>,
-        store: Arc<dyn SecretStore>,
-    ) -> Result<Self, StartError> {
-        let lock = InstanceLock::take(dir).map_err(JournalError::Instance);
-        let lock = lock.map_err(StartError::of)?;
-        let (starting, begin) = (Starting::of(build), Begin::Normal(None));
-        Self::start_with(lock, &starting, begin, dir, clock, ids, store)
-    }
-
-    /// The owner's data directory stays locked while a session is played, and nothing in it is
-    /// opened then: the run has a directory, a clock and ids of its own. Only the sign-in is that
-    /// of the owner, on the clock of the computer.
-    pub(crate) fn start_with(
-        lock: InstanceLock,
-        starting: &Starting,
-        begin: Begin,
-        dir: &DataDir,
-        clock: Arc<dyn Clock>,
-        ids: Box<dyn IdSource>,
-        store: Arc<dyn SecretStore>,
-    ) -> Result<Self, StartError> {
-        log::mark(None);
-        day::clear(dir.path());
-        let registry = Arc::new(Registry::shipped().map_err(StartError::Registry)?);
-        let (jobs, queue) = sync_channel(REQUESTS);
-        let (to_notify, to_do) = ToNotify::new();
-        let (run, why) = match begin {
-            Begin::Normal(why) => (None, why),
-            Begin::Play(load, session) => {
-                let wakes = (&jobs, &to_notify);
-                match begin_run(load, session, dir, &lock, wakes, &clock, &registry) {
-                    Ok(run) => (Some(run), None),
-                    Err(error) => {
-                        log::mark(None);
-                        not_loaded(session.name, &error);
-                        (None, Some(error.shown(session.name)))
-                    }
-                }
-            }
-        };
-        let (records, parts, time, run, held) = match run {
-            Some((records, parts, prepared, bars, trading)) => {
-                let time = Arc::clone(&prepared.time) as Arc<dyn Clock>;
-                let held = (Arc::clone(&prepared.folder), lock);
-                (
-                    records,
-                    parts,
-                    time,
-                    Some((prepared, bars, trading)),
-                    Some(held),
-                )
-            }
-            None => {
-                let time = Arc::clone(&clock);
-                // No trading core runs yet (M1-50).
-                let wake = (&jobs, &to_notify, trading_core::ToCore::default());
-                let records = Records::open(lock, dir, starting, &time, ids, wake, Vec::new())?;
-                let parts = Parts::start(&records, dir, &time, &clock, &registry, false)?;
-                (records, parts, time, None, None)
-            }
-        };
-        let Parts {
-            session,
-            modes,
-            definitions,
-            mut notify,
-            tables,
-        } = parts;
-        notify.core = run.as_ref().map(|(.., trades)| trades.to_core());
-        let notify = Notify::begin(notify, &to_notify).map_err(StartError::Alerts)?;
-        let loaded = run.as_ref().map(|(prepared, ..)| prepared.loaded.clone());
-        let of_run = run.as_ref().and_then(|(prepared, ..)| prepared.install_id);
-        let install_id = of_run.or(records.install_id);
-        let in_force = records.authority.in_force();
-        let state = match install_id {
-            Some(_) => OwnerState::Present,
-            None => OwnerState::None,
-        };
-        let journal = Arc::clone(&records.journal);
-        let to_core = ToThread::new(jobs);
-        let (to_health, health_jobs) = health::way();
-        let observes = (Arc::clone(&journal), Arc::clone(&time), modes.clone());
-        let left = Left::default();
-        let of_trading = run.as_ref().map(|(.., trades)| trades.to_core());
-        let seen = Newest::default();
-        let of_trades = Sources {
-            reader: open_reader(run.as_ref().map_or(dir, |(prepared, ..)| &prepared.dir))?,
-            journal: Arc::clone(&journal),
-            registry: Arc::clone(&registry),
-            clock: Arc::clone(&time),
-            modes: modes.clone(),
-            session: session.clone(),
-            view: of_trading.as_ref().map(trading_core::ToCore::view),
-            in_force: in_force.clone(),
-            market: seen.clone(),
-            core: to_core.clone(),
-            labels: definitions.labels(),
-        };
-        let commands = OwnerCommands::new(of_trading.clone(), modes.clone());
-        let stop = Arc::new(PlannedStop::new(Around {
-            modes: modes.clone(),
-            registry: Arc::clone(&registry),
-            time: Arc::clone(&time),
-            clock: Arc::clone(&clock),
-            core: of_trading.clone(),
-            is_played: loaded.is_some(),
-            leaves_for: leaves_for(to_core.clone(), dir.path().to_owned(), Arc::clone(&left)),
-            stays: stays(dir.path().to_owned(), Arc::clone(&left)),
-        }));
-        let core = Core {
-            modes: modes.clone(),
-            authority: records.authority,
-            studio: Studio::new(definitions, Arc::clone(&registry)),
-            reader: records.reader,
-            journal: records.journal,
-            clock: time,
-            ids: records.ids,
-            registry: Arc::clone(&registry),
-            owner: OwnerStatus {
-                state,
-                earlier_install: false,
-            },
-            session: session.clone(),
-            config: Publisher::new(Topic::Config.to_string()),
-            studio_topic: Publisher::new(Topic::Studio.to_string()),
-            events: Publisher::new(Topic::Events.to_string()),
-            said: 0,
-            next_subscriber: 0,
-            notify: to_notify.clone(),
-        };
-        // Before the core: these threads end by themselves, and those of a run with `trading`, so
-        // everything is closed when the core does not start.
-        let mut trading = None;
-        let run = match run {
-            Some((prepared, bars, trades)) => {
-                let (reader, running) = trades.start().map_err(StartError::Thread)?;
-                trading = Some(running);
-                Some((
-                    prepared,
-                    bars,
-                    journal,
-                    Box::new(Shown::to(reader, &seen)) as Box<_>,
-                    Some(modes.clone()),
-                ))
-            }
-            None => None,
-        };
-        let (now, of_market) = (Arc::clone(&clock), session.clone());
-        let of_days = Arc::clone(&registry);
-        let market = market_loop::start(run, why, of_days, now, in_force, of_market);
-        let (market, market_threads) = market.map_err(StartError::Thread)?;
-        let thread = thread::Builder::new()
-            .name("engine-core".to_owned())
-            .spawn(move || core.work(&queue))
-            .map_err(StartError::Thread)?;
-        let core = (to_core.clone(), thread);
-        let (trades, trades_thread) = trades::start(of_trades).map_err(StartError::Thread)?;
-        let end_trades = trades.clone();
-        let notifies = notify.start(to_do).map_err(StartError::Thread)?;
-        let alerts = (to_notify.clone(), notifies);
-        let (journal, time, of_modes) = observes;
-        let health = Health::new(health::Parts {
-            journal,
-            reader: tables,
-            modes: of_modes,
-            core: of_trading,
-            market: market.clone(),
-            notify: to_notify.clone(),
-            session: session.clone(),
-            clock: Arc::clone(&clock),
-            time,
-            is_played: loaded.is_some(),
-            registry: Arc::clone(&registry),
-            data: dir.path().to_owned(),
-        });
-        let health = health.start(health_jobs).map_err(StartError::Thread)?;
-        let ends_health = to_health.clone();
-        let ended = (market.clone(), market_threads);
-        let stop_ends = Arc::clone(&stop);
-        let stop_thread = stop.start().map_err(StartError::Thread)?;
-        let offers_codes = loaded.is_none();
-        let (owner, words) =
-            Owner::new(to_core.clone(), clock, store, dir, install_id, offers_codes);
-        let engine = Self {
-            owner: Arc::new(owner),
-            core: to_core,
-            market,
-            trades,
-            health: to_health,
-            notify: to_notify,
-            modes,
-            session,
-            registry,
-            end: Arc::new(LazyLock::new(Box::new(move || {
-                ended.1.wait_for_no_commit();
-                // It reads the journal and asks the core, so it ends before them. A panic of it is
-                // in the log, and it has nothing that the others need.
-                stop_ends.end();
-                let _ = stop_thread.join();
-                // The same holds for this one. It has nothing in its hands that must be kept.
-                ends_health.end();
-                let _ = health.join();
-                // Its reader closes before the journal, and it waits for neither of the two.
-                let _ = end_trades.0.send(None);
-                let _ = trades_thread.join();
-                let ended = end(ended, trading, alerts, core);
-                // The folder of the run, and then the lock on the owner's data.
-                drop(held);
-                ended
-            }))),
-            ended: OnceLock::new(),
-            loaded,
-            control: Mutex::default(),
-            commands,
-            previews: preview::Previews::of(dir.path().to_owned()),
-            stop,
-            left,
-        };
-        let owner = Arc::clone(&engine.owner);
-        // Nobody waits for this thread: the store can wait for a person.
-        thread::Builder::new()
-            .name("owner-item".to_owned())
-            .spawn(move || {
-                owner.read_ahead();
-                owner.watch(&words);
-            })
-            .map_err(StartError::Thread)?;
-        tracing::info!("the engine started: {:?}", version(BUILD, COMMIT));
-        Ok(engine)
-    }
-
     /// Answers one request, `{"op": <name of the operation>, "request": <its body>}`. The body is
     /// the request of a query or the envelope of a command. A refusal is an answer too; an error
     /// says that there is none.
@@ -473,7 +192,7 @@ impl Engine {
                     })??;
                 }
             }
-            self.check_loaded(operation, &request)?;
+            self.check_served(operation, &request)?;
         }
         let Request { op, request } = read_request(request)?;
         let answer = match operation.map(|one| one.name) {
@@ -847,9 +566,12 @@ impl Engine {
         Ok(Accepted { command_id })
     }
 
-    /// While a session is played, what would change the owner's own data is refused (33 §5), and so
-    /// is another LOAD.
-    fn check_loaded(&self, operation: &Operation, request: &Value) -> Result<(), Reason> {
+    /// After a failed start only a few operations are served. While a session is played, what would
+    /// change the owner's own data is refused (33 §5), and so is another LOAD.
+    fn check_served(&self, operation: &Operation, request: &Value) -> Result<(), Reason> {
+        if let Some(failed) = &self.failed {
+            failed.serves(operation.name)?;
+        }
         match &self.loaded {
             Some(loaded) if !is_served_while_played(operation, action(request)) => {
                 let evidence = [
@@ -978,6 +700,9 @@ impl Engine {
             idempotency_key: key,
             body: SafetyResume { reauth },
         } = command;
+        if self.modes.was_halted_in_its_start() {
+            return self.resume_the_start((command_id, key), reauth, halts);
+        }
         let is_asked = || self.modes.asks_password(key);
         let resume = |password| self.modes.resume(command_id, key, password, halts);
         self.owner
@@ -1123,7 +848,7 @@ impl Engine {
                 Err(error) => return error,
             }
         }
-        let loaded = operation.map(|one| self.check_loaded(one, &Value::Null));
+        let loaded = operation.map(|one| self.check_served(one, &Value::Null));
         match loaded {
             Some(Err(reason)) => reason.into(),
             _ => refusal.into(),
@@ -1132,6 +857,11 @@ impl Engine {
 
     /// The messages of the topic from now on, the snapshot first.
     pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
+        if let Some(failed) = &self.failed {
+            // A locked app says that it is locked, and nothing else.
+            self.session.while_open("subscribe", |_| ())?;
+            failed.shows(&topic)?;
+        }
         Ok(match topic {
             Topic::Config | Topic::Studio | Topic::Events => {
                 self.core.ask(move |core| core.subscribe(&topic))??
@@ -1386,7 +1116,7 @@ impl IdSource for SharedIds {
 
 fn end(
     (to_market, market): (ToThread<Market>, Threads),
-    trading: Option<Running>,
+    mut trading: Option<Running>,
     (to_notify, notify): (ToNotify, JoinHandle<()>),
     (to_core, core): (ToCore, JoinHandle<Result<(), JournalError>>),
 ) -> Result<(), ShutdownError> {
@@ -1394,7 +1124,7 @@ fn end(
     // full queue. The core and the journal never wait for the market.
     let _ = to_market.0.try_send(None);
     // While the journal is still there. The market can be waiting for it.
-    let trading = trading.map_or(Ok(()), |mut trading| trading.end());
+    let trading = trading.as_mut().map_or(Ok(()), Running::end);
     // It writes into the journal, which the core closes.
     to_notify.end();
     let notify = notify.join();
@@ -1614,15 +1344,7 @@ impl Records {
         let updates = || starting.updates();
         let is_new = update::open(dir, &lock, build.as_deref(), trial, &updates);
         let is_new = is_new.map_err(StartError::of_update)?;
-        for wrong in boot::definitions::check(dir).map_err(StartError::Integrity)? {
-            tracing::error!(
-                "studio_resurrected_definition: {} was stored as {}, and its last record says {}. \
-                 The record is right, and the stored state is corrected",
-                wrong.id,
-                wrong.stored,
-                wrong.journal
-            );
-        }
+        boot::definitions::check(dir).map_err(StartError::Integrity)?;
         let (core, notify) = (ToThread::new(jobs.clone()), to_notify.clone());
         let (to_core, of_the_file) = (trading.clone(), trading.clone());
         // Both look for new records after each job.
@@ -1636,16 +1358,28 @@ impl Records {
         let emergency = failure::open(dir, &journal, move |told| of_the_file.told(told))?;
         to_core.writes_to(Arc::new(emergency));
         // Behind what the emergency log had: the mark of the run before can be among that.
-        let found = journal.durable_seq();
+        let durable = journal.durable_seq();
         let handed = journal.hand_over(first);
         let stored = handed.and_then(|seqs| journal.wait_durable(seqs.end.saturating_sub(1)));
         stored.map_err(StartError::of)?;
         let reader = open_reader(dir)?;
         let install_id = reader.owner().map_err(StartError::Owner)?;
+        let before = before(&reader, durable).map_err(BootError::NotRead);
+        let before = before.map_err(StartError::Boot)?;
+        let (found, cut_off) = (before.found, before.cut_off);
+        starting.begins_behind(before.last);
         // Every record has drawn one id, and that of the owner the install id too. An alert has its
         // id from elsewhere, so some places are left out, and no id comes twice.
         ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
         let mut ids = SharedIds(Arc::new(Mutex::new(ids)));
+        // Without an owner nothing can have been open, so that is no finding.
+        if let Some(last_record) = cut_off.filter(|_| install_id.is_some()) {
+            tracing::warn!("the run before this one was cut off");
+            let key = IdempotencyKey::of(format!("UNPLANNED STOP {durable}").as_bytes());
+            let event = Event::ModeChanged(ModeChanged::UnplannedStopFound { last_record });
+            let recorded = record_system(&journal, &**clock, &mut ids, None, key, event);
+            recorded.map_err(StartError::Build)?;
+        }
         if let Some(build) = build.filter(|_| is_new) {
             let key = UpdateStateChanged::installed_key(&build);
             let event = Event::UpdateStateChanged(UpdateStateChanged::Installed { build });
@@ -1676,9 +1410,11 @@ pub(crate) struct Parts {
     pub(crate) session: SharedSession,
     pub(crate) modes: ModeController,
     pub(crate) definitions: Definitions,
-    notify: notify::Parts,
+    notify: Notify,
     /// For the invariants, which read beside everybody else.
     tables: Reader,
+    /// For the pages of the trades, which do the same.
+    pages: Reader,
 }
 
 impl Parts {
@@ -1720,7 +1456,7 @@ impl Parts {
             true => Inbox::of_run(dir, journal),
             false => Inbox::of_owner(dir, journal, records.found),
         };
-        let notify = notify::Parts {
+        let notify = Notify::new(notify::Parts {
             inbox: inbox.map_err(StartError::Inbox)?,
             journal: Arc::clone(journal),
             facts: open_reader(dir)?,
@@ -1730,33 +1466,16 @@ impl Parts {
             registry: Arc::clone(registry),
             modes: modes.clone(),
             session: session.clone(),
-            core: None,
-        };
+        });
         Ok(Self {
             session,
             modes,
             definitions: definitions.map_err(StartError::Definitions)?,
-            notify,
+            notify: notify.map_err(StartError::Alerts)?,
             tables: open_reader(dir)?,
+            pages: open_reader(dir)?,
         })
     }
-}
-
-/// Everything that can fail for the sake of a session comes here, while the owner's own lock is
-/// still in the hand of the caller. So a normal start can follow. Only the threads come later, as
-/// in a normal start.
-fn begin_run(
-    load: Load,
-    session: Session,
-    dir: &DataDir,
-    lock: &InstanceLock,
-    wakes: (&SyncSender<Option<Job<Core>>>, &ToNotify),
-    clock: &Arc<dyn Clock>,
-    registry: &Arc<Registry>,
-) -> Result<Begun, NotLoaded> {
-    log::mark(Some(session.name));
-    let (prepared, bars) = Prepared::new(load, session, dir, lock)?;
-    begin(prepared, bars, wakes, clock, registry)
 }
 
 /// A run before its first moment.
@@ -1849,6 +1568,8 @@ pub(crate) struct Core {
     said: u64,
     next_subscriber: u64,
     notify: ToNotify,
+    /// The core that judges by the plan in force. A run changes no plan.
+    trading: Option<trading_core::ToCore>,
 }
 
 impl Core {
@@ -2043,9 +1764,17 @@ impl Core {
     }
 
     /// Does this work on the definitions, and publishes what became of them once it has returned,
-    /// so everything that it changed is durable.
+    /// so everything that it changed is durable. The trading core judges by the new plan before
+    /// anybody hears of it.
     fn studio<A>(&mut self, work: impl FnOnce(&mut Definitions) -> A) -> A {
+        let old = Arc::clone(self.studio.definitions.plan());
         let (answer, changes) = self.studio.watch(&self.reader, work);
+        let plan = self.studio.definitions.plan();
+        if let Some(core) = self.trading.as_ref().filter(|_| !Arc::ptr_eq(&old, plan))
+            && core.activate(Arc::clone(plan)).is_err()
+        {
+            tracing::warn!("the trading core has ended, so no plan is in force there");
+        }
         self.end_over_session();
         for change in changes {
             self.studio_topic.delta(self.clock.ts_ns(), change);
@@ -2287,6 +2016,8 @@ pub enum StartError {
     Modes(ReadError),
     /// The scanners and the strategies, or the plan that follows from them.
     Definitions(definitions::StartError),
+    /// What was open cannot be read back.
+    Boot(BootError),
     /// Nobody would hear of anything, so nothing starts.
     Alerts(ReadError),
     /// The inbox of the alerts, or that of a run, cannot be opened.
@@ -2334,6 +2065,7 @@ impl fmt::Display for StartError {
             Self::Definitions(error) => {
                 write!(f, "the scanners and strategies cannot be read: {error}")
             }
+            Self::Boot(error) => write!(f, "what was open cannot be read back: {error}"),
             Self::Alerts(error) => write!(f, "the alerts cannot be read: {error}"),
             Self::Inbox(error) => write!(f, "the inbox of the alerts cannot be opened: {error}"),
             Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
@@ -2347,6 +2079,7 @@ impl std::error::Error for StartError {}
 /// The tests of the owner use the public parts too.
 #[cfg(test)]
 pub(crate) mod tests {
+    pub mod boot;
     mod modes;
     mod planned_stop;
     pub(crate) mod publish;
@@ -2357,6 +2090,7 @@ pub(crate) mod tests {
     use crate::config_authority::InForce;
     use crate::config_authority::tests::{body_with, remove_newest};
     use crate::memory_store::MemoryStore;
+    use crate::player::{Begin, Session};
     use crate::publisher::MESSAGES;
     use api::types::market::PlayedWith;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, VenueStateChanged};
@@ -2371,6 +2105,9 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{TryRecvError, channel};
     use std::time::Duration;
+    use storage::paths::build_name;
+    use trading::alert_policy::UNPLANNED_STOP;
+    use trading::signal::plan::Plan;
 
     /// It only turns a test that waits for ever into one that fails.
     pub const LIMIT: Duration = Duration::from_secs(60);
@@ -2681,6 +2418,41 @@ pub(crate) mod tests {
         engine.core.ask(|core| core.journal.durable_seq()).unwrap()
     }
 
+    /// How many records there are without what a start finds after an end without a mark, which is
+    /// how most tests end an engine, and without its alert.
+    pub fn without_the_cuts(engine: &Engine) -> usize {
+        alerts_are_written(engine);
+        let is_of_a_cut = |record: &Record| match &record.event {
+            Event::ModeChanged(ModeChanged::UnplannedStopFound { .. }) => true,
+            Event::AlertIntentCreated(it) => it.key == UNPLANNED_STOP,
+            _ => false,
+        };
+        let records = engine.core.ask(|core| core.reader.records_after(0));
+        let records = records.unwrap().unwrap();
+        let left = records.iter().filter(|(_, it)| !is_of_a_cut(it));
+        left.count()
+    }
+
+    /// The trading core of a venue that is linked.
+    pub fn trading_core_of(engine: &Engine) -> trading_core::ToCore {
+        engine
+            .core
+            .ask(|core| core.trading.clone())
+            .unwrap()
+            .unwrap()
+    }
+
+    /// As if this core were that of a linked venue.
+    pub fn gives_it_the_core(engine: &Engine, to_core: trading_core::ToCore) {
+        let gives = move |core: &mut Core| core.trading = Some(to_core);
+        engine.core.ask(gives).unwrap();
+    }
+
+    pub fn plan_of(engine: &Engine) -> Arc<Plan> {
+        let plan = |core: &mut Core| Arc::clone(core.studio.definitions.plan());
+        engine.core.ask(plan).unwrap()
+    }
+
     /// Returns when every record that is durable now has its alerts, and these are durable too.
     pub fn alerts_are_written(engine: &Engine) {
         // The thread looks after each job, so the second one comes after a look.
@@ -2742,7 +2514,7 @@ pub(crate) mod tests {
     }
 
     /// Gives the recovery code.
-    fn create_owner(engine: &Engine, n: u32) -> Value {
+    pub fn create_owner(engine: &Engine, n: u32) -> Value {
         let password = "correct horse battery";
         let new = json!({"password": password, "password_again": password});
         let mut created = send(engine, &command(n, "owner.create", new));
@@ -3006,7 +2778,17 @@ pub(crate) mod tests {
         }
         engine.shutdown().unwrap();
         assert_eq!(temp.stored(), (3, body_with(16)));
-        let journal = temp.journal();
+        let is_cut = |record: &Record| {
+            let event = &record.event;
+            matches!(
+                event,
+                Event::ModeChanged(ModeChanged::UnplannedStopFound { .. })
+            )
+        };
+        let mut journal = temp.journal();
+        // The start with an owner finds that the engine before it has left no mark.
+        let cuts = journal.extract_if(.., |record| is_cut(record)).count();
+        assert_eq!(cuts, usize::from(restart));
         let [.., last] = &journal[..] else {
             panic!("{journal:?}");
         };
@@ -3014,12 +2796,14 @@ pub(crate) mod tests {
         assert_eq!(last.idempotency_key, format!("{:064x}", 6).parse().unwrap());
         // The fourth record has the fifth id of the source: the install has one too. A start goes on
         // behind the alerts that stand in the journal by then: one after the first version, and
-        // for the second start the same one.
+        // for the second start the same one. What that start finds has an id too.
         let mut ids = SeededIds::new(seed);
-        ids.continue_at(if restart { 5 } else { 4 });
+        ids.continue_at(if restart { 6 } else { 4 });
         let expected = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
         assert_eq!(last.event_id, expected);
-        (journal, temp.alerts())
+        let mut alerts = temp.alerts();
+        alerts[0].retain(|alert| !alert.contains(UNPLANNED_STOP));
+        (journal, alerts)
     }
 
     /// A lost broker is told and acknowledged, and the next start does not find it again.
@@ -3924,8 +3708,9 @@ pub(crate) mod tests {
             // The first start adds the settings that came later, and the second one nothing.
             assert_eq!(temp.stored(), (4, body_with(30)));
         }
-        // One alert for each version but the first.
-        assert_eq!(records(&temp), 8 + 3);
+        // One alert for each version but the first. Neither run before a start has left its mark:
+        // each start records that, and one alert tells the owner of it, because no time passes.
+        assert_eq!(records(&temp), 8 + 3 + 2 + 1);
     }
 
     #[test]

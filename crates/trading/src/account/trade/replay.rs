@@ -180,11 +180,23 @@ impl<'a> Replay<'a> {
     /// had said about the positions is in no record, so no trade closes before it says it again.
     pub(in crate::account) fn done(mut self) -> (Trades, Vec<Difference>) {
         self.nothing_follows();
-        let Trades { ledger, trades, .. } = &mut self.trades;
+        let Trades {
+            ledger,
+            trades,
+            sync,
+            ..
+        } = &mut self.trades;
         for trade in trades {
             // Every step ends with all of it seen.
             let allocation = ledger.get(trade.planned.trade_id);
             trade.seen.counts = allocation.map(Allocation::counts).unwrap_or_default();
+        }
+        for it in &self.differences {
+            let mut both = it.recorded.iter().chain(&it.worked_out);
+            let exposure = both.find_map(|event| exposure_of(event, ledger));
+            if !sync.in_doubt.contains(&exposure) {
+                sync.in_doubt.push(exposure);
+            }
         }
         (self.trades, self.differences)
     }
@@ -516,6 +528,21 @@ fn holder_of(stock: &ExposureKey, event: &Event) -> Option<TradeId> {
         }
         _ => None,
     }
+}
+
+/// The contract that the record is about. `None` when only the broker could say it.
+fn exposure_of(event: &Event, ledger: &Ledger) -> Option<ExposureKey> {
+    let trade_id = match event {
+        Event::AllocationChanged(it) => return Some(it.allocation.exposure.clone()),
+        Event::ReconcileMismatch(it) => return Some(it.exposure.clone()),
+        Event::LedgerEntryPosted(it) => it.trade_id,
+        Event::ExecutionConfirmed(it) => it.trade_id,
+        Event::ExecutionCorrected(it) => it.now.trade_id,
+        Event::ReceiptIssued(it) => Some(it.trade_id),
+        Event::CommissionReported(it) => return Some(ledger.payer(&it.0.key)?.id.exposure.clone()),
+        _ => None,
+    };
+    Some(ledger.get(trade_id?)?.id.exposure.clone())
 }
 
 /// Whether two of the records that follow from a fact are about the same thing, whatever they say.

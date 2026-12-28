@@ -19,6 +19,15 @@ const SIGNS: [&str; 3] = [
 const PLACES: &[(&str, Option<(&str, &str)>)] = &[
     // The word in the contract.
     ("crates/api/src/types/system.rs", None),
+    // It stores the latch of a start that failed. The engine that stands in is halted by the same
+    // cause.
+    (
+        "crates/runtime/src/boot/failed.rs",
+        Some((
+            "crates/runtime/src/engine/opening.rs",
+            "parts.modes.halt(failed.cause)",
+        )),
+    ),
     (
         "crates/runtime/src/config_authority.rs",
         Some((
@@ -35,6 +44,7 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
     ),
     // The authority itself, and which of its records the emergency log takes.
     ("crates/runtime/src/mode_controller/failing.rs", None),
+    ("crates/runtime/src/mode_controller/latch.rs", None),
     ("crates/runtime/src/mode_controller/state.rs", None),
     // It only knows the record of a halt that the owner was told of before.
     ("crates/runtime/src/notify.rs", None),
@@ -55,6 +65,11 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
             "crates/runtime/src/trading_core/failing.rs",
             "self.world.modes.halt(HaltCause::JournalAppendFailures)",
         )),
+    ),
+    // It makes the record itself, because the file has to have it when the modes cannot be asked.
+    (
+        "crates/runtime/src/watchdog.rs",
+        Some(("crates/runtime/src/watchdog.rs", "modes.halts_by(record)")),
     ),
     // It only knows the latch among the records that the file takes.
     ("crates/storage/src/emergency/admitted.rs", None),

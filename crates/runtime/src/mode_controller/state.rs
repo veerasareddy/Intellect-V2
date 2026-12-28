@@ -186,6 +186,8 @@ pub(super) struct State {
     /// How many halts this run has had.
     pub halts: u64,
     pub start: Start,
+    /// How many of them came before the start had finished, `None` until it has.
+    pub halts_in_start: Option<u64>,
     pub answers: HashMap<IdempotencyKey, Given>,
     /// The planned stop that runs.
     pub stop: Option<Stopping>,
@@ -219,12 +221,11 @@ impl State {
             fault: None,
             failing: None,
             engaging: 0,
-            // The causes end with the process that had them, and a start that finds the data
-            // damaged does not get this far (`storage::boot::update`).
             unhealthy: Vec::new(),
             unchecked: Vec::new(),
             halts: 0,
             start: Start::NotReady,
+            halts_in_start: None,
             answers: HashMap::new(),
             stop: None,
             mark: None,
@@ -246,11 +247,8 @@ impl State {
         let mut modes = self.durable.clone();
         for pending in &self.pending {
             for (_, event) in &pending.events {
-                match event {
-                    Event::ModeChanged(change) if tight(event).is_some() => {
-                        modes.apply(change, pending.at.0);
-                    }
-                    _ => {}
+                if let (Event::ModeChanged(change), Some(_)) = (event, tight(event)) {
+                    modes.apply(change, pending.at.0);
                 }
             }
         }
@@ -296,17 +294,8 @@ impl State {
         if is_known || self.unhealthy.contains(&cause) {
             return;
         }
-        tracing::error!("the platform halts: {cause}");
         self.unhealthy.push(cause);
-        self.halts += 1;
-        // In one run no two have the same ticket. A later run starts after every record of this one,
-        // whatever its clock says.
-        let journal = self.journal.as_ref();
-        let after = journal.map_or(0, |journal| journal.durable_seq());
-        let key = format!("HALTED {cause} {after} {}", self.next_ticket);
-        let key = IdempotencyKey::of(key.as_bytes());
-        let halted = Event::ModeChanged(ModeChanged::Halted(cause));
-        self.add(None, vec![(key, halted)], clock);
+        self.latches(cause, None, clock);
     }
 
     /// Hands over what waits for that, and takes into `durable` what is durable.

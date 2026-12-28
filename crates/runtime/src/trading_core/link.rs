@@ -1,6 +1,7 @@
 //! Where the connection to the venue stands (08 §Venue connection). Only READY takes entries. Each
 //! change is a record, and the core writes it.
 
+use crate::mode_controller::ModeController;
 use intellect_core::trading_types::{ConnectionChange, VenueState};
 use trading::account::Account;
 
@@ -29,6 +30,18 @@ impl Link {
 
     pub const fn is_ready(&self) -> bool {
         matches!(self.state, VenueState::Ready)
+    }
+
+    /// The start waits for the venue no longer (04 §6) once it was compared and swept, or could not
+    /// be reached.
+    pub fn tells(&self, modes: &ModeController) {
+        let waits_no_longer = matches!(
+            self.state,
+            VenueState::Ready | VenueState::Disconnected { .. } | VenueState::Down
+        );
+        if waits_no_longer {
+            modes.start_has_finished();
+        }
     }
 
     /// Whether everything there was compared since it was missed.

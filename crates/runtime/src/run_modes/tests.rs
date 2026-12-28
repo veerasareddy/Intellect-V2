@@ -1,8 +1,9 @@
 //! One session through the three ways of 33 §4: a backtest, the player and Dry Run.
 //!
-//! No start of the app makes a core for Dry Run before M1-50. So the Dry Run here is wired as that
-//! task will do it, with the threads, the channels and the modes of a normal start. The one thing of
-//! its own is [`Follows`]: a clock that is played would run away from a core that waits for nobody.
+//! No start of the app makes a core for Dry Run before it has market data (M2). So the Dry Run here
+//! is wired by the test, with the threads, the channels and the modes of a normal start. The one
+//! thing of its own is [`Follows`]: a clock that is played would run away from a core that waits for
+//! nobody.
 
 use super::*;
 use crate::engine::{Parts, Records, Starting};

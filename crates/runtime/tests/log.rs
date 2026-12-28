@@ -15,7 +15,7 @@ mod tests {
     use api::envelope::CommandEnvelope;
     use api::ops::session::Secret;
     use intellect_core::event::{
-        ConfigCause, ConfigVersionApplied, Event, Record, Stream, UpdateStateChanged,
+        ConfigCause, ConfigVersionApplied, Event, ModeChanged, Record, Stream, UpdateStateChanged,
     };
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
@@ -189,10 +189,10 @@ mod tests {
     }
 
     /// Version 2, with the id that the next record of an engine draws at `NOW + 1`. Version 1 has
-    /// drawn one id, the owner two, and this record one.
+    /// drawn one id, the owner two, this record one and the mark behind it one.
     fn with_the_next_id() -> Record {
         let mut ids = SeededIds::new(7);
-        ids.continue_at(4);
+        ids.continue_at(5);
         Record {
             event_id: EventId::draw(&mut ids, TsNs(NOW + 1)).unwrap(),
             stream: Stream::Config,
@@ -287,8 +287,8 @@ mod tests {
         let first = engine(&dir, Arc::clone(&clock) as _);
         let build = try_send(&first, "system.version", json!({})).unwrap();
         let started = format!(
-            "  INFO runtime::engine: the engine started: SystemVersion {{ build_version: {}, \
-             build_commit: {}, contract_version: {} }}\n",
+            "  INFO runtime::engine::start: the engine started: SystemVersion {{ \
+             build_version: {}, build_commit: {}, contract_version: {} }}\n",
             build["build_version"], build["build_commit"], build["contract_version"]
         );
         logged(&format!("2026-01-01T00:00:00.000000000Z{started}"));
@@ -321,6 +321,15 @@ mod tests {
 
         let journal = JournalWriter::start(&other, CHECKPOINT_THRESHOLD).unwrap();
         journal.append(with_the_next_id()).unwrap();
+        let (positions, orders) = (Vec::new(), Vec::new());
+        let mark = Record {
+            event_id: EventId::draw(&mut SeededIds::new(8), TsNs(NOW)).unwrap(),
+            stream: Stream::System,
+            idempotency_key: IdempotencyKey::from_bytes([251; 32]),
+            event: Event::ModeChanged(ModeChanged::PlannedStop { positions, orders }),
+            ..with_the_next_id()
+        };
+        journal.append(mark).unwrap();
         journal.shutdown().unwrap();
         drop(journal);
         let failing = engine(&other, Arc::clone(&clock) as _);
@@ -336,7 +345,7 @@ mod tests {
         logged(&format!(
             "{time} ERROR runtime::config_authority: the command is not confirmed, and no more \
              changes are taken until a restart: {cause}\n\
-             {time} ERROR runtime::mode_controller::state: the platform halts: \
+             {time} ERROR runtime::mode_controller::latch: the platform halts: \
              journal_append_failures\n{}",
             lost("the platform is halted by journal_append_failures")
         ));
@@ -364,7 +373,8 @@ mod tests {
 
         let clock = Arc::new(Breaks(AtomicBool::new(false)));
         let broken = engine(&other, Arc::clone(&clock) as _);
-        logged(&format!("{time}{started}"));
+        let cut = "WARN runtime::engine: the run before this one was cut off";
+        logged(&format!("{time}  {cut}\n{time}{started}"));
         clock.0.store(true, Ordering::SeqCst);
         change(&broken, 1, 15).unwrap_err();
         let error = broken.shutdown().unwrap_err();
@@ -507,7 +517,8 @@ mod tests {
         let logged = || {
             let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
             let lines = without_the_market(&log);
-            lines.lines().skip(1).map(str::to_owned).collect::<Vec<_>>()
+            // The run before has no mark, and then the engine has started.
+            lines.lines().skip(2).map(str::to_owned).collect::<Vec<_>>()
         };
         let line = format!("2026-01-01T00:00:00.000000000Z ERROR runtime::engine: {cause}");
         assert_eq!(logged(), [line.as_str()]);
@@ -593,7 +604,7 @@ mod tests {
         let mut lines = of_the_run(logged());
         let loaded = "the session sample-day of 20270310 is loaded, and it is Synthetic";
         assert_eq!(lines[0], format!("INFO runtime::engine: {loaded}"));
-        let started = "INFO runtime::engine: the engine started: ";
+        let started = "INFO runtime::engine::start: the engine started: ";
         // The thread of the market writes beside the one that starts the engine, so this line can stand
         // between its first ones.
         let at = lines.iter().position(|line| line.starts_with(started));
@@ -899,7 +910,7 @@ mod tests {
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
         let code = "runtime::owner: a change of the owner's sign-in has no record: an identifier \
                     cannot hold a time before 1970";
-        let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
+        let halts = "runtime::mode_controller::latch: the platform halts: journal_append_failures";
         let lost = "runtime::mode_controller::state: a change has no record, and without one a \
                     restart loses it: the platform is halted by journal_append_failures: an \
                     identifier cannot hold a time before 1970";
@@ -921,6 +932,8 @@ mod tests {
                      to use it, then try again";
         let item =
             "runtime::owner: the owner's item was not read from the secret store: it refused";
+        let cut = "runtime::engine: the run before this one was cut off";
+        expected.push(line(" WARN", cut));
         expected.extend([item, start].map(|text| line("ERROR", text)));
         // The start does not wait for the store.
         for _ in 0..5_000 {

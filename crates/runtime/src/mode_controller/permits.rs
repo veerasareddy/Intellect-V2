@@ -1,6 +1,6 @@
 //! The table of 16 §7: what each safety state permits. It is here once, for every caller.
 
-use super::state::State;
+use super::state::{State, halted_by};
 use super::text;
 use intellect_core::enums::SafetyState;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
@@ -95,6 +95,21 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
     // A block is what makes the platform DEGRADED.
     let mut blocks = state.blocks().into_iter();
     blocks.next().filter(|_| blocks_too).map_or(Ok(()), Err)
+}
+
+/// The owner's Resume as a whole. `password` is what the check of it said, and `halts` how many the
+/// run had when the owner asked: a halt that came since then is one that they have not seen.
+pub(super) fn resumes(
+    state: &State,
+    password: Result<(), Reason>,
+    halts: u64,
+) -> Result<(), Reason> {
+    resume(state)?;
+    password?;
+    match state.effective().halts.last() {
+        Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
+        _ => Ok(()),
+    }
 }
 
 /// Resume ends a halt whose every condition is healthy. The password comes after this.

@@ -489,7 +489,7 @@ fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     log.retain(|line| !line.contains(" runtime::owner: the owner's sign-in was read"));
     let feeds = "INFO runtime::market_loop: every feed is down, because no broker is connected";
     assert_eq!(log[0], feeds);
-    let start = "INFO runtime::engine: the engine started: ";
+    let start = "INFO runtime::engine::start: the engine started: ";
     assert!(log[1].starts_with(start), "{log:?}");
     let more = [
         "INFO runtime::config_authority: configuration version 2 is applied",

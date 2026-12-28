@@ -3,8 +3,9 @@
 
 use super::ledger::{charged, fees, heard_of, key, posted_in};
 use super::receipt::{fee_table, table_of};
+use super::sell_bound::refused;
 use super::settlement::{SPY_CALL, end, intent_in, two_pending};
-use super::trade::{Cycle, NOTHING, fill, holds, in_contract};
+use super::trade::{Cycle, NOTHING, exposure, fill, holds, in_contract};
 use super::*;
 use intellect_core::event::LedgerEntryPosted;
 use intellect_core::trading_types::{
@@ -322,7 +323,7 @@ fn a_missing_record_is_one_difference() {
 }
 
 /// The quantities are those of the executions on both ways, whatever the record of the allocation
-/// says.
+/// says. Nothing more is bought in that contract (10 §4), and what is held can be sold.
 #[test]
 fn a_recorded_quantity_does_not_stand() {
     let mut cycle = Cycle::holding(10);
@@ -338,6 +339,11 @@ fn a_recorded_quantity_does_not_stand() {
     assert_eq!(starts_again(&mut cycle), [differs]);
     let ledger = &cycle.desk.account.trades.ledger;
     assert_eq!(ledger.held(&exposure), Some(10));
+    let step = cycle.desk.step(entry(intent(10)));
+    assert_eq!(refused(&step).code, ReasonCode::ExposureReconciling);
+    let step = cycle.desk.step(entry(intent_in(SPY_CALL, 10)));
+    assert_eq!(step.refused, None);
+    assert_eq!(cycle.exits(10), ["T1 EXITING"]);
 }
 
 /// The average of an order, the figures of a receipt and what the trades hold against the broker's
@@ -424,8 +430,10 @@ fn a_fact_that_stands_twice_in_the_journal_counts_once() {
         )
     };
     let facts: Vec<_> = cycle.desk.journal.iter().filter(is_fact).cloned().collect();
-    assert_eq!(facts.len(), 4);
-    for fact in facts {
+    // The fees come second. What no trade owns can be in any contract.
+    let is_known = [true, true, false, false];
+    assert_eq!(facts.len(), is_known.len());
+    for (fact, is_known) in facts.into_iter().zip(is_known) {
         let mut desk = cycle.desk.copy();
         desk.journal.push(fact.clone());
         let restored = desk.read_back().unwrap();
@@ -433,6 +441,12 @@ fn a_fact_that_stands_twice_in_the_journal_counts_once() {
         assert_eq!(differences(&restored), [differs]);
         let trades = |account: &Account| account.trades.by_the_records();
         assert_eq!(trades(&restored.account), trades(&desk.account));
+        let other = ExposureKey {
+            holding: Holding::Contract(SPY_CALL.parse().unwrap()),
+            ..exposure()
+        };
+        assert!(restored.account.set_apart(&exposure()).is_some());
+        assert_eq!(restored.account.set_apart(&other).is_none(), is_known);
     }
 }
 

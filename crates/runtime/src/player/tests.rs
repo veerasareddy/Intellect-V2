@@ -430,11 +430,15 @@ fn a_later_load_makes_no_other_record() {
         assert!(matches!(engine.shutdown_for_restart(), Restart::Load(_)));
         engine = start(&temp, 7, clock()).unwrap();
     }
-    let records = Reader::open(&temp.0).unwrap().records_after(0).unwrap();
+    let mut records = Reader::open(&temp.0).unwrap().records_after(0).unwrap();
+    // An alert is written beside the other records, so its place is not fixed.
+    records.retain(|(_, record)| record.event.event_type() != EventType::AlertIntentCreated);
     let kinds = records.iter().map(|(_, record)| record.event.event_type());
-    // The mark of each planned stop is its last record.
+    // What wrote the owner ended without a mark, and the first start says so. The mark of each
+    // planned stop is its last record.
     let expected = [
         EventType::OwnerProfileChanged,
+        EventType::ModeChanged,
         EventType::ConfigVersionApplied,
         EventType::OwnerProfileChanged,
         EventType::ModeChanged,
@@ -445,7 +449,7 @@ fn a_later_load_makes_no_other_record() {
     let mut key = [0; 32];
     key[31] = 1;
     assert_eq!(
-        records[2].1.idempotency_key,
+        records[3].1.idempotency_key,
         IdempotencyKey::from_bytes(key)
     );
 }

@@ -12,7 +12,7 @@ use super::{StartError, Values, hex};
 use api::ops::config::{self, ConfigWaitingItem};
 use api::read::config::{ConfigReadError, body, earlier_setting_of_text, setting, setting_of_text};
 use intellect_core::config::{
-    Activation, Defined, Entry, Field, MANIFEST, RENAMED, SettingValue, fields,
+    Activation, Defined, Entry, Field, MANIFEST, RENAMED, SettingValue, Settings, fields,
 };
 use intellect_core::event::{ConfigChange, ConfigVersionApplied, WaitsFor};
 use intellect_core::id::ConfigVersion;
@@ -112,6 +112,22 @@ pub(super) fn stored(reader: &mut Reader, build: &Build) -> Result<Option<Stored
     };
     let brought = bring_over(build, &fields, stored, &earlier);
     brought.map(Some).map_err(not_fitting)
+}
+
+/// The settings of one version of the journal as this build reads them: an open trade exits by those
+/// that it was entered with (13 §4). `versions` are all of the journal, the oldest first. `None`:
+/// this build cannot read it.
+pub(crate) fn settings_of(number: u64, versions: &[ConfigVersionApplied]) -> Option<Settings> {
+    let at = versions.iter().position(|it| it.number == number)?;
+    let (earlier, _) = versions.split_at_checked(at.checked_add(1)?)?;
+    let stored = InTables {
+        version: number,
+        body: body(number, &earlier.last()?.body).ok()?,
+        waiting: Vec::new(),
+    };
+    let fields = fields(THIS_BUILD.manifest, &Defined::default());
+    let read = bring_over(&THIS_BUILD, &fields, stored, earlier).ok()?;
+    Settings::of(&read.latest.in_force())
 }
 
 /// The latest version as the tables hold it.

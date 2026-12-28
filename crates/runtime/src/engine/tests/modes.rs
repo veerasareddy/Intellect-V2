@@ -33,11 +33,6 @@ fn code(answer: &Value) -> &str {
     answer["reason_code"].as_str().unwrap()
 }
 
-fn records_of(engine: &Engine) -> u64 {
-    let records = engine.core.ask(|core| core.journal.durable_seq());
-    records.unwrap()
-}
-
 /// The conditions of the halt, each with whether it is healthy.
 fn conditions(engine: &Engine) -> Value {
     safety(engine)["halt"]["conditions"].clone()
@@ -186,7 +181,7 @@ fn t_rel_005_a_first_run_that_a_load_has_ended_is_on_the_simulator_too() {
         };
         engine.core.ask(load).unwrap().unwrap();
         assert_eq!(next(&subscription)["data"]["dry_run"]["paper"], json!(true));
-        let recorded = records_of(&engine);
+        let recorded = without_the_cuts(&engine);
         if !goes_on {
             engine.shutdown().unwrap();
             engine = temp.start();
@@ -197,14 +192,14 @@ fn t_rel_005_a_first_run_that_a_load_has_ended_is_on_the_simulator_too() {
             assert_eq!(mode["manual_route"], json!({"paper": "SIM", "live": "SIM"}));
         };
         is_on_the_simulator(&engine);
-        assert_eq!(records_of(&engine), recorded);
+        assert_eq!(without_the_cuts(&engine), recorded);
         let off = json!({"environment": "paper", "enabled": false, "confirm": true});
         let refused = send(&engine, &command(2, "mode.set_dry_run", off));
         assert_eq!(code(&refused), "VENUE_NOT_READY");
         // The list comes after that session, and it ends no first run any more.
         let finish = command(3, "owner.finish_setup", json!({"show_again": false}));
         assert_eq!(send(&engine, &finish), done(3));
-        assert_eq!(records_of(&engine), recorded + 1);
+        assert_eq!(without_the_cuts(&engine), recorded + 1);
         is_on_the_simulator(&engine);
         engine.shutdown().unwrap();
         is_on_the_simulator(&temp.start());

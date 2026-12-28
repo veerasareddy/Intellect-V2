@@ -72,6 +72,9 @@ pub(super) struct Sync {
     /// What the sells of each trade had left that have ended since the return. One that takes their
     /// place does not wait.
     freed: BTreeMap<TradeId, u32>,
+    /// Where a record from before the start says something else than what follows from the
+    /// executions. `None`: nobody can say in which contract. Only a start finds it, and it stands.
+    pub(super) in_doubt: Vec<Option<ExposureKey>>,
     /// A test of something else has no venue that answers.
     #[cfg(test)]
     pub(super) is_left_out: bool,
@@ -162,6 +165,11 @@ impl Sync {
         !(lacks.list || lacks.positions || lacks.executions) && self.unnamed.is_empty()
     }
 
+    fn doubts(&self, exposure: &ExposureKey) -> bool {
+        let mut in_doubt = self.in_doubt.iter();
+        in_doubt.any(|it| it.as_ref().is_none_or(|it| it == exposure))
+    }
+
     #[cfg(not(test))]
     const fn is_left_out(&self) -> bool {
         false
@@ -184,6 +192,12 @@ impl Account {
     /// Whether the broker and the trades differ in any contract.
     pub fn has_differences(&self) -> bool {
         self.trades.positions.differ()
+    }
+
+    /// The contracts whose records from before the start contradict each other, once each. `None`:
+    /// nobody can say which, and then nothing new is bought in any.
+    pub fn in_doubt(&self) -> &[Option<ExposureKey>] {
+        &self.trades.sync.in_doubt
     }
 }
 
@@ -230,8 +244,9 @@ impl Trades {
         sync.freed.clear();
     }
 
-    /// Why nothing new may be bought on this contract: the broker and the trades differ there, or
-    /// money is missing (16 §7). It holds up no other contract, and no sell.
+    /// Why nothing new may be bought on this contract: the broker and the trades differ there, money
+    /// is missing (16 §7), or its records contradict each other (10 §4). It holds up no other
+    /// contract, and no sell.
     pub(super) fn reconciling(&self, exposure: &ExposureKey) -> Option<Reason> {
         let cause = if let Some(it) = self.positions.differ_in(exposure) {
             let broker = it.broker_qty.map_or("—".to_owned(), |qty| qty.to_string());
@@ -239,6 +254,8 @@ impl Trades {
             format!("the broker names {broker} contracts, and the executions make {ledger}")
         } else if self.ledger.lacks_money(exposure) {
             "an execution there has a price that cannot be booked".to_owned()
+        } else if self.sync.doubts(exposure) {
+            "the records of Intellect about it do not follow from its executions".to_owned()
         } else {
             return None;
         };

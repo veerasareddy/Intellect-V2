@@ -7,13 +7,16 @@
 
 mod checks;
 mod exits;
+mod start;
 #[cfg(test)]
 mod tests;
 
 pub use checks::{Checked, is_checked, of_a_check};
 pub use exits::{OpenExit, is_named, of_a_stranger, of_exits, of_gap};
+pub use start::{UNPLANNED_STOP, did_not_finish, is_repeated, unplanned_stop};
 
 use exits::TAKEN_OVER;
+use start::ordered;
 
 use intellect_core::contract::{ExposureKey, Holding};
 use intellect_core::enums::{FeedQuality, Side};
@@ -99,6 +102,7 @@ keys! {
     HALTED = "safety.halted.v1", Critical, Critical;
     RESUMED = "safety.resumed.v1", Info, Critical;
     STOPPED_OPEN = "engine.stop.exposure_open.v1", Critical, Critical;
+    UNPLANNED = "engine.stop.unplanned.v1", Critical, Critical;
     DEGRADED = "safety.degraded.v1", Warning, Info;
     FLUSH_LAG = "engine.journal.flush_lag.v1", Critical, Critical;
     LATENCY = "engine.latency.breach.v1", Warning, Critical;
@@ -160,11 +164,6 @@ pub fn lane_of(key: &str) -> Lane {
     known.map_or(Lane::Critical, |known| known.lane)
 }
 
-/// Whether an open alert is repeated every 60 s (17 §3). What the end of an exit says is sent once.
-pub fn is_repeated(key: &str, cause: &str) -> bool {
-    [GAP.name, NOT_CLOSED.name].contains(&key) && !exits::is_said_once(cause)
-}
-
 /// The two causes of a gap. Each says all that is wrong now, so that no older text stands beside a
 /// newer one.
 const UNCOVERED: &str = "uncovered";
@@ -173,7 +172,7 @@ const UNCOVERED: &str = "uncovered";
 /// for want of room.
 pub fn can_be_critical(event: &Event) -> bool {
     match event {
-        Event::OrderCreated(created) => created.purpose == OrderPurpose::Unknown,
+        Event::OrderCreated(created) => created.purpose != OrderPurpose::Entry,
         Event::TradePlanned(planned) => planned.continuation_of.is_some(),
         Event::ReceiptIssued(receipt) => receipt.status == ReceiptStatus::Void,
         Event::OrderCancelRequested(asked) => {
@@ -196,8 +195,8 @@ pub fn can_be_critical(event: &Event) -> bool {
     }
 }
 
-/// What it remembers is of the records before, and only for the words. After a start it is empty,
-/// and a text says then what is not known.
+/// What it remembers is of the records before, and only for the words. After a start it has only
+/// what [`AlertPolicy::behind`] gives it, and a text says then what is not known.
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(Clone))]
 pub struct AlertPolicy {
@@ -221,9 +220,7 @@ impl AlertPolicy {
             Event::DecisionRecorded(decision) => {
                 of_outcome(&decision.outcome, known).into_iter().collect()
             }
-            Event::OrderCreated(created) if created.purpose == OrderPurpose::Unknown => {
-                vec![orphan(created)]
-            }
+            Event::OrderCreated(created) => self.created(created).into_iter().collect(),
             Event::OrderSubmitted(sent) => self.submitted(sent.order_id, known),
             Event::OrderAcked(acked) => {
                 let mut wishes = no_more_unknown(acked.order_id);
@@ -712,10 +709,7 @@ fn no_more_unknown(order_id: OrderId) -> Vec<Wish> {
 /// A venue order with the mark of Intellect that no record knew (ADR-0011 §6). The record that was
 /// made for it says what it is.
 fn orphan(created: &OrderCreated) -> Wish {
-    let what = named(Some(&ExposureKey {
-        account: created.account.clone(),
-        holding: Holding::Contract(created.contract.contract_id.clone()),
-    }));
+    let what = named(Some(&ordered(created)));
     let side = match created.terms.side {
         Side::Buy => "buy",
         Side::Sell => "sell",
@@ -1117,6 +1111,7 @@ fn mode(changed: &ModeChanged) -> Vec<Wish> {
         | ModeChanged::ManualRoute { .. }
         | ModeChanged::Environment(_)
         | ModeChanged::KillSwitch { .. }
+        // What was open is known only when the start has finished, so that one tells it.
         | ModeChanged::UnplannedStopFound { .. } => Vec::new(),
     }
 }

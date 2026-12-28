@@ -8,7 +8,7 @@
 //! place of the core ([`OnThisThread`], 33 §4).
 
 use super::inbox::{Inbox, Stopped};
-use super::{Core, End, Fault, Parts, ToCore};
+use super::{Core, End, Fault, Parts, TICK, ToCore};
 use crate::config_authority::SeenVenue;
 use intellect_core::market_types::MarketSnapshot;
 use intellect_core::time::VirtualClock;
@@ -103,7 +103,7 @@ impl OnThisThread {
         while self.end.is_some() && self.core.inbox.works() {
             match self.core.lap_of_a_turn(&self.time) {
                 Ok(true) => {}
-                Ok(false) if self.core.inbox.works() => self.core.inbox.wait_for_news(),
+                Ok(false) if self.core.inbox.works() => self.core.inbox.wait(TICK),
                 Ok(false) => {}
                 Err(fault) => {
                     tracing::error!("the trading core ends: {fault:?}");
@@ -142,9 +142,10 @@ impl Drop for OnThisThread {
 impl Core {
     fn play(mut self, mut end: End, time: &VirtualClock) {
         while !self.inbox.is_to_end() {
+            self.inbox.beats();
             match self.lap_of_a_turn(time) {
                 Ok(true) => {}
-                Ok(false) => self.inbox.wait_for_news(),
+                Ok(false) => self.inbox.wait(TICK),
                 Err(fault) => {
                     tracing::error!("the trading core ends: {fault:?}");
                     return;

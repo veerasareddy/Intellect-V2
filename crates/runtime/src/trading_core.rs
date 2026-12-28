@@ -14,8 +14,7 @@
 //! When the journal fails, `failing` hands what reduces risk to the emergency log. A core without one
 //! records nothing from then on, and nothing leaves.
 //!
-//! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
-//! more, not even that it has failed, and the core would wait for its word without an end.
+//! The core ends before the journal: one that was shut down says nothing more, and it would wait.
 
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod by_hand;
@@ -32,9 +31,11 @@ mod trace;
 mod turns;
 mod values;
 mod view;
+mod watched;
 mod wiring;
 
 pub use entry::Offer;
+pub(crate) use inbox::watch::{Pulse, ROUND};
 pub use inbox::{NotRecorded, NotTaken, Stopped, ToCore};
 pub(crate) use inbox::{Observed, OpenAtStop};
 pub use trace::OrderTrace;
@@ -44,7 +45,7 @@ pub use turns::{Pace, Turns, start_played};
 
 use crate::config_authority::{InForce, SeenVenue};
 use crate::failure::Failure;
-use crate::mode_controller::{Action, ModeController, does_not_commit};
+use crate::mode_controller::{Action, ModeController};
 use adapters::sim::SimBroker;
 use adapters::venue::ExecutionVenue;
 use api::read::overview::CountedLoss;
@@ -339,10 +340,9 @@ impl Core {
                 idempotency_key: IdempotencyKey::of(event_id.as_bytes()),
                 event: Event::VenueStateChanged(VenueStateChanged { venue, state }),
             };
-            let records = vec![record];
             self.keep(
                 Step {
-                    records,
+                    records: vec![record],
                     ..Step::default()
                 },
                 None,
@@ -351,6 +351,7 @@ impl Core {
                 self.asks_for_the_money();
             }
         }
+        self.world.link.tells(&self.world.modes);
         Ok(())
     }
 
@@ -432,21 +433,6 @@ impl Core {
         })
     }
 
-    fn work(mut self, mut end: End) {
-        while !self.inbox.is_to_end() {
-            match self.lap() {
-                Ok(true) => {}
-                // The time only wakes it. What is due is read from the clock.
-                Ok(false) => self.inbox.wait(TICK),
-                Err(fault) => {
-                    tracing::error!("the trading core ends: {fault:?}");
-                    return;
-                }
-            }
-        }
-        end.is_wanted = true;
-    }
-
     /// Every kind of work once. `false`: there was none.
     fn lap(&mut self) -> Result<bool, Fault> {
         let mut left = EVENTS;
@@ -498,7 +484,7 @@ impl Core {
         self.append();
         self.tell_the_pages();
         // Last, so that it hears of everything that this lap has decided.
-        if let Some(answer) = self.inbox.stop_asks() {
+        for answer in self.inbox.stop_asks() {
             let _ = answer.send(self.at_stop());
         }
         self.name_the_exits();
@@ -779,9 +765,7 @@ impl Core {
             Request::Open(answer) => {
                 let _ = answer.send(self.open());
             }
-            Request::Resume(record, answer) => {
-                self.failure.resumes(record, answer, does_not_commit());
-            }
+            Request::Resume(record, answer) => self.resumes(record, answer),
         }
         Ok(())
     }

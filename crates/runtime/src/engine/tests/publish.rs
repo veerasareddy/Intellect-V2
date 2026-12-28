@@ -7,7 +7,7 @@ use crate::market_loop::tests::{folders, logged};
 use crate::player::Session;
 use crate::player::tests::trades::short::{a_day_with_a_trade, with_a_trade};
 use api::types::market::SessionKind;
-use intellect_core::event::{DefinitionId, PlanActivated};
+use intellect_core::event::{DefinitionArchived, DefinitionId, PlanActivated, PlanMember};
 use intellect_core::signal_types::{Judged, Node, Outcome, Verdict};
 use std::collections::HashSet;
 use std::sync::Barrier;
@@ -621,4 +621,44 @@ fn t_stu_032_a_template_is_a_draft_until_its_apply_and_belongs_to_the_owner_afte
         assert_eq!(plan_of(&engine).activated(), plan.activated());
         engine.shutdown().unwrap();
     }
+}
+
+/// The record of an archive is durable, and the engine ends before the plan is another one or
+/// behind that. Both ways every start after it finds the strategy archived and out of the plan.
+#[test]
+fn t_stu_034_scenarios_62_and_63_an_archive_that_a_crash_cuts_off_stays_an_archive() {
+    let members = |engine: &Engine| {
+        let plan = plan_of(engine);
+        plan.activated().map(|it| it.members.clone()).unwrap()
+    };
+    let ends = [false, true].map(|is_swapped| {
+        let temp = Temp::new(&format!("t-stu-034-{is_swapped}"));
+        let engine = temp.start();
+        on_the_definitions(&engine, |own| own.run_the_shipped().unwrap());
+        let of_a_strategy = |it: &&PlanMember| matches!(it.id, DefinitionId::Strategy(_));
+        let runs = members(&engine);
+        let own = runs.iter().find(of_a_strategy).unwrap().id.clone();
+        let name = own.to_string();
+        if is_swapped {
+            does(&engine, 1, "studio.archive", json!({"id": name}));
+        } else {
+            let record = Record {
+                event: Event::DefinitionArchived(DefinitionArchived { id: own.clone() }),
+                ..foreign()
+            };
+            commit(&engine, record);
+            assert_eq!(members(&engine), runs);
+        }
+        drop(engine);
+        let ends = [8, 9].map(|ids| {
+            let engine = start_as(Some(THIS_BUILD), &temp, ids, clock()).unwrap();
+            assert_eq!(row(&engine, &name)["state"], "ARCHIVED");
+            members(&engine)
+        });
+        assert_eq!(ends[0], ends[1]);
+        assert_eq!(ends[0].len(), runs.len() - 1);
+        assert!(ends[0].iter().all(|it| it.id != own));
+        ends[1].clone()
+    });
+    assert_eq!(ends[0], ends[1]);
 }

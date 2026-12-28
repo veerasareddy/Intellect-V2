@@ -38,8 +38,9 @@ struct Journaled {
     versions: BTreeMap<(String, u32), PayloadHash>,
 }
 
-/// Compares the tables with the journal. The one who holds the lock calls it after the check of the
-/// journal and before the writer starts. Without a file there is nothing to compare.
+/// Compares the tables with the journal, and says in the log what it has corrected. The one who
+/// holds the lock calls it after the check of the journal and before the writer starts. Without a
+/// file there is nothing to compare.
 pub fn check(dir: &DataDir) -> Result<Vec<Corrected>, IntegrityError> {
     let path = dir.intellect_db();
     if !path.exists() {
@@ -53,7 +54,17 @@ pub fn check(dir: &DataDir) -> Result<Vec<Corrected>, IntegrityError> {
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let db = with_settings(db).map_err(IntegrityError::Open)?;
-    correct(db, journaled)
+    let corrected = correct(db, journaled)?;
+    for wrong in &corrected {
+        tracing::error!(
+            "studio_resurrected_definition: {} was stored as {}, and its last record says {}. \
+             The record is right, and the stored state is corrected",
+            wrong.id,
+            wrong.stored,
+            wrong.journal
+        );
+    }
+    Ok(corrected)
 }
 
 impl Journaled {

@@ -7,9 +7,10 @@ use crate::market_loop::Reader;
 use crate::mode_controller::ModeController;
 use crate::signals::{self, Signals, Waits};
 use crate::trading_core::{self, Stopped, ToCore};
+use crate::watchdog::{HANG_LIMIT, Watchdog, Watched};
 use adapters::sim::{SimBroker, SimSettings};
 use intellect_core::enums::Environment;
-use intellect_core::id::SeededIds;
+use intellect_core::id::{RandomIds, SeededIds};
 use intellect_core::num::Money;
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
 use intellect_core::time::{Clock, VirtualClock};
@@ -58,6 +59,8 @@ pub(crate) struct Running {
     to_core: ToCore,
     /// `None` at the end alone.
     core: Option<JoinHandle<()>>,
+    /// It watches the journal until that has ended too.
+    _watchdog: Watchdog,
 }
 
 impl Trading {
@@ -136,14 +139,28 @@ impl Trading {
         })
     }
 
+    /// For the watchdog of the run.
+    pub(crate) fn watched(&self) -> Watched {
+        Watched {
+            to_core: self.to_core.clone(),
+            journal: Arc::clone(&self.parts.journal),
+            modes: self.parts.modes.clone(),
+            clock: Arc::clone(&self.parts.clock),
+            ids: Box::new(SeededIds::new(SEED + 4)),
+            hang_limit: HANG_LIMIT,
+        }
+    }
+
     /// The core first: the market thread gets the signals, and with them the core, before its first
     /// moment.
     pub(crate) fn start(self) -> io::Result<(Box<dyn Reader>, Running)> {
         let modes = self.parts.modes.clone();
+        let watchdog = Watchdog::start(self.watched())?;
         let (core, turns) = trading_core::start_played(&self.to_core, self.parts, self.of_core)?;
         let running = Running {
             to_core: self.to_core,
             core: Some(core),
+            _watchdog: watchdog,
         };
         let core = running.to_core.clone();
         let reader = signals::start_played(self.signals, (core, turns), modes, self.time)?;
@@ -162,6 +179,26 @@ impl Trading {
 }
 
 impl Running {
+    /// The core of a normal start, with its watchdog before it (04 §7a).
+    pub(crate) fn start(to_core: ToCore, parts: trading_core::Parts) -> io::Result<Self> {
+        let watched = Watched {
+            to_core: to_core.clone(),
+            journal: Arc::clone(&parts.journal),
+            modes: parts.modes.clone(),
+            clock: Arc::clone(&parts.clock),
+            // Its own source: nobody else ever waits for it.
+            ids: Box::new(RandomIds),
+            hang_limit: HANG_LIMIT,
+        };
+        let watchdog = Watchdog::start(watched)?;
+        let core = Some(trading_core::start(&to_core, parts)?);
+        Ok(Self {
+            to_core,
+            core,
+            _watchdog: watchdog,
+        })
+    }
+
     /// Ends the core after the lap that it is in, and with it the wait of the market for it. The
     /// journal must still be there. The error is a panic of the core.
     pub(crate) fn end(&mut self) -> thread::Result<()> {
