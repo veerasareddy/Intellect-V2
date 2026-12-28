@@ -718,7 +718,8 @@ hard stop still protects the position.
   on. On the owner's own limit exit they end that order and nothing else.
 - `COMMAND orders.cancel_all` answers `{ "command_id": "…", "left_out": [ { "order_id": "01JD…", "reason_code": "…", "message": "…" } ] }`:
   each order that could still fill and that it did not cancel, with the refusal that `orders.cancel` would give for it, as
-  `positions.flatten_all` names the positions that it leaves out. An empty list says that it cancelled every one (ADR-0060).
+  `positions.flatten_all` names the positions that it leaves out, under the same name. An empty list says that it cancelled every one
+  (ADR-0060). The `left_out` of `config.validate` (Config check) is another field: the fields that this build does not have.
 - `COMMAND orders.modify` on a target sets a new target price. On the owner's own limit exit it takes a new
   price and no quantity. On an order of the ladder it is refused with `ORDER_OF_RUNNING_EXIT`.
 - Both commands are accepted under every management policy (13 §6). An order of a flatten carries the
@@ -1141,8 +1142,9 @@ changes something is refused with `SESSION_LOADED`, and so is `config.validate`.
 `config.versions`, `config.export` and the definitions among them. So the page offers no Export then: the file could be taken for the owner's settings (ADR-0057).
 
 **The simulator in `venues.list` (ADR-0060).** While a session is loaded, `venues.list` names a third venue after the two brokers,
-`{ "id": "sim", "state": "READY", "accounts": [ … ] }`: the state that the core that plays has heard, and the accounts of the
-simulator on which the played day trades. Without a loaded session, and after LEAVE, it names the two brokers only. The simulator is
+`{ "id": "sim", "state": "READY", "accounts": [ … ] }`, with the accounts of the simulator on which the played day trades. While a
+session is loaded the simulator is always `READY`; it never carries another state and never null. Without a loaded session, and
+after LEAVE, it is absent and the answer names the two brokers only. The simulator is
 no broker: it is never linked, never in `not_connected`, and "No broker linked" is read from the two brokers alone (28 F1a). The
 ticket of Manual takes the account of a played day from it.
 

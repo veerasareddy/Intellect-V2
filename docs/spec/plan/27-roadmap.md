@@ -2,7 +2,7 @@
 
 Milestones M0 … M7 replace the slices S0 … S11 (ADR-0034). Two things changed: an installable app
 is the first milestone, not the last, and research comes before any live gate (ADR-0027). The proving
-milestone MP stands between M6 and M7: the first automatic trade with real money comes after it (D-81, ADR-0060).
+milestone MP comes after M6; no live automated entry of M7 starts before it is done (D-81, ADR-0060).
 
 This file holds the order, the scope and the gates. It holds no task list: atomic tasks are
 written for the next milestone only, in `docs/proposals/`, and the milestone starts when the

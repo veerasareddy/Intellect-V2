@@ -194,7 +194,7 @@ the block, once per cause and scope, and most causes have an alert already:
 | An order UNKNOWN, or a late-fill watch | `order.unknown` |
 | Reconciliation mismatch | `reconcile.mismatch` |
 | Sell overlap; spread leg exposure | `protection.sell_overlap` or `protection.over`; `spread.leg_exposure` |
-| A long without full cover above the critical limit (13 §6, ADR-0060) | The alert that said why (13 §6), else the net's own `protection.gap` |
+| A long without full cover above the critical limit (13 §6, ADR-0060) | The alert that said why (13 §6), else the net's own `protection.gap`. The Dashboard explains the block by this alert, and not by the text of its reason code `PROTECTION_STATE_UNKNOWN`, which speaks of a target sell |
 | `wealth_drift` is not zero | `wealth.capital.discrepancy.v1` (§8) |
 | Venue not READY | `venue.disconnected` |
 | Free disk space at the critical limit, or not measured | `doctor.warning`. The FAIL of the disk is a cause of its own beside its WARN: when the block begins, the alert of the warning closes and a new one opens. It says that no new trade is opened and that exits go on |

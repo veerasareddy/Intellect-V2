@@ -19,11 +19,12 @@ owner gave on 2026-12-27 (D-81, D-82, D-83). Two questions below are his to answ
 - **Telegram sends only three kinds of message by default:** a filled entry, a closed trade with its result, and every danger
   (CRITICAL). Fourteen others stay in the app. Built in M6 (point 14).
 - **A stop's limit order uses only a bid that is at most 2 seconds old.** Today a bid up to 15 seconds old can price it. With an
-  older bid the stop sells at the market price at once (point 13).
+  older bid the stop sells at the market price at once. The 15 seconds still decide which price judges a stop (point 13).
 - **"Cancel all" names each order that it could not cancel,** and why (point 10).
 - **An alert about old prices comes after 15 seconds without prices,** as the app does today, and not only after 60 (point 15).
 
-No limit of yours and no default changes, unless you choose so in the two questions. No new page, crate or event.
+No limit of yours changes, and no setting's default but `journal.hang_limit_ms` (D-83) and the alert routing of point 14, which
+`alerts.categories.routing` takes from the catalogue of 17 §3; the two questions can change one more each. No new page, crate or event.
 
 **Two questions to you.**
 
@@ -49,14 +50,15 @@ of 25 %, which the hard stop has already sold. Day is not affected (60 % and 30 
 
 Nobody recommends a figure. Until you answer, the frozen table stands.
 
-**Changes the wording of two requirements:** REQ-MD-015 (point 13) and REQ-MD-002 (point 15). None is added or retired.
+**Changes the wording of three requirements:** REQ-MD-015 and REQ-PRT-011 (point 13), and REQ-MD-002 (point 15). None is added or retired.
 **Changes what an order means:** point 13, the price of a rung. **Changes who decides:** no point. **Changes durability:** point 10,
 what `emergency.log` admits, and one word of a projection table with its migration. **No identity changes. No new crate, event or
 reason code.**
-**Amends:** the roadmap 27 (§2, §3 and its head) and 00 (the row of 27), 01 (REQ-MD-002, REQ-MD-015), 08 (T-FSM-068, 069, 070, 087,
-088), 10 §2 and the schema of §3, 11 §3a, 12 §5, 13 §5 and §6, 15 §1, 16 §7 and §8, 17 §3, 19 §4 and §5 with two rows of §2, 28
+**Amends:** the roadmap 27 (§2, §3 and its head) and 00 (the row of 27), 01 (REQ-MD-002, REQ-MD-015, REQ-PRT-011), 07 §6 (the exit
+ladder mid-rung), 08 (T-FSM-068, 069, 070, 087, 088), 10 §2 and the schema of §3, 11 §3 and §3a, 12 §5, 13 §5 and §6, 15 §1, 16 §7 and §8, 17 §3, 19 §4 and §5 with two rows of §2, 28
 F1a, the M1 task list, and ADR-0059 by one mark. One proposal file is new, the proving plan.
-**Keeps unchanged:** every setting with its default and its bounds but `journal.hang_limit_ms` (D-83), every state and every
+**Keeps unchanged:** every limit; every setting with its default and its bounds but `journal.hang_limit_ms` (D-83) and
+`alerts.categories.routing`, whose default is the catalogue of 17 §3 that point 14 changes; every state and every
 transition of 08 but for the words of the five rows above, every reason code and every event; no block of 16 §7 is taken away. New are two
 rows of permitted actions, one row of the blocks with its row in 17 §3, one milestone, two tasks (M1-115, M1-116), and these
 fields and values:
@@ -129,11 +131,15 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
 
 2. **The simulator in `venues.list`** (19 §2 and §4, 28 F1a, M1-59). *Silent:* `venues.list` names only the two brokers, so the
    ticket of Manual has no account to place on in a played day. *New:* while a session is loaded, `venues.list` names a third
-   venue after the brokers, `sim`, with the state that the core that plays has heard and the accounts of the simulator on which
-   the day trades. Without a session, and after LEAVE, it answers as today. The contract types stay. *Old* in 28 F1a: "'No broker
+   venue after the brokers, `sim`, with the accounts of the simulator on which the day trades. Its state is always `READY`; it
+   never carries another state and never null. Without a session, and after LEAVE, it is absent and the answer is as today. The contract types stay. *Old* in 28 F1a: "'No broker
    linked' is read from `venues.list`." *New:* "… from its two brokers alone: the simulator that it names while a session is loaded
    is no broker". The simulator is never linked and never in `not_connected` (19 §4). The topic `venues` is not built; what it names
    is decided when it is.
+   - *Pages:* Portfolio (`connection()`) and Positions (`connected()`) say "Broker Connected" when any venue of the answer is
+     `READY`. With the simulator named they would say so in every played day and lose "Broker Offline", as the browser run of
+     p81 showed (`portfolio.spec.ts`). Both read their chip from the two brokers alone, built with M1-59 and with their browser
+     tests. The broker cards of Portfolio already show the simulator as "simulated" and stay as built.
 
 5. **The origin of an order** (19 §4, M1-115, M1-116, M1-80). *Missing:* a position and a trade carry `origin`, an order does not.
    So the page cannot tell whether a working entry without a position is automated, and 16 §7 never lets such an entry grow. The
@@ -156,7 +162,7 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
      (`positions.assign_execution`); the owner's word on an unclear order (`orders.owner_resolution`)": Allowed in every state.
      While the journal cannot commit, the answer says "not confirmed": it counts at once, and a restart before the Resume forgets it,
      as ADR-0057 says of the Studio commands.
-   - The two rows go into 16 §7 with M1-48, because T-A-005 holds that table against the code ("Words that go in with their code").
+   - The two rows go into 16 §7 with M1-48, because T-SAF-001 holds that table against the code ("Words that go in with their code").
 
 10. **Five places of the owner's orders** (19 §4, 10 §2 and §3, 12 §5, M1-115, M1-50).
     - **What Cancel all left.** *Today* `orders.cancel_all` answers "accepted" also when an order was not cancelled. *New:* the answer
@@ -182,25 +188,31 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
     `unprotected_exposure_seconds_over_budget` (20, 13 §6)", scope ExposureKey, reason `PROTECTION_STATE_UNKNOWN` with `missing` =
     `order_unknown`, as built. 17 §3 names its alert: the one that said why, else the net's own `protection.gap`. *Known limit:* the
     text of that code speaks of the target sell; for this block it is not exact. A code of its own would be a new name and is not
-    proposed.
+    proposed. *Meanwhile* the Dashboard explains this block by its alert of 17 §3, and not by the text of the reason code; 17 §3
+    says so in the row of the block.
 
 12. **A page of past trades follows `trades`** (19 §2, §4, §5, built in M1-57 and M1-78). *Today* 19 says that the topic carries open
     and today's trades. *Built:* it also carries, once, a trade of an earlier day that a later record changed, such as a corrected
     receipt. The topic `receipts` carries today's receipts only. *New:* 19 says so, and that a page showing past trades follows
     `trades`.
 
-13. **The bid that prices a rung** (01 REQ-MD-015, 08, 11 §3a, 13 §5, M1-115). *Two texts:* REQ-MD-015 and 11 §3a ask for an
-    execution-qualified quote for every rung, with each side at most `md.exec_quote_max_age_ms` old (2,000 ms). 13 §5, 08 T-FSM-068 to
-    070 and the built ladder take any bid younger than `shield.fresh_bid_max_age_s` (15 s). *Effect today:* a bid 2 to 15 s old prices
-    a limit; in a falling market up to about four seconds of rungs can go before the market order. *New:* a rung is priced only from a
-    **qualified bid**: present with a size above zero, its source age within `md.exec_quote_max_age_ms` or unchanged while the feed
-    confirms liveness, and of the current epoch. The ask is not needed, because a sell is priced from the bid. Without such a bid the
-    step is the market order, named `LADDER_SKIPPED:NO_FRESH_BID` as today. The 15 s stay for the stop price that judges a breach
-    (13 §4). REQ-MD-015 says this in its own words. Built before any order at a real broker, in M1-115.
-
-15. **The alert at STALE** (01 REQ-MD-002, 08 T-FSM-087, 088, built). *Two texts:* REQ-MD-002 and T-FSM-088 raise the alert at DOWN,
+13. **The bid that prices a rung** (01 REQ-MD-015 and REQ-PRT-011, 07 §6, 08, 11 §3a, 13 §5, M1-115). *Two texts:* REQ-MD-015 and
+    11 §3a ask for an execution-qualified quote for every rung, with each side at most `md.exec_quote_max_age_ms` old (2,000 ms).
+    13 §5, 08 T-FSM-068 to 070, REQ-PRT-011 and 07 §6 ("from the fresh bid") and the built ladder take any bid younger than
+    `shield.fresh_bid_max_age_s` (15 s). *Effect today:* a bid 2 to 15 s old prices a limit; in a falling market up to about four
+    seconds of rungs can go before the market order. *New:* a rung is priced only from a **qualified bid**: present with a size
+    above zero, its source age within `md.exec_quote_max_age_ms` or unchanged while the feed confirms liveness, and of the current
+    epoch. The ask is not needed, because a sell is priced from the bid. Without such a bid the step is the market order, named
+    `LADDER_SKIPPED:NO_FRESH_BID` as today. The 15 s stay for the stop price that judges a breach (13 §4). REQ-MD-015 says this in
+    its own words; REQ-PRT-011 reprices "from the qualified bid of REQ-MD-015", and a ladder that starts again after a restart
+    starts "from the qualified bid" (07 §6). The help of `shield.fresh_bid_max_age_s` (`docs/settings.md`,
+    `content/config/words.json`) says today that a stop sells at the market price only while the bid is older than 15 s. With the
+    code it says: "This age decides when a stop judges a breach by the broker's value instead of the bid. A stop that sells sets a
+    limit only from a bid at most `md.exec_quote_max_age_ms` old, and otherwise sells at the market price at once." Built before any
+    order at a real broker, in M1-115.
+15. **The alert at STALE** (01 REQ-MD-002, 08 T-FSM-087, 088, 11 §3, built). *Two texts:* REQ-MD-002 and T-FSM-088 raise the alert at DOWN,
     after 60 s. 17 §3 names `marketdata.stale` as the alert of the block, which begins at STALE, after 15 s, and the build raises it
-    then and keeps it open through DOWN. *New:* REQ-MD-002 and 08 say what 17 and the build do. The alert is a WARNING in the app; it
+    then and keeps it open through DOWN. *New:* REQ-MD-002, 08 and the liveness of a subscription in 11 §3 say what 17 and the build do. The alert is a WARNING in the app; it
     sends nothing to Telegram (point 14).
 
 ### C. Records
@@ -256,7 +268,7 @@ Every changed sentence was compared with the old one. No limit is higher and no 
 
 ## Words that go in with their code
 
-Two tables of the specification are tested against the code word for word: the permitted actions of 16 §7 (T-A-005) and the
+Two tables of the specification are tested against the code word for word: the permitted actions of 16 §7 (T-SAF-001) and the
 statements of the schema of 10 (`the_schema_holds_the_statements_of_10_word_for_word`). Their new words therefore go into the
 specification with the change that builds them, as the words of D-79 do (ADR-0058), and not before. With the freeze they are
 decided; until that change they stand only here.
@@ -278,9 +290,9 @@ decided; until that change they stand only here.
 
 ## What it changes in the text
 
-27 (head, §2 rows M6, MP and M7, §3) and the row of 27 in 00; REQ-MD-002 and REQ-MD-015 in 01; 08 T-FSM-068, 069, 070, 087 and 088;
-10 §2 (a cancel that can only be wished); 11 §3a; 12 §5; 13 §5 and §6; 15 §1; 16 §7 (the blocks) and §8;
-17 §3; 19 §2, §4 and §5; 28 F1a; the M1 task list (§5, §6, §7, §9); the mark in ADR-0059; and the new
+27 (head, §2 rows M6, MP and M7, §3) and the row of 27 in 00; REQ-MD-002, REQ-MD-015 and REQ-PRT-011 in 01; 07 §6 (the exit ladder
+mid-rung); 08 T-FSM-068, 069, 070, 087 and 088; 10 §2 (a cancel that can only be wished); 11 §3 and §3a; 12 §5; 13 §5 and §6; 15 §1; 16 §7 (the blocks) and §8;
+17 §3 (with what the Dashboard shows for the block of point 11); 19 §2, §4 and §5; 28 F1a; the M1 task list (§5, §6, §7, §9); the mark in ADR-0059; and the new
 `docs/proposals/2026-12-27-proving-plan.md`. `CLAUDE.md` §2 changes with the freeze (point 19). 18 changed already (point 1).
 The permitted actions of 16 §7 and the schema of 10 §3 change with their code ("Words that go in with their code").
 
@@ -289,9 +301,9 @@ The permitted actions of 16 §7 and the schema of 10 §3 change with their code 
 | Point | Task |
 |---|---|
 | 1 | M1-89: the code row, its words and the cover of a sell in CREATED |
-| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings; the page of Manual in M1-80 |
+| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings, with the chips of Portfolio and Positions and their browser tests; the page of Manual in M1-80 |
 | 5 | M1-115 for the contract and the engine; M1-116 for Positions; M1-80 for Manual |
-| 6, 10 (but the alert after a restart), 13 | M1-115 |
+| 6, 10 (but the alert after a restart), 13 with the help of `shield.fresh_bid_max_age_s` | M1-115 |
 | 9, 11 | M1-48 tests their cells (T-SAF-001) |
 | 10, the alert of T-FSM-255 after a restart | M1-50 |
 | 3, 4, 14 | Not M1: MP, M6 |
