@@ -51,6 +51,8 @@ pub const LATENCY: Duration = Duration::from_millis(250);
 pub const SECOND: Duration = Duration::from_secs(1);
 /// The simulated broker charges what this one would.
 const STANDS_FOR: VenueId = VenueId::Ibkr;
+/// How the broker finds an order unless a scenario says otherwise.
+const BY_ID: OrderLookup = OrderLookup::ByNativeId;
 /// The timer of the trading core.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -182,6 +184,9 @@ pub struct Harness {
     /// The same by the steps that made them: the type of each, or the state that it says.
     items: Vec<Vec<String>>,
     crash: Option<Crash>,
+    /// The engine that takes over after the crash ends too, as soon as it has made its first records,
+    /// and a third one takes over (scenario 25).
+    pub twice: bool,
 }
 
 impl Harness {
@@ -191,7 +196,7 @@ impl Harness {
 
     pub fn with_crash(seed: u64, crash: Option<Crash>) -> Self {
         let mode = ReplaceMode::CancelThenPlace;
-        Self::of(CALL, 1_000_000, seed, crash, mode, BTreeMap::new())
+        Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), BTreeMap::new())
     }
 
     /// At a broker that changes an order where it rests.
@@ -201,7 +206,12 @@ impl Harness {
 
     pub fn in_place_with_crash(seed: u64, crash: Option<Crash>) -> Self {
         let mode = ReplaceMode::AtomicAmend;
-        Self::of(CALL, 1_000_000, seed, crash, mode, BTreeMap::new())
+        Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), BTreeMap::new())
+    }
+    /// At a broker that finds an order by nothing that the engine gives it, only in its history.
+    pub fn by_history_with_crash(seed: u64, crash: Option<Crash>) -> Self {
+        let venue = (ReplaceMode::CancelThenPlace, OrderLookup::HistoryOnly);
+        Self::of(CALL, 1_000_000, seed, crash, venue, BTreeMap::new())
     }
 
     /// Trades the option on SPY. The run begins with so many dollars, and an entry is sized by what
@@ -210,7 +220,7 @@ impl Harness {
         let id = "risk.size_on_full_premium".to_owned();
         let changes = [(id, SettingValue::Flag(false))].into();
         let mode = ReplaceMode::CancelThenPlace;
-        Self::of(SPY, dollars, seed, None, mode, changes)
+        Self::of(SPY, dollars, seed, None, (mode, BY_ID), changes)
     }
 
     /// Trades the option on SPY with limits that let many trades be open at once.
@@ -222,7 +232,7 @@ impl Harness {
         ];
         let changes = changes.map(|(id, most)| (id.to_owned(), SettingValue::Int(most)));
         let mode = ReplaceMode::CancelThenPlace;
-        Self::of(SPY, 100_000_000, seed, None, mode, changes.into())
+        Self::of(SPY, 100_000_000, seed, None, (mode, BY_ID), changes.into())
     }
 
     /// Every buy is one of a strategy with the Day Shield. The values are those that ship, but for
@@ -231,7 +241,7 @@ impl Harness {
         let id = "shield.day.stale_sell_enabled".to_owned();
         let changes = [(id, SettingValue::Flag(false))].into();
         let mode = ReplaceMode::CancelThenPlace;
-        let mut harness = Self::of(CALL, 1_000_000, seed, None, mode, changes);
+        let mut harness = Self::of(CALL, 1_000_000, seed, None, (mode, BY_ID), changes);
         harness.has_a_shield = true;
         harness
     }
@@ -248,7 +258,14 @@ impl Harness {
         ];
         let changes = changes.map(|(id, value)| (format!("shield.day.{id}"), value));
         let mode = ReplaceMode::CancelThenPlace;
-        let mut harness = Self::of(contract, 1_000_000, seed, None, mode, changes.into());
+        let mut harness = Self::of(
+            contract,
+            1_000_000,
+            seed,
+            None,
+            (mode, BY_ID),
+            changes.into(),
+        );
         harness.has_a_shield = true;
         harness.entry_timeout_s = 24 * 3_600;
         harness
@@ -259,13 +276,13 @@ impl Harness {
         dollars: i128,
         seed: u64,
         crash: Option<Crash>,
-        replace_mode: ReplaceMode,
+        (replace_mode, lookup): (ReplaceMode, OrderLookup),
         changes: BTreeMap<String, SettingValue>,
     ) -> Self {
         let registry = Registry::shipped().unwrap();
         let capabilities = VenueCapabilities {
             replace_mode,
-            lookup: OrderLookup::ByNativeId,
+            lookup,
             knows_ended_orders: true,
             day_orders: vec![
                 OrderClass::Entry,
@@ -312,6 +329,7 @@ impl Harness {
             records,
             items: Vec::new(),
             crash,
+            twice: false,
         };
         harness.goes_on();
         harness.is_ready();
@@ -769,6 +787,10 @@ impl Harness {
         created.next().unwrap()
     }
 
+    /// Each command that has reached the broker, by its kind and its order, the oldest first.
+    pub fn got(&self) -> Vec<(&'static str, OrderId)> {
+        self.line.broker().got.clone()
+    }
     /// The steps that made a record of this type, each with the types of all its records.
     pub fn items_with(&self, kind: &str) -> Vec<Vec<String>> {
         let items = self.items.iter();
@@ -827,6 +849,9 @@ impl Harness {
         if let Some(Crash { at, how }) = crash {
             let item = self.item_of(at, last);
             self.ends(item, how);
+            if self.twice {
+                self.restart();
+            }
         } else {
             self.sort_into_items(known);
             self.line.broker().deliver(|_| true);
