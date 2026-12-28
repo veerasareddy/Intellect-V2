@@ -12,7 +12,7 @@ mod flat;
 mod history;
 mod latest;
 mod raises;
-mod stored;
+pub(crate) mod stored;
 
 pub use effective::{EffectiveConfig, InForce};
 pub use flat::{Open, SeenVenue};

@@ -6,6 +6,7 @@ use super::entry::Terms;
 use super::inbox::OfTheFile;
 use super::release::{Held, Place};
 use super::{Core, Fault, ToCore};
+use crate::failure::Resumed;
 use crate::mode_controller::does_not_commit;
 use intellect_core::enums::Side;
 use intellect_core::event::{
@@ -17,6 +18,7 @@ use intellect_core::trading_types::{
     VenueReport,
 };
 use std::sync::Arc;
+use std::sync::mpsc::SyncSender;
 use storage::emergency::{Found, Ground, Told};
 use storage::journal::{JournalError, Replayed};
 use trading::account::{Account, LessRisk};
@@ -50,6 +52,9 @@ impl Core {
         kept.extend(self.unwritten.drain(..).flatten());
         self.inbox.not_recorded(kept.clone());
         // A Resume that did not get through leaves everything as it was.
+        if self.failure.commits() {
+            self.world.modes.halts_behind_the_resume();
+        }
         self.failure.goes_on(does_not_commit());
         if !has_a_file {
             return;
@@ -196,6 +201,11 @@ impl Core {
                 // The log names a file that could not be laid out, and the first append tries again.
                 OfTheFile::Told(Told::LaidOut(_)) => {}
                 OfTheFile::Replayed(replayed) => self.has_the_journal_back(replayed)?,
+                OfTheFile::Silent => {
+                    let records = self.failure.gives_up(does_not_commit());
+                    self.world.modes.were_appended(&records, false);
+                    self.are_at(&records, Place::Nowhere);
+                }
             }
         }
         if self.failure.makes_ready && self.world.link.is_ready() {
@@ -203,6 +213,16 @@ impl Core {
             self.world.modes.ready();
         }
         Ok(has_worked)
+    }
+
+    /// The owner's Resume. While a commit hangs it is refused (scenario 85).
+    pub(super) fn resumes(&mut self, record: Box<Record>, answer: SyncSender<Resumed>) {
+        if self.journal.is_outstanding() {
+            // Whoever has asked can have gone.
+            let _ = answer.send(Err(does_not_commit()));
+        } else {
+            self.failure.resumes(record, answer, does_not_commit());
+        }
     }
 
     /// Brings the file and the memory into the journal (T-FSM-299).

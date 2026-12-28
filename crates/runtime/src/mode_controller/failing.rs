@@ -1,7 +1,7 @@
 //! The modes while the journal cannot commit and the trading core has the emergency log (10 §2). What
 //! lowers what can happen is recorded there, and only the owner's Resume leads back.
 
-use super::state::{Given, Start, State, halted_by};
+use super::state::{Given, Start, State};
 use super::{ModeController, permits};
 use crate::engine::EngineError;
 use crate::trading_core::ToCore;
@@ -164,12 +164,7 @@ impl ModeController {
                 }
                 None => {}
             }
-            let judged = permits::resume(&state).and_then(|()| password.clone());
-            let judged = judged.and_then(|()| match state.effective().halts.last() {
-                Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
-                _ => Ok(()),
-            });
-            if let Err(reason) = judged {
+            if let Err(reason) = permits::resumes(&state, password.clone(), halts) {
                 let given = Given::Refused(reason.clone());
                 state.answers.insert(key, given);
                 return Err(reason.into());

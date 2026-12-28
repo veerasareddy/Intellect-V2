@@ -75,6 +75,7 @@ impl Bench {
             reader: Reader::open(&dir).unwrap(),
             modes: modes.clone(),
             core: Some(core.clone()),
+            in_doubt: Vec::new(),
             market,
             notify,
             session: session.clone(),

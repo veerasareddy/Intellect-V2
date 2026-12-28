@@ -226,7 +226,7 @@ pub(crate) struct Threads {
 }
 
 type Panic = Box<dyn Any + Send>;
-type Played = (
+pub(crate) type Played = (
     Prepared,
     Bars,
     Arc<JournalWriter>,

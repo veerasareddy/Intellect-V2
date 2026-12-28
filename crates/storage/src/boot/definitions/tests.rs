@@ -1,7 +1,10 @@
 //! Each test changes the tables behind the writer's back, as a tampered or damaged file would be.
 
 use super::*;
+use crate::boot::update;
+use crate::instance::InstanceLock;
 use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+use crate::open::OpenError;
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::event::{
     DefinitionApplied, DefinitionArchived, DefinitionAuthor, DefinitionCause, DefinitionCreated,
@@ -183,6 +186,25 @@ fn t_stu_027_a_state_that_is_not_that_of_the_last_record_is_corrected_and_named(
     ];
     assert_eq!(found, all);
     assert_eq!(temp.rows(), right);
+}
+
+/// The check of an update compares every table with its rebuild, and this one is put right first.
+#[test]
+fn t_stu_027_a_wrong_state_keeps_no_new_build_from_starting() {
+    let temp = Temp::new("update", day());
+    let starts = || {
+        let lock = InstanceLock::take(&temp.0).unwrap();
+        let fits = |_: &mut Reader| Ok::<(), OpenError>(());
+        update::open(&temp.0, &lock, Some("2.2.0 0a1b2c3"), fits, &|| {})
+    };
+    temp.tamper("UPDATE definitions SET state = 'ACTIVE' WHERE id = 'sc_archived'");
+    assert!(starts().unwrap());
+    assert_eq!(temp.rows(), RIGHT.map(str::to_owned));
+
+    // Any other difference still does.
+    temp.tamper("UPDATE definitions SET created_ts = 1 WHERE id = 'sc_archived'");
+    let error = starts().unwrap_err();
+    assert!(format!("{error:?}").contains("OtherRows"), "{error:?}");
 }
 
 #[test]

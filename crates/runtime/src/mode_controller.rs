@@ -14,6 +14,7 @@
 
 mod failing;
 mod gate;
+mod latch;
 mod permits;
 mod state;
 mod stopping;
@@ -21,6 +22,7 @@ mod stopping;
 pub(crate) mod tests;
 
 pub(crate) use failing::does_not_commit;
+pub(crate) use latch::STANDS_STILL;
 pub use permits::Action;
 
 use crate::engine::{EngineError, SubscriberId, Subscription};
@@ -56,6 +58,8 @@ struct Shared {
     /// `None` once the engine ends.
     reader: Mutex<Option<Reader>>,
     state: Mutex<State>,
+    /// What the watchdog has left for whoever takes the state next.
+    left: Mutex<Option<Record>>,
 }
 
 /// What a command does once nothing speaks against it.
@@ -127,6 +131,7 @@ impl ModeController {
             registry,
             reader: Mutex::new(Some(reader)),
             state: Mutex::new(state),
+            left: Mutex::default(),
         })))
     }
 
@@ -362,12 +367,7 @@ impl ModeController {
             unrecorded: Unrecorded::NotTaken,
         };
         self.command(id, key, change, |state| {
-            permits::resume(state)?;
-            password?;
-            match state.effective().halts.last() {
-                Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
-                _ => Ok(()),
-            }
+            permits::resumes(state, password, halts)
         })
     }
 
@@ -639,10 +639,6 @@ impl ModeController {
         self.end_subscriptions();
         let reader = self.0.reader.lock();
         reader.unwrap_or_else(PoisonError::into_inner).take();
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn settled(&self) -> MutexGuard<'_, State> {

@@ -10,12 +10,16 @@
 //!   item is refused.
 //! - **Failed.** A commit returned an error, or the thread panicked. Nothing is committed after
 //!   that, so no record passes the gap. Every caller that waits for a record and every later
-//!   hand-over gets the error. Only `replay` and a new start leave this state.
+//!   hand-over gets the error. Only `replay` and a new start leave this state. One that hangs is
+//!   treated as failed (`hang`).
 //! - **Stopped.** `shutdown` was called. Everything handed over before it is committed, and every
 //!   later hand-over is refused.
 //!
 //! `replay` stores the records that could not be stored in time: those of `emergency.log`, and at the
 //! owner's Resume those that waited in memory (10 §2, "Emergency log").
+
+mod hang;
+mod progress;
 
 use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
@@ -25,6 +29,7 @@ use intellect_core::contract::AllocationId;
 use intellect_core::event::{Event, EventError, EventType, LinkedId, Record};
 use intellect_core::id::{EventId, IdError, IdempotencyKey, OrderId};
 use intellect_core::time::{MonoNs, TsNs};
+use progress::{End, Progress, State, locked};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
 use std::fmt;
@@ -34,7 +39,7 @@ use std::mem;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -86,8 +91,8 @@ pub struct JournalWriter<R = Record> {
     /// `None` after a shutdown, which holds this lock until the thread has ended.
     thread: Mutex<Option<JoinHandle<()>>>,
     progress: Arc<Progress>,
-    /// Held as long as this value lives. `drop` ends the thread first.
-    _instance: InstanceLock,
+    /// Held as long as this value or the thread lives: `drop` leaves one that hangs behind.
+    _instance: Arc<InstanceLock>,
 }
 
 struct Handover<R> {
@@ -179,9 +184,14 @@ impl<R: Send + 'static> JournalWriter<R> {
             progress: Arc::clone(&progress),
         };
         let (queue, receiver) = sync_channel(capacity);
+        let instance = Arc::new(instance);
+        let held = Arc::clone(&instance);
         let thread = thread::Builder::new()
             .name("journal-writer".to_owned())
-            .spawn(move || writer.work(&receiver))
+            .spawn(move || {
+                let _held = held;
+                writer.work(&receiver);
+            })
             .map_err(JournalError::Thread)?;
         Ok(Self {
             handover: Mutex::new(Some(Handover {
@@ -267,6 +277,7 @@ impl<R> JournalWriter<R> {
             self.progress.change(|state| state.replays = false);
         } else {
             open.next_seq = None;
+            self.progress.change(|state| state.has_given_up = false);
         }
         sent
     }
@@ -347,15 +358,21 @@ impl<R> JournalWriter<R> {
     /// the one that ended the writer before.
     pub fn shutdown(&self) -> Result<(), JournalError> {
         // This closes the queue, and its lock is free again before the wait begins.
-        drop(locked(&self.handover).take());
+        let last = locked(&self.handover).take().map(|open| open.next_seq);
+        if let Some(next_seq) = last {
+            self.progress.change(|state| state.next_at_end = next_seq);
+        }
         let mut thread = locked(&self.thread);
+        if self.progress.ends_in_a_hang() {
+            return Err(JournalError::Hangs);
+        }
         if let Some(thread) = thread.take() {
             // A panic of the thread is in `end`.
             let _ = thread.join();
         }
-        match self.progress.end() {
-            End::Stopped => Ok(()),
-            end => Err(end.error()),
+        match self.progress.refusal() {
+            JournalError::Stopped => Ok(()),
+            error => Err(error),
         }
     }
 }
@@ -366,104 +383,6 @@ impl<R> Drop for JournalWriter<R> {
             tracing::error!("the journal writer had failed: {error}");
         }
     }
-}
-
-/// What the thread has reached, for every other thread to read.
-struct Progress {
-    state: Mutex<State>,
-    changed: Condvar,
-}
-
-struct State {
-    durable_seq: u64,
-    /// `None` while the thread commits.
-    end: Option<End>,
-    /// A replay waits or runs.
-    replays: bool,
-    /// How many are done.
-    replayed: u64,
-}
-
-impl State {
-    /// Whether the record with this `seq` is durable. `None` while that can still change.
-    fn stored(&self, seq: u64) -> Option<Result<(), JournalError>> {
-        if self.durable_seq >= seq {
-            return Some(Ok(()));
-        }
-        self.end.as_ref().map(|end| Err(end.error()))
-    }
-}
-
-#[derive(Clone)]
-enum End {
-    Stopped,
-    Failed(Arc<rusqlite::Error>),
-    Panicked,
-}
-
-impl End {
-    fn error(&self) -> JournalError {
-        match self {
-            Self::Stopped => JournalError::Stopped,
-            Self::Failed(error) => JournalError::Commit(Arc::clone(error)),
-            Self::Panicked => JournalError::Panicked,
-        }
-    }
-}
-
-impl Progress {
-    fn new(durable_seq: u64) -> Self {
-        let state = State {
-            durable_seq,
-            end: None,
-            replays: false,
-            replayed: 0,
-        };
-        Self {
-            state: Mutex::new(state),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn change(&self, change: impl FnOnce(&mut State)) {
-        change(&mut locked(&self.state));
-        self.changed.notify_all();
-    }
-
-    fn wait_for<T>(&self, ready: impl Fn(&State) -> Option<T>) -> T {
-        let mut state = locked(&self.state);
-        loop {
-            if let Some(value) = ready(&state) {
-                return value;
-            }
-            let changed = self.changed.wait(state);
-            state = changed.unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    fn is_running(&self) -> bool {
-        let state = locked(&self.state);
-        state.end.is_none() && !state.replays
-    }
-
-    /// Why nothing more is taken. While the thread still commits and replays nothing, only a
-    /// shutdown is a reason.
-    fn refusal(&self) -> JournalError {
-        let state = locked(&self.state);
-        if state.replays {
-            return JournalError::Replaying;
-        }
-        state.end.as_ref().unwrap_or(&End::Stopped).error()
-    }
-
-    /// Waits until the thread commits nothing more.
-    fn end(&self) -> End {
-        self.wait_for(|state| state.end.clone())
-    }
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What the thread stores for a record. The other calls tell what the thread does beside that: the
@@ -663,6 +582,7 @@ impl<P: Project> Writer<P> {
                 end: None,
                 replays: false,
                 replayed: state.replayed + 1,
+                ..*state
             }
         });
         self.replays = false;
@@ -964,6 +884,8 @@ pub enum JournalError {
     Commit(Arc<rusqlite::Error>),
     /// The thread panicked. The writer takes nothing more but a replay.
     Panicked,
+    /// A commit or a replay has not come back in time. The writer takes nothing more but a replay.
+    Hangs,
     /// A replay waits or runs, and until it is done nothing else is taken.
     Replaying,
     /// The writer was shut down.
@@ -980,6 +902,7 @@ impl fmt::Display for JournalError {
             Self::Thread(error) => write!(f, "cannot start the journal writer: {error}"),
             Self::Commit(error) => write!(f, "the journal commit failed: {error}"),
             Self::Panicked => f.write_str("the journal writer panicked"),
+            Self::Hangs => f.write_str("the journal writer does not come back"),
             Self::Replaying => f.write_str("the journal writer has a replay to finish first"),
             Self::Stopped => f.write_str("the journal writer is stopped"),
             Self::Full => {
@@ -2273,7 +2196,7 @@ mod tests {
             })),
             thread: Mutex::new(None),
             progress: Arc::new(Progress::new(0)),
-            _instance: InstanceLock::take(&temp.0).unwrap(),
+            _instance: Arc::new(InstanceLock::take(&temp.0).unwrap()),
         };
         let refused = writer.append(record(1));
         // The drop waits for it.

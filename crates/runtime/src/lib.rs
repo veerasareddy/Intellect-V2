@@ -13,6 +13,7 @@
 #[cfg(any(test, feature = "contract-suite"))]
 extern crate self as runtime;
 
+pub mod boot;
 pub mod config_authority;
 // With `test` the gate also checks it as a module of this library.
 #[cfg(any(test, feature = "contract-suite"))]
@@ -42,3 +43,4 @@ mod stop;
 mod studio;
 mod trades;
 pub mod trading_core;
+mod watchdog;

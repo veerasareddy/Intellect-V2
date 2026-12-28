@@ -3,6 +3,7 @@
 
 mod alerts;
 mod faults;
+mod streams;
 
 pub use alerts::{AlertedOrder, StoredAlert};
 pub use faults::{Broken, Fault};
@@ -15,7 +16,6 @@ use intellect_core::event::{
     ConfigVersionApplied, Event, EventError, EventType, OwnerProfileChanged, Record, Stream,
 };
 use intellect_core::id::{ConfigVersion, IdempotencyKey, InstallId, canonical_text};
-use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{HaltCause, ManualRoute};
 use rusqlite::types::Type;
@@ -139,24 +139,6 @@ impl Reader {
     /// Every record after this `seq`, the oldest first, each with its own.
     pub fn records_after(&self, seq: u64) -> Result<Vec<(u64, Record)>, ReadError> {
         self.records(&after(), [seq])
-    }
-
-    /// The accounts at a broker of which the journal has a record. The simulator is no broker.
-    pub fn broker_accounts(&self) -> Result<Vec<AccountRef>, ReadError> {
-        let not_read = |error| ReadError(Cause::Journal(error));
-        let mut query = self.0.prepare(ACCOUNT_STREAMS).map_err(not_read)?;
-        let streams = query.query_map([], |row| row.get::<_, String>(0));
-        let mut accounts = Vec::new();
-        for stream in streams.map_err(not_read)? {
-            let stream = stream.map_err(not_read)?.parse();
-            let stream = stream.map_err(|error| ReadError(Cause::NotAStream(error)))?;
-            if let Stream::Account(account) = stream
-                && account.venue() != VenueId::Sim
-            {
-                accounts.push(account);
-            }
-        }
-        Ok(accounts)
     }
 
     /// The install id of the owner, `None` before they are created. A table that names another one
@@ -287,10 +269,6 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
     })?;
     rows.collect()
 }
-
-/// Every stream that begins with `acct:`, once each: the `;` is the character after the colon.
-const ACCOUNT_STREAMS: &str =
-    "SELECT DISTINCT stream FROM journal WHERE stream >= 'acct:' AND stream < 'acct;'";
 
 fn records(
     db: &Connection,
@@ -487,6 +465,7 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
+    use super::streams::{ACCOUNT_STREAMS, part_of_stream};
     use super::*;
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
@@ -496,6 +475,7 @@ mod tests {
     };
     use intellect_core::id::EventId;
     use intellect_core::reason::{Reason, ReasonCode};
+    use intellect_core::scope::AccountRef;
     use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
@@ -893,6 +873,37 @@ mod tests {
 
         let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
         assert_eq!(plan(&reader, &whole_stream(), ["config"]), [index]);
+    }
+
+    #[test]
+    fn one_stream_is_read_in_parts_behind_a_record_of_it() {
+        let temp = Temp::new("parts");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        for number in 1..=8 {
+            let stream = match number % 2 {
+                0 => Stream::Config,
+                _ => Stream::System,
+            };
+            let of_one = Record {
+                stream,
+                ..record(number, 7)
+            };
+            writer.append(of_one).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let part = |seq, count| {
+            let part = reader.stream_after(&Stream::Config, seq, count).unwrap();
+            part.into_iter().map(|(seq, _)| seq).collect::<Vec<_>>()
+        };
+        assert_eq!(part(0, 3), [2, 4, 6]);
+        assert_eq!(part(6, 3), [8]);
+        assert!(part(8, 3).is_empty());
+        let plan = plan(&reader, &part_of_stream(), params!["config", 2, 3]);
+        let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 \
+                     (stream=? AND stream_seq>?)";
+        assert_eq!(plan[0], index);
     }
 
     #[test]

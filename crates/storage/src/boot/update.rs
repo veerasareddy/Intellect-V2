@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{IntegrityError, check, check_file, connection, is_surely_empty};
+use super::{IntegrityError, check, check_file, connection, definitions, is_surely_empty};
 use crate::copy::{CopyError, Partial, copy_pages, log_of, replace, sync_name};
 use crate::instance::InstanceLock;
 use crate::open::{MAIN, OpenError, migrate, without_log};
@@ -348,17 +348,16 @@ impl Update<'_> {
         check(self.dir).map_err(Cause::Integrity)
     }
 
-    /// CHECKING, on a file that passed its integrity check: the journal is read to its end, every
-    /// projection is what the journal gives, and the settings fit.
+    /// CHECKING, on a sound file: the state of a definition is corrected, and all else has to fit.
     fn accept<E: Error + Send + Sync + 'static>(
         &self,
         settings: impl FnOnce(&mut Reader) -> Result<(), E>,
     ) -> Result<(), Cause> {
+        definitions::check(self.dir).map_err(Cause::Integrity)?;
         let file = self.rebuilt();
         self.at(Step::Rebuild, &file.0)?;
         let rebuilt = rebuild(self.dir, self.dir.path()).map_err(Cause::Rebuild)?;
-        let mut tables = rebuilt.tables.into_iter();
-        if let Some(other) = tables.find(|table| !table.are_equal()) {
+        if let Some(other) = rebuilt.tables.into_iter().find(|table| !table.are_equal()) {
             return Err(Cause::OtherRows(other.table));
         }
         drop(file);

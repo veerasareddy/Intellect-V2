@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mode_controller::tests::read_from;
-use crate::owner::store::StoreError;
+use crate::owner::store::{SecretStore, StoreError};
 use api::ops::session::Secret;
 use intellect_core::event::ModeChanged;
 use std::sync::mpsc::Sender;

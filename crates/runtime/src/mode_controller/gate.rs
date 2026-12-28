@@ -34,6 +34,35 @@ impl ModeController {
         (manual_book(&modes), modes.environment)
     }
 
+    /// The start has finished (04 §6): the state and the shields are loaded, and each venue was
+    /// compared and swept, or it could not be reached. The one definition of that: whoever starts
+    /// the engine says it when no venue is linked, and the trading core when its own is so far.
+    pub(crate) fn start_has_finished(&self) {
+        let mut state = self.lock();
+        let halts = state.halts;
+        state.halts_in_start.get_or_insert(halts);
+    }
+
+    pub(crate) fn has_finished_its_start(&self) -> bool {
+        self.lock().halts_in_start.is_some()
+    }
+
+    /// The Resume does every step of the start again then (04 §6, T-FSM-309). A latch from before
+    /// this run is no such halt.
+    pub(crate) fn was_halted_in_its_start(&self) -> bool {
+        let state = self.lock();
+        state.halts_in_start.unwrap_or(state.halts) > 0
+    }
+
+    /// Judges a Resume that the next process records.
+    pub(crate) fn may_resume(
+        &self,
+        password: Result<(), Reason>,
+        halts: u64,
+    ) -> Result<(), Reason> {
+        permits::resumes(&self.settled(), password, halts)
+    }
+
     /// How often the modes have changed since the start. Whoever keeps something that holds for one
     /// version of them compares it.
     pub(crate) fn version(&self) -> u64 {

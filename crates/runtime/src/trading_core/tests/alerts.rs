@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use trading::account::Policy;
 
 const EXIT: &str = "position.exit_not_closed.v1";
-const GAP: &str = "risk.protection.coverage_gap.v1";
+pub(super) const GAP: &str = "risk.protection.coverage_gap.v1";
 
 /// Notify on the journal and the inbox of this core, on its own thread as in the engine.
 pub(super) struct Told {
@@ -28,14 +28,14 @@ impl Told {
             journal,
             facts: Reader::open(dir).unwrap(),
             clock: bench.clock.clone(),
-            ids: Box::new(SeededIds::new(50)),
+            ids: Box::new(SeededIds::new(50 + bench.journal.durable_seq())),
             registry: Arc::new(Registry::shipped().unwrap()),
             modes: bench.modes.clone(),
             session,
-            core: Some(bench.to_core.clone()),
         };
         let (to_notify, queue) = ToNotify::new();
-        let notify = Notify::begin(parts, &to_notify).unwrap();
+        let notify = Notify::new(parts).unwrap();
+        let notify = notify.begin(Some(bench.to_core.clone()), &to_notify);
         let thread = notify.start(queue).unwrap();
         Self { to_notify, thread }
     }

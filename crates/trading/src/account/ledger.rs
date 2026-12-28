@@ -941,7 +941,7 @@ impl Ledger {
 
     /// The trade that the fees of an execution belong to: the one that has them, or else the first
     /// one that has contracts of it. The venue can have taken it back until a trade ended.
-    fn payer(&self, key: &ExecKey) -> Option<&Allocation> {
+    pub(super) fn payer(&self, key: &ExecKey) -> Option<&Allocation> {
         let parts = self.allocations.iter();
         let parts = parts.filter_map(|it| Some((it, it.part(key)?)));
         let payer = parts.min_by_key(|(_, part)| (part.fees.is_none(), part.qty == 0));

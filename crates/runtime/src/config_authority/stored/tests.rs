@@ -8,6 +8,7 @@ use crate::config_authority::tests::{Temp, body_with, entry, foreign, from_0_to_
 use intellect_core::config::{Range, Shipped, ValueType};
 use intellect_core::event::{ConfigCause, Event, Record};
 use intellect_core::id::IdempotencyKey;
+use std::time::Duration;
 use storage::journal::JournalWriter;
 
 const KEEP: &str = "backups.keep";
@@ -50,6 +51,26 @@ fn change(field: &str, [old, new]: [&str; 2], reason: &str) -> ConfigChange {
         waits_for: WaitsFor::Nothing,
         old_was_waiting: false,
     }
+}
+
+/// A trade exits by the settings that it was entered with, whatever has come since (13 §4).
+#[test]
+fn an_open_trade_gets_the_settings_of_its_own_version_after_a_restart() {
+    let versions = [40, 50, 60].map(|seconds| {
+        let mut body: Map<String, Value> = serde_json::from_str(&body_with(14)).unwrap();
+        body.insert("market.feed_down_s".to_owned(), seconds.into());
+        ConfigVersionApplied {
+            number: seconds / 10,
+            body: serde_json::to_string(&body).unwrap(),
+            cause: ConfigCause::OwnerEdit,
+            changes: Vec::new(),
+        }
+    });
+    for seconds in [40, 50, 60] {
+        let own = settings_of(seconds / 10, &versions).unwrap();
+        assert_eq!(own.market_feed_down_s, Duration::from_secs(seconds));
+    }
+    assert!(settings_of(7, &versions).is_none());
 }
 
 /// The settings of this build with one more.

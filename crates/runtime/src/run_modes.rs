@@ -14,6 +14,7 @@ use crate::market_loop::day::Bars;
 use crate::market_loop::{self, Through};
 use crate::notify::ToNotify;
 use crate::player::{NotLoaded, Prepared, RunNote, Session};
+use crate::watchdog::Watchdog;
 use api::envelope::Refusal;
 use api::types::market::StartCapital;
 use intellect_core::event::Record;
@@ -72,6 +73,8 @@ fn finish(begun: Begun, registry: Arc<Registry>) -> Result<RunResult, BacktestEr
     let (records, parts, prepared, _, trading) = begun;
     let dir = DataDir::open(Some(prepared.dir.path())).map_err(NotLoaded::Place);
     let dir = dir.map_err(Why::NotBegun)?;
+    let watchdog = Watchdog::start(trading.watched());
+    let _watchdog = watchdog.map_err(|it| Why::NotBegun(NotLoaded::NoTrading(it.to_string())))?;
     let reader = trading.on_this_thread().map_err(Why::NotBegun)?;
     let (journal, in_force) = (Arc::clone(&records.journal), records.authority.in_force());
     let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;

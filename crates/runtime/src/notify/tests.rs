@@ -92,10 +92,10 @@ impl Run {
             registry,
             modes: modes.clone(),
             session: session.clone(),
-            core: None,
         };
+        modes.start_has_finished();
         let (to_notify, _) = ToNotify::new();
-        let notify = Notify::begin(parts, &to_notify).unwrap();
+        let notify = Notify::new(parts).unwrap().begin(None, &to_notify);
         let ids = SeededIds::new(30_000 + found);
         Self {
             journal,
