@@ -14,9 +14,11 @@ export const playedDay = async (page: Page): Promise<void> => {
   await expect(drawer).toContainText('Standing still')
   await page.keyboard.press('Escape')
 }
-/** The sign-in lands on the Dashboard. It is opened anew after the day was played, so that it asks what the recording holds then. */
+/** The sign-in lands on the Dashboard. It is opened anew after the day was played, so that it asks what the recording holds then:
+    another page is shown first, so that the Dashboard is left and not kept. */
 export const dashboardAfterTheDay = async (page: Page): Promise<void> => {
   await page.goto('/#positions')
+  await expect(page.getByRole('heading', { level: 1, name: /Positions Dashboard/ })).toBeVisible()
   await page.goto('/#dashboard')
   await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
 }
