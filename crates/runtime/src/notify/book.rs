@@ -42,7 +42,7 @@ impl Notify {
         open.map(|(id, _)| *id).collect()
     }
 
-    fn raise(&mut self, mut raise: Raise, fact: Fact) {
+    pub(super) fn raise(&mut self, mut raise: Raise, fact: Fact) {
         let is_event = raise.state.is_none();
         let of_fact = || fact.id.map(|id| canonical_text(id.as_bytes()));
         let cause = raise.state.take().or_else(of_fact).unwrap_or_default();

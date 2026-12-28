@@ -19,6 +19,15 @@ const SIGNS: [&str; 3] = [
 const PLACES: &[(&str, Option<(&str, &str)>)] = &[
     // The word in the contract.
     ("crates/api/src/types/system.rs", None),
+    // It stores the latch of a start that failed. The engine that stands in is halted by the same
+    // cause.
+    (
+        "crates/runtime/src/boot/failed.rs",
+        Some((
+            "crates/runtime/src/engine/opening.rs",
+            "parts.modes.halt(failed.cause)",
+        )),
+    ),
     (
         "crates/runtime/src/config_authority.rs",
         Some((

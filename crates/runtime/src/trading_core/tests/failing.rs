@@ -6,6 +6,7 @@ mod by_hand;
 mod inbox;
 mod runs;
 
+use super::alerts::{GAP, Told as ToldToTheOwner};
 use super::exits::restored;
 use super::planned_stop::Planned;
 use super::*;
@@ -821,6 +822,53 @@ fn a_restart_finds_the_kill_switch_the_takeover_and_the_flatten_of_the_emergency
     let account = both.bench.core.seats[0].account();
     assert_eq!(account.not_flat(), []);
     both.nothing_left_without_a_record();
+}
+
+/// A start tells the owner of the takeover that it finds in the file. A hand-back after it is lost
+/// with the run (ADR-0057, point 30), so the alert names the sell that came of it and can still
+/// fill. That holds too when the takeover was told before.
+#[test]
+fn a_start_tells_of_a_takeover_and_of_the_sell_behind_a_lost_hand_back() {
+    for (is_told_before, hands_back) in [(false, false), (false, true), (true, true)] {
+        let (mut both, target) = Both::with_a_position();
+        if is_told_before {
+            let told = ToldToTheOwner::start(&both.bench);
+            both.does(takeover(&target));
+            assert_eq!(told.of(GAP).len(), 1);
+            told.end();
+        }
+        both.fails();
+        if !is_told_before {
+            both.does(takeover(&target));
+        }
+        both.goes_on(20);
+        if hands_back {
+            both.does(What::Policy {
+                trade_id: target.trade_id,
+                policy: Policy::SystemManaged,
+            });
+            both.goes_on(20);
+        }
+        let sell = both.last_sell();
+        assert_eq!(sell.order_id != target.order_id, hands_back);
+
+        let mut both = both.restarts();
+        let told = ToldToTheOwner::start(&both.bench);
+        let open = told.of(GAP);
+        let [alert] = &open[..] else {
+            panic!("{open:?}");
+        };
+        let text = alert["text"].as_str().unwrap();
+        assert!(text.contains("You manage the position in"), "{text}");
+        assert_eq!(alert["waits_for_owner"], true);
+        let names_the_sell = text.contains("Its own order to sell 27 of it can still work");
+        assert_eq!(names_the_sell, hands_back, "{text}");
+        // Only the takeover of the file is new to this run, and it ends the sells before it.
+        both.goes_on(50);
+        let works_on = both.bench.state(sell.order_id) == Some(OrderState::Acked);
+        assert_eq!(works_on, is_told_before);
+        told.end();
+    }
 }
 
 /// The hard stop has left by the emergency log, and then the run ends. The next one knows the order,

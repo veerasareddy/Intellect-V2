@@ -70,9 +70,20 @@ impl ModeController {
     /// (T-FSM-321, T-FSM-322). Nothing is entered before the boot gate has passed once more. A state
     /// that was not loaded yet begins from the first step (T-FSM-323).
     pub(crate) fn keep_running(&self, is_loaded: bool) {
-        let mut state = self.lock();
+        let clock = &*self.0.clock;
+        let mut state = self.settled();
         state.stop = None;
+        let has_left_a_mark = state.has_left_a_mark();
         state.take_the_mark_back();
+        if has_left_a_mark {
+            // As its last record that mark would hide a crash of this run from the next start (10
+            // §2). So one follows it, and it changes nothing.
+            let engaged = state.effective().kill_switch;
+            let key = format!("KEPT RUNNING {} {}", state.changes(), clock.ts_ns().0);
+            let key = IdempotencyKey::of(key.as_bytes());
+            let still = Event::ModeChanged(ModeChanged::KillSwitch { engaged });
+            state.add(None, vec![(key, still)], clock);
+        }
         state.start = match is_loaded {
             true => Start::NotReady,
             false => Start::Booting,
@@ -241,6 +252,12 @@ impl State {
     pub(super) fn has_the_mark(&self, records: &[EventId]) -> bool {
         let mut marked = self.marked().into_iter().flatten();
         marked.any(|mark| records.contains(&mark.event_id))
+    }
+
+    /// Whether the last mark is in the journal, or on its way there.
+    fn has_left_a_mark(&self) -> bool {
+        let taken = self.mark.and_then(|ticket| self.waiting(ticket)?);
+        taken.is_some() || self.last_mark.is_some()
     }
 
     /// A mark that the journal has not taken never gets there: the run goes on, or another mark

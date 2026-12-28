@@ -264,7 +264,7 @@ const RECORDINGS: [(&str, Before, Script); 25] = [
         engine.command("player.control", &with_token(&load, &last));
     }),
     // The same with an open position and a sell that rests at the broker. A normal start has no
-    // trading core yet (M1-50), so the test puts into the answer what a core has said to such a stop.
+    // trading core yet (M2), so the test puts into the answer what a core has said to such a stop.
     (
         "player-load-open-position-by-the-test.json",
         Before::SignedOut,

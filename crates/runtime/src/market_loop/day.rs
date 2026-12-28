@@ -3,7 +3,7 @@
 
 use crate::player::Load;
 use adapters::replay::text::{self, TextError};
-use intellect_core::id::PayloadHash;
+use intellect_core::id::{CommandId, IdempotencyKey, PayloadHash, canonical_text};
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use storage::market_db::{MarketDb, MarketDbError};
 use storage::paths::BUILD;
 use storage::recording::{RecordedDay, RecordingError, read_day, write_day};
 use trading::signal::eval::{Catalogue, CatalogueError};
+use uuid::Uuid;
 
 /// How long the word of a LOAD is good. The new process waits 30 s at most for the old one.
 const WORD: Duration = Duration::from_secs(300);
@@ -88,14 +89,54 @@ pub(crate) fn takes_back(data: &Path) {
 /// Whether the process before this one has just left that word. It is good for one start, because
 /// this takes it away, and so does `clear`. A folder with something in it is none.
 pub(crate) fn was_asked(data: &Path, load: &Load, now: TsNs) -> bool {
-    let folder = asked(data, load);
-    let made = fs::metadata(&folder).and_then(|folder| folder.modified());
+    takes(&asked(data, load), now)
+}
+
+/// Leaves word for the next process that the owner has ended the halt of a start that failed. The
+/// name of the folder has the command and its key, for the record of it.
+pub(crate) fn ask_to_resume(
+    data: &Path,
+    command: CommandId,
+    key: IdempotencyKey,
+) -> io::Result<()> {
+    let command = canonical_text(command.as_bytes());
+    let folder = format!("{}{command}_{key}", resumes(data));
+    match make_own(&env::temp_dir().join(folder)) {
+        // The same command once more.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
+    }
+}
+
+/// That word, when the process before this one has just left it. It is good for one start, as that
+/// of a LOAD is.
+pub(crate) fn was_asked_to_resume(data: &Path, now: TsNs) -> Option<(CommandId, IdempotencyKey)> {
+    let begins = resumes(data);
+    let folders = fs::read_dir(env::temp_dir()).ok()?.flatten();
+    let mut words = folders.filter_map(|entry| {
+        let name = entry.file_name();
+        let (command, key) = name.to_str()?.strip_prefix(&begins)?.split_once('_')?;
+        let command = Uuid::try_parse(command).ok()?;
+        let command = CommandId::from_bytes(*command.as_bytes()).ok()?;
+        Some((entry.path(), (command, key.parse().ok()?)))
+    });
+    let (folder, word) = words.next()?;
+    takes(&folder, now).then_some(word)
+}
+
+fn resumes(data: &Path) -> String {
+    format!("{}-resumes-", name(data))
+}
+
+/// Takes a word away. Whether it was there, and not older than it may be.
+fn takes(folder: &Path, now: TsNs) -> bool {
+    let made = fs::metadata(folder).and_then(|folder| folder.modified());
     let made = made.map(|made| made.duration_since(UNIX_EPOCH).unwrap_or_default());
     // As numbers, because the time of Windows has steps of 100 ns. A clock that was set back makes
     // no word old.
     let now = Duration::from_nanos(now.0.try_into().unwrap_or(0));
     let is_new = made.is_ok_and(|made| now.saturating_sub(made) <= WORD);
-    fs::remove_dir(&folder).is_ok() && is_new
+    fs::remove_dir(folder).is_ok() && is_new
 }
 
 /// Another build can write the values in another way. It plays nothing then.

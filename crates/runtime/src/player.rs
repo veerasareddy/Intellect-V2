@@ -8,6 +8,7 @@ pub(crate) mod desk;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::boot::Linked;
 use crate::definitions::{self, Registry};
 use crate::engine::StartError;
 use crate::market_loop::day::{Bars, DayError, Scratch, ToPlay};
@@ -58,6 +59,8 @@ pub enum Restart {
 pub(crate) enum Begin {
     /// With why the last LOAD did not load its session.
     Normal(Option<Refusal>),
+    /// A normal start with a venue.
+    Linked(Box<Linked>),
     Play(Load, Session),
 }
 

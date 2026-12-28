@@ -2,14 +2,16 @@
 //! journal, and the orders that they speak of.
 
 use super::{Cause, ReadError, Reader};
+use crate::journal::STORED_ROWS;
 use crate::projection::alerts::{bytes_of, exposure_of, scope_of};
 use intellect_core::contract::ExposureKey;
 use intellect_core::enums::Side;
-use intellect_core::event::{AlertIntentCreated, EventType};
+use intellect_core::event::{AlertIntentCreated, Event, EventType};
 use intellect_core::id::{EventId, OrderId, TradeId, canonical_text};
 use intellect_core::time::TsNs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Params, Row, params};
+use std::collections::HashSet;
 use std::fmt;
 
 /// A row of `alert_inbox`.
@@ -78,10 +80,39 @@ impl Reader {
         found.map_err(not_read)
     }
 
+    /// The orders that the owner had settled with the broker and that had not worked again by this
+    /// `seq` (08 T-FSM-255). Few trades have one, and only the records of those are read. Each start
+    /// asks it once.
+    pub fn settled_orders(&self, up_to: u64) -> Result<HashSet<OrderId>, ReadError> {
+        let sql = format!(
+            "SELECT * FROM ({STORED_ROWS}) WHERE type IN (?1, ?2) AND seq <= ?3 AND correlation_id \
+             IN (SELECT correlation_id FROM journal WHERE type = ?1) ORDER BY seq"
+        );
+        let settled = EventType::OrderResolvedOffPlatform.number();
+        let kinds = params![settled, EventType::OrderAcked.number(), up_to];
+        let mut orders = HashSet::new();
+        for (_, record) in self.records(&sql, kinds)? {
+            match record.event {
+                Event::OrderResolvedOffPlatform(it) => orders.insert(it.order_id),
+                Event::OrderAcked(it) => orders.remove(&it.order_id),
+                _ => false,
+            };
+        }
+        Ok(orders)
+    }
+
     pub fn alert(&self, id: EventId) -> Result<Option<StoredAlert>, ReadError> {
         let sql = format!("SELECT {COLUMNS} FROM alert_inbox WHERE alert_id = ?1");
         let found = self.alerts(&sql, [canonical_text(id.as_bytes())])?;
         Ok(found.into_iter().next())
+    }
+
+    /// When an alert of this key was raised last. `None`: never.
+    pub fn last_raised(&self, key: &str) -> Result<Option<TsNs>, ReadError> {
+        let sql = "SELECT max(last_ts) FROM alert_inbox WHERE key = ?1";
+        let found = self.0.query_row(sql, [key], |row| row.get(0));
+        let found: Option<i64> = found.map_err(not_read)?;
+        Ok(found.map(TsNs))
     }
 
     /// Whether the journal has this record.

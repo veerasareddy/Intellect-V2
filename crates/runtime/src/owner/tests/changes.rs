@@ -2,7 +2,7 @@
 //! every place between its steps (21 §5, ADR-0045).
 
 use super::*;
-use crate::engine::tests::{fail_the_next_commit, journaled};
+use crate::engine::tests::{fail_the_next_commit, journaled, without_the_cuts};
 use crate::owner::recovery::When;
 use intellect_core::event::{AlertIntentCreated, Record};
 use intellect_core::id::IdempotencyKey;
@@ -431,10 +431,10 @@ fn t_api_176_a_used_code_never_works_again_wherever_the_stop_comes() {
             let text = "that the password had been set again with the recovery code.";
             assert!(found.text.contains(text), "{}", found.text);
         }
-        let count = journaled(&install.engine);
+        let count = without_the_cuts(&install.engine);
         install.restart();
         assert!(install.opens(NEW));
-        assert_eq!(journaled(&install.engine), count, "{cut:?}");
+        assert_eq!(without_the_cuts(&install.engine), count, "{cut:?}");
     }
 }
 

@@ -47,7 +47,7 @@ pub(crate) struct RunEnded {
 }
 
 /// Without a reader no snapshot is made, and no plan is in force. So it is in a normal start until
-/// the brokers give market data (M1-50), and after the end of a run.
+/// the brokers give market data (M2), and after the end of a run.
 #[derive(Default)]
 pub(super) struct Snapshots {
     reader: Option<Box<dyn Reader>>,

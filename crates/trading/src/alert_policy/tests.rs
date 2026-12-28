@@ -3,7 +3,7 @@
 mod changes;
 
 use super::*;
-use crate::account::{NotClosed, OpenGap};
+use crate::account::{AtEnd, AtStop, NotClosed, OpenGap, WaitsAtStop};
 use intellect_core::contract::AllocationId;
 use intellect_core::contract::VenueContractRef;
 use intellect_core::enums::Environment;
@@ -299,7 +299,9 @@ fn every_key_is_one_of_17_with_its_severity() {
             AlertSeverity::Warning => "WARNING",
             AlertSeverity::Info => "INFO",
         };
-        assert_eq!(severity_of(key.name), severity, "{}", key.name);
+        // Behind the first one stands when it is another.
+        let of_17 = severity_of(key.name).split(';').next();
+        assert_eq!(of_17, Some(severity), "{}", key.name);
         // Nothing critical waits behind something else.
         if key.severity == AlertSeverity::Critical {
             assert_eq!(key.lane, Lane::Critical, "{}", key.name);
@@ -711,6 +713,69 @@ fn a_held_exit_says_what_frees_it() {
     for word in ["sell 0 for 5, sell 1 for 3", "that frees the exit too"] {
         assert!(sells.contains(word), "{sells}");
     }
+}
+
+/// 17 §3: CRITICAL with what was open, a warning with nothing. A lot that waits for its settlement
+/// is nothing open.
+#[test]
+fn an_unplanned_stop_names_each_position_that_had_no_stop() {
+    let holds = |protection| AtEnd {
+        shown: PositionAtStop {
+            position: exposure(),
+            qty: Qty::new(2),
+            simulated: false,
+            protection,
+        },
+        waits: WaitsAtStop::No,
+    };
+    let told = |positions, is_all_named| {
+        let open = AtStop {
+            positions,
+            is_all_named,
+            ..AtStop::default()
+        };
+        unplanned_stop("10:31:00 New York", &open)
+    };
+    let settles = holds(StopProtection::AwaitsSettlement);
+    let held = holds(StopProtection::Unprotected);
+    let open = told(vec![settles.clone(), held], true);
+    assert_eq!(open.key.severity, AlertSeverity::Critical);
+    let position = format!(
+        "no stop of Intellect ran for: 2 {}.",
+        named(Some(&exposure()))
+    );
+    assert!(open.text.contains(&position), "{}", open.text);
+    assert!(open.text.contains("no record since 10:31:00 New York"));
+    let nothing = told(vec![settles], true);
+    assert_eq!(nothing.key.severity, AlertSeverity::Warning);
+    assert!(
+        nothing.text.contains("Nothing was open"),
+        "{}",
+        nothing.text
+    );
+    assert_eq!(told(vec![], false).key.severity, AlertSeverity::Critical);
+    for raise in [open, nothing] {
+        assert_eq!((raise.key.name, raise.state), (UNPLANNED_STOP, None));
+    }
+}
+
+#[test]
+fn a_start_that_did_not_finish_names_the_fault_and_is_repeated() {
+    let raise = did_not_finish(
+        HaltCause::DatabaseIntegrity,
+        "the checksum of row 3 is wrong",
+    );
+    for words in [
+        "the checksum of row 3 is wrong (database_integrity)",
+        "It knows no position, judges no stop and sends nothing",
+        "in the app of your broker",
+    ] {
+        assert!(raise.text.contains(words), "{}", raise.text);
+    }
+    assert_eq!(raise.key, HALTED);
+    assert!(is_repeated(HALTED.name, &raise.state.unwrap()));
+    let of_a_halt = halted_by(HaltCause::DatabaseIntegrity).state.unwrap();
+    assert!(!is_repeated(HALTED.name, &of_a_halt));
 }
 
 #[test]

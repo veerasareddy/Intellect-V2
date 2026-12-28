@@ -1,6 +1,7 @@
 //! What the owner orders about a position and about an order that nobody knows, from the command to
 //! the venue. What the account does with each is tested in `trading/src/account/tests`.
 
+use super::alerts::Told;
 use super::*;
 use crate::engine::EngineError;
 use crate::owner_commands::OwnerCommands;
@@ -337,6 +338,38 @@ fn t_api_094_the_owner_settles_an_unclear_order_only_with_its_worst_case_and_fre
         assert_eq!(bench.state(order_id), Some(OrderState::Filled));
         let trade_id = bench.core.seats[0].account().holding().next().unwrap();
         assert_eq!(sells(&bench, trade_id).len(), 1);
+    }
+}
+
+/// The owner had settled the order before a restart. That it works after all is told then too, and
+/// once.
+#[test]
+fn t_fsm_255_a_settled_order_that_works_after_a_restart_is_told() {
+    let mut bench = Bench::new();
+    let order_id = unclear(&mut bench);
+    let told = Told::start(&bench);
+    let worst = bench.order(order_id).unwrap().reservation();
+    let how = Settlement::OffPlatform {
+        broker_reference: "T-1".to_owned(),
+        note: String::new(),
+    };
+    let word = settles(order_id, &worst.amount_text().to_string(), how);
+    assert_eq!(says(&mut bench, 1, word), Ok(vec![]));
+    bench.goes_on(3);
+    bench.durable();
+    let late = "order.late_fill_after_resolution.v1";
+    assert_eq!(told.of(late).len(), 0);
+    told.end();
+
+    // The start reads that record too, and not as one that was told.
+    bench.finds_the_venue();
+    bench.goes_on(20);
+    bench.durable();
+    assert_eq!(bench.state(order_id), Some(OrderState::Acked));
+    for _ in 0..2 {
+        let told = Told::start(&bench);
+        assert_eq!(told.of(late).len(), 1);
+        told.end();
     }
 }
 

@@ -44,7 +44,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use storage::journal::JournalWriter;
-use storage::read::Reader;
+use storage::read::{Fault, Reader};
 use trading::alert_policy::Raise;
 
 /// How many requests can wait for the thread.
@@ -79,6 +79,8 @@ pub(crate) struct Parts {
     pub(crate) modes: ModeController,
     /// `None` while no trading core runs.
     pub(crate) core: Option<ToCore>,
+    /// Where the start has found records that contradict each other. No table shows it.
+    pub(crate) in_doubt: Vec<Fault>,
     pub(crate) market: ToThread<Market>,
     pub(crate) notify: ToNotify,
     pub(crate) session: SharedSession,
@@ -284,7 +286,15 @@ impl Health {
         if let Some((_, found)) = self.tables.as_ref().filter(|(read, _)| *read == seq) {
             return found.clone();
         }
-        let faults = self.parts.reader.faults();
+        let in_doubt = &self.parts.in_doubt;
+        let faults = self.parts.reader.faults().map(|mut faults| {
+            // The tables can name the same contract.
+            let is_it =
+                |one: &Fault, it: &Fault| one.broken == it.broken && one.exposure == it.exposure;
+            faults.retain(|it| !in_doubt.iter().any(|one| is_it(one, it)));
+            faults.extend_from_slice(in_doubt);
+            faults
+        });
         let is_read = faults.is_ok();
         let faults = faults
             .inspect_err(|error| tracing::error!("the books cannot be checked: {error}"))

@@ -14,6 +14,7 @@
 
 mod book;
 mod inbox;
+mod start;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,7 @@ use intellect_core::scope::InstrumentId;
 use intellect_core::time::{Clock, TsNs};
 use intellect_core::trading_types::{AlertSeverity, HaltCause};
 use market::registry::Registry;
+use start::AtStart;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io;
 use std::mem;
@@ -79,8 +81,6 @@ pub(crate) struct Parts {
     pub(crate) registry: Arc<Registry>,
     pub(crate) modes: ModeController,
     pub(crate) session: SharedSession,
-    /// `None` while no trading core runs.
-    pub(crate) core: Option<ToCore>,
 }
 
 /// The way to the thread for all others.
@@ -220,6 +220,7 @@ pub(crate) struct Notify {
     told: HashSet<EventId>,
     /// The causes of a halt that the owner was told of in the place of its record.
     halts: HashSet<HaltCause>,
+    at_start: AtStart,
     /// What this look has made, each with its lane (17 §2).
     made: Vec<(Lane, Record)>,
     /// Items that the journal has not taken.
@@ -246,21 +247,14 @@ impl Owned for Notify {}
 
 impl Notify {
     /// It has read everything that is there when this returns, so the first page that asks sees the
-    /// alerts of the run before.
-    pub(crate) fn begin(parts: Parts, to_notify: &ToNotify) -> Result<Self, ReadError> {
-        let mut notify = Self::new(parts)?;
-        notify.waiting = Arc::clone(&to_notify.waiting);
-        notify.backlog = Arc::clone(&to_notify.backlog);
-        notify.checked = Arc::clone(&to_notify.checked);
-        notify.look();
-        // The halt of an earlier run stands, and no new record says so.
-        for cause in notify.modes.halt_causes() {
-            notify.stands(halted_by(cause));
-        }
-        // No start recovers a trade yet, so it has finished here (M1-50).
-        notify.start_has_finished();
-        notify.look();
-        Ok(notify)
+    /// alerts of the run before. `core`: `None` while no trading core runs.
+    pub(crate) fn begin(mut self, core: Option<ToCore>, to_notify: &ToNotify) -> Self {
+        self.core = core;
+        self.waiting = Arc::clone(&to_notify.waiting);
+        self.backlog = Arc::clone(&to_notify.backlog);
+        self.checked = Arc::clone(&to_notify.checked);
+        self.looks_first();
+        self
     }
 
     pub(crate) fn start(self, queue: Queue) -> io::Result<JoinHandle<()>> {
@@ -268,12 +262,14 @@ impl Notify {
         thread.spawn(move || self.work(&queue))
     }
 
-    fn new(parts: Parts) -> Result<Self, ReadError> {
+    /// Every read that can end a start is here, before anything runs.
+    pub(crate) fn new(parts: Parts) -> Result<Self, ReadError> {
         let since = TsNs(parts.clock.ts_ns().0.saturating_sub(COMES_BACK));
         let open = parts.inbox.reader.open_alerts(since)?;
+        let (at_start, policy) = start::known_before(&parts.facts, parts.inbox.from, &open)?;
         let entry = |row: StoredAlert| (row.alert.alert_id, Entry::new(row, false));
         Ok(Self {
-            policy: AlertPolicy::default(),
+            policy,
             read: parts.inbox.from,
             inbox: parts.inbox,
             journal: parts.journal,
@@ -283,10 +279,11 @@ impl Notify {
             registry: parts.registry,
             modes: parts.modes,
             session: parts.session,
-            core: parts.core,
+            core: None,
             book: open.into_iter().map(entry).collect(),
             told: HashSet::new(),
             halts: HashSet::new(),
+            at_start,
             made: Vec::new(),
             unwritten: VecDeque::new(),
             handed: VecDeque::new(),
@@ -321,6 +318,7 @@ impl Notify {
         self.read_records();
         self.read_the_core();
         self.read_the_checks();
+        self.follow_the_start();
         self.repeat();
         self.write();
         self.say();

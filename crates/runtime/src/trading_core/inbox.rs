@@ -178,8 +178,8 @@ struct Places {
     of_the_file: VecDeque<OfTheFile>,
     requests: VecDeque<Request>,
     planned: VecDeque<Planned>,
-    /// A planned stop asks what is open. Its own place, so that it finds room whatever the core does.
-    at_stop: Option<SyncSender<OpenAtStop>>,
+    /// Who asks what is open. Their own place, so that they find room whatever the core does.
+    at_stop: Vec<SyncSender<OpenAtStop>>,
     market: Option<Arc<MarketSnapshot>>,
     /// The newest of each contract since that snapshot. A list, because their order decides what
     /// fills first at the simulator, and it has to be the same in every run (REQ-A-012).
@@ -330,10 +330,10 @@ impl ToCore {
     }
 
     /// What is open now, for the planned stop. It never waits: a core that hangs does not answer,
-    /// and one that has ended closes the way back. A second question takes the place of the first.
+    /// and one that has ended closes the way back.
     pub(crate) fn at_stop(&self) -> Receiver<OpenAtStop> {
         let (answer, answered) = sync_channel(1);
-        self.0.put(|places| places.at_stop = Some(answer));
+        self.0.put(|places| places.at_stop.push(answer));
         answered
     }
 
@@ -499,8 +499,8 @@ impl Inbox {
         })
     }
 
-    pub fn stop_asks(&self) -> Option<SyncSender<OpenAtStop>> {
-        self.lock().at_stop.take()
+    pub fn stop_asks(&self) -> Vec<SyncSender<OpenAtStop>> {
+        mem::take(&mut self.lock().at_stop)
     }
 
     pub fn news(&self) -> (Option<Arc<MarketSnapshot>>, Vec<Arc<OptionState>>) {

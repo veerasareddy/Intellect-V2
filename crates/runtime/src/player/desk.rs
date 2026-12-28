@@ -162,6 +162,12 @@ impl Trading {
 }
 
 impl Running {
+    /// The core of a normal start.
+    pub(crate) fn start(to_core: ToCore, parts: trading_core::Parts) -> io::Result<Self> {
+        let core = Some(trading_core::start(&to_core, parts)?);
+        Ok(Self { to_core, core })
+    }
+
     /// Ends the core after the lap that it is in, and with it the wait of the market for it. The
     /// journal must still be there. The error is a panic of the core.
     pub(crate) fn end(&mut self) -> thread::Result<()> {

@@ -186,6 +186,8 @@ pub(super) struct State {
     /// How many halts this run has had.
     pub halts: u64,
     pub start: Start,
+    /// How many of them came before the start had finished, `None` until it has.
+    pub halts_in_start: Option<u64>,
     pub answers: HashMap<IdempotencyKey, Given>,
     /// The planned stop that runs.
     pub stop: Option<Stopping>,
@@ -219,12 +221,11 @@ impl State {
             fault: None,
             failing: None,
             engaging: 0,
-            // The causes end with the process that had them, and a start that finds the data
-            // damaged does not get this far (`storage::boot::update`).
             unhealthy: Vec::new(),
             unchecked: Vec::new(),
             halts: 0,
             start: Start::NotReady,
+            halts_in_start: None,
             answers: HashMap::new(),
             stop: None,
             mark: None,
@@ -246,11 +247,8 @@ impl State {
         let mut modes = self.durable.clone();
         for pending in &self.pending {
             for (_, event) in &pending.events {
-                match event {
-                    Event::ModeChanged(change) if tight(event).is_some() => {
-                        modes.apply(change, pending.at.0);
-                    }
-                    _ => {}
+                if let (Event::ModeChanged(change), Some(_)) = (event, tight(event)) {
+                    modes.apply(change, pending.at.0);
                 }
             }
         }

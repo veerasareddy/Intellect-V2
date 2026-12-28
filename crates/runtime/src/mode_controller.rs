@@ -362,12 +362,7 @@ impl ModeController {
             unrecorded: Unrecorded::NotTaken,
         };
         self.command(id, key, change, |state| {
-            permits::resume(state)?;
-            password?;
-            match state.effective().halts.last() {
-                Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
-                _ => Ok(()),
-            }
+            permits::resumes(state, password, halts)
         })
     }
 

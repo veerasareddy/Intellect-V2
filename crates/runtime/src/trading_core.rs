@@ -14,8 +14,7 @@
 //! When the journal fails, `failing` hands what reduces risk to the emergency log. A core without one
 //! records nothing from then on, and nothing leaves.
 //!
-//! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
-//! more, not even that it has failed, and the core would wait for its word without an end.
+//! The core ends before the journal: one that was shut down says nothing more, and it would wait.
 
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod by_hand;
@@ -339,10 +338,9 @@ impl Core {
                 idempotency_key: IdempotencyKey::of(event_id.as_bytes()),
                 event: Event::VenueStateChanged(VenueStateChanged { venue, state }),
             };
-            let records = vec![record];
             self.keep(
                 Step {
-                    records,
+                    records: vec![record],
                     ..Step::default()
                 },
                 None,
@@ -351,6 +349,7 @@ impl Core {
                 self.asks_for_the_money();
             }
         }
+        self.world.link.tells(&self.world.modes);
         Ok(())
     }
 
@@ -498,7 +497,7 @@ impl Core {
         self.append();
         self.tell_the_pages();
         // Last, so that it hears of everything that this lap has decided.
-        if let Some(answer) = self.inbox.stop_asks() {
+        for answer in self.inbox.stop_asks() {
             let _ = answer.send(self.at_stop());
         }
         self.name_the_exits();

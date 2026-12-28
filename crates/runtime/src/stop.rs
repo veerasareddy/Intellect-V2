@@ -12,9 +12,7 @@
 //! the mark. Then the journal does not close, and another mark is written later. After it is closed
 //! nothing gets a record any more, so nothing can leave.
 //!
-//! What the next parts connect: `emergency.log` for the mark (M1-49), the trading core of a normal
-//! start, the steps after "Keep running" and the start that looks for the mark (M1-50), and the alert
-//! about what stays open (M1-55).
+//! `crate::boot` looks for the mark at the next start.
 
 mod seen;
 #[cfg(test)]
@@ -72,7 +70,7 @@ pub(crate) struct Around {
     pub time: Arc<dyn Clock>,
     /// The clock of the computer, for the limits: the other one can stand still.
     pub clock: Arc<dyn Clock>,
-    /// `None` in a normal start, which has no trading core yet (M1-50). Then nothing can be open.
+    /// `None` when no venue is linked. Then nothing can be open.
     pub core: Option<ToCore>,
     pub is_played: bool,
     /// What the last thing before the mark is, for a LOAD.
@@ -306,7 +304,7 @@ impl PlannedStop {
                 tracing::info!("the owner keeps Intellect running");
                 state.running = None;
                 state.asked = None;
-                // This process has finished its start: without that it has no engine (M1-50).
+                // The state is loaded. An engine whose start failed is halted, and stays so.
                 self.around.modes.keep_running(true);
                 (self.around.stays)();
             }

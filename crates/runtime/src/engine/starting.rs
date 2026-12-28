@@ -5,10 +5,11 @@
 use super::{EngineError, Request, version, written};
 use api::envelope::{Refusal, read_request};
 use api::ops::system::{DataState, SystemStatus, SystemStatusRequest, SystemVersionRequest};
+use intellect_core::id::EventId;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::trading_types::PlatformMode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use storage::paths::{BUILD, COMMIT, build_name};
 
 /// One start of the engine. Each clone tells of the same one.
@@ -17,6 +18,8 @@ pub struct Starting {
     /// The name of the build that starts.
     pub(super) build: Option<String>,
     is_updating: Arc<AtomicBool>,
+    /// The newest record from before it.
+    last_before: Arc<OnceLock<EventId>>,
 }
 
 impl Default for Starting {
@@ -28,8 +31,22 @@ impl Default for Starting {
 impl Starting {
     /// The start of the build of this name.
     pub(crate) fn of(build: Option<String>) -> Self {
-        let is_updating = Arc::default();
-        Self { build, is_updating }
+        Self {
+            build,
+            is_updating: Arc::default(),
+            last_before: Arc::default(),
+        }
+    }
+
+    /// From here on the start writes records of its own.
+    pub(super) fn begins_behind(&self, last: Option<EventId>) {
+        if let Some(last) = last {
+            self.last_before.get_or_init(|| last);
+        }
+    }
+
+    pub(super) fn last_before(&self) -> Option<EventId> {
+        self.last_before.get().copied()
     }
 
     /// The data is that of an earlier build, and this one begins to copy it.
