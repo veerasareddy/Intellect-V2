@@ -345,7 +345,7 @@ mod tests {
         logged(&format!(
             "{time} ERROR runtime::config_authority: the command is not confirmed, and no more \
              changes are taken until a restart: {cause}\n\
-             {time} ERROR runtime::mode_controller::state: the platform halts: \
+             {time} ERROR runtime::mode_controller::latch: the platform halts: \
              journal_append_failures\n{}",
             lost("the platform is halted by journal_append_failures")
         ));
@@ -910,7 +910,7 @@ mod tests {
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
         let code = "runtime::owner: a change of the owner's sign-in has no record: an identifier \
                     cannot hold a time before 1970";
-        let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
+        let halts = "runtime::mode_controller::latch: the platform halts: journal_append_failures";
         let lost = "runtime::mode_controller::state: a change has no record, and without one a \
                     restart loses it: the platform is halted by journal_append_failures: an \
                     identifier cannot hold a time before 1970";
