@@ -18,6 +18,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// The same numbers on every run.
+#[derive(Clone, Debug)]
 pub(super) struct Rng(u64);
 
 impl Rng {
