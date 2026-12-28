@@ -1,5 +1,6 @@
 //! Opens `intellect.db` for its one writer: the settings of 10 §1 and the migrations of 10 §10.
 
+use crate::journal::wal_checkpoint;
 use crate::projection::facts;
 use rusqlite::types::{FromSql, ToSql};
 use rusqlite::{Connection, OpenFlags, Transaction};
@@ -42,6 +43,11 @@ pub(crate) fn write_connection(path: &Path) -> Result<Connection, OpenError> {
     // Last, because the mode is written into the file, and a file of an unknown version is
     // refused before that.
     set(&db, "journal_mode", "wal".to_owned())?;
+    // What SQLite has dropped from the log lies behind its end until the file begins again. The
+    // next start would find it there and take it for new damage (10 §4, "A damaged log").
+    if let Err(error) = wal_checkpoint(&db, "TRUNCATE") {
+        tracing::warn!("the log of the database was not emptied: {error}");
+    }
     Ok(db)
 }
 

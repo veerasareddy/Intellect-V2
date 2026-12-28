@@ -29,6 +29,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 use std::vec;
+use storage::boot::log::SetAside;
 use storage::journal::{JournalError, JournalWriter};
 use storage::read::{ReadError, Reader};
 use trading::account::{Account, Lent, RestoreError, Restored};
@@ -124,6 +125,43 @@ pub(crate) fn before(reader: &Reader, durable: u64) -> Result<Before, ReadError>
     })
 }
 
+/// The first records of its own that a start journals (04 §6, step 1.5): that the run before was
+/// cut off at the time of its last record, then `ModeChanged(LOG_SET_ASIDE)` once for each log that
+/// was put aside and that no record names yet, and once when the log of this start could not be
+/// put aside (10 §4, ADR-0056). `durable` is the newest record before this start.
+pub(crate) fn findings(
+    reader: &Reader,
+    durable: u64,
+    cut_off: Option<TsNs>,
+    aside: SetAside,
+) -> Result<Vec<(IdempotencyKey, Event)>, ReadError> {
+    let mut found = Vec::new();
+    if let Some(last_record) = cut_off {
+        tracing::warn!("the run before this one was cut off");
+        let key = IdempotencyKey::of(format!("UNPLANNED STOP {durable}").as_bytes());
+        found.push((key, ModeChanged::UnplannedStopFound { last_record }));
+    }
+    let mut files: BTreeSet<_> = aside.files.into_iter().collect();
+    for record in reader.mode_changes()? {
+        if let Event::ModeChanged(ModeChanged::LogSetAside { file: Some(file) }) = record.event {
+            files.remove(&file);
+        }
+    }
+    for file in files {
+        tracing::error!("the log of the database was put aside as {file}");
+        let key = IdempotencyKey::of(format!("LOG SET ASIDE {file}").as_bytes());
+        found.push((key, ModeChanged::LogSetAside { file: Some(file) }));
+    }
+    if let Some(error) = aside.not_kept {
+        tracing::error!("the log of the database could not be put aside: {error}");
+        let key = IdempotencyKey::of(format!("LOG NOT SET ASIDE {durable}").as_bytes());
+        found.push((key, ModeChanged::LogSetAside { file: None }));
+    }
+    let found = found
+        .into_iter()
+        .map(|(key, it)| (key, Event::ModeChanged(it)));
+    Ok(found.collect())
+}
 /// An unplanned stop that the owner was not told of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Untold {

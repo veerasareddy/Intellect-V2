@@ -2,6 +2,7 @@
 //! checksum of every journal row is checked.
 
 pub mod definitions;
+pub mod log;
 pub mod update;
 
 use crate::copy::log_of;
@@ -125,6 +126,9 @@ pub enum IntegrityError {
     Definition {
         id: String,
     },
+    /// The log of the database or the data directory cannot be read, so nobody knows whether the
+    /// log holds more than SQLite reads (10 §4, ADR-0057).
+    Log(io::Error),
 }
 
 /// A check that did not finish. The one of the journal names its row instead.
@@ -158,6 +162,7 @@ impl fmt::Display for IntegrityError {
                 f,
                 "the tables of the scanners and strategies are not those of the journal, at {id}"
             ),
+            Self::Log(error) => write!(f, "the log of the database cannot be read: {error}"),
         }
     }
 }

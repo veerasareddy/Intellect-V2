@@ -17,10 +17,12 @@ use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId, VenueId};
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::MonoNs;
+use intellect_core::trading_types::StopProtection;
 use intellect_core::trading_types::{
     NativeOrderIdentity, OrderContract, OrderTerms, PositionAtStop, ReceiptFigures, ReceiptReturn,
     ReportedContract, ReportedIds, StandingExits, StopExit, TimeInForce, TradeSource,
 };
+use std::num::NonZeroU32;
 
 const SPEC: &str = include_str!("../../../../docs/spec/interface/17-alerts.md");
 const NUMBER: &str = "DU1234567";

@@ -16,7 +16,7 @@ pub use exits::{OpenExit, is_named, of_a_stranger, of_exits, of_gap};
 pub use start::{UNPLANNED_STOP, did_not_finish, is_repeated, unplanned_stop};
 
 use exits::TAKEN_OVER;
-use start::ordered;
+use start::{log_set_aside, ordered, stopped_open};
 
 use intellect_core::contract::{ExposureKey, Holding};
 use intellect_core::enums::{FeedQuality, Side};
@@ -31,11 +31,10 @@ use intellect_core::signal_types::Outcome;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     AlertScope, AlertSeverity, CancelCause, ExecutionReport, HaltCause, Management, OrderPurpose,
-    OrderState, ProtectionState, ReceiptStatus, RejectClass, ShieldState, StopProtection,
-    TradeState, UnknownCause, VenueState,
+    OrderState, ProtectionState, ReceiptStatus, RejectClass, ShieldState, TradeState, UnknownCause,
+    VenueState,
 };
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
 
 /// The three ways of 17 §2. An alert of the first one is stored and shown before the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +102,7 @@ keys! {
     RESUMED = "safety.resumed.v1", Info, Critical;
     STOPPED_OPEN = "engine.stop.exposure_open.v1", Critical, Critical;
     UNPLANNED = "engine.stop.unplanned.v1", Critical, Critical;
+    LOG_SET_ASIDE = "engine.journal.log_set_aside.v1", Critical, Critical;
     DEGRADED = "safety.degraded.v1", Warning, Info;
     FLUSH_LAG = "engine.journal.flush_lag.v1", Critical, Critical;
     LATENCY = "engine.latency.breach.v1", Warning, Critical;
@@ -1075,37 +1075,8 @@ fn mode(changed: &ModeChanged) -> Vec<Wish> {
              real money. To change that, use Go Live"
                 .to_owned(),
         )],
-        ModeChanged::PlannedStop { positions, orders } => {
-            let is_open = |it: &StopProtection| *it != StopProtection::AwaitsSettlement;
-            let positions = positions.iter().filter(|it| is_open(&it.protection));
-            let positions = positions.map(|it| {
-                let what = named(Some(&it.position));
-                let rests = match it.protection {
-                    StopProtection::AtBroker => "a sell order for all of it rests at the broker",
-                    StopProtection::WithEngine => "it was simulated and ended with the app",
-                    _ => "unprotected",
-                };
-                format!("{} {what} ({rests})", it.qty)
-            });
-            let orders = orders.iter().map(|it| {
-                let what = named(Some(&ExposureKey {
-                    account: it.account.clone(),
-                    holding: Holding::Contract(it.contract.clone()),
-                }));
-                let qty: NonZeroU32 = it.open_qty;
-                format!("an order for {qty} {what} that can still fill")
-            });
-            let open: Vec<_> = positions.chain(orders).collect();
-            if open.is_empty() {
-                return Vec::new();
-            }
-            let open = open.join("; ");
-            let text = format!(
-                "Intellect was stopped while something was open: {open}. No stop of Intellect ran \
-                 from then on. Compare your positions with the app of your broker"
-            );
-            vec![event(STOPPED_OPEN, platform, text)]
-        }
+        ModeChanged::PlannedStop { positions, orders } => stopped_open(positions, orders),
+        ModeChanged::LogSetAside { file } => vec![Wish::Raise(log_set_aside(file.as_deref()))],
         ModeChanged::GoLive { .. }
         | ModeChanged::NoPaperAccount
         | ModeChanged::ManualRoute { .. }

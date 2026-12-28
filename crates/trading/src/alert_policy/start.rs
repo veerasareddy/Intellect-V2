@@ -1,17 +1,21 @@
-//! What a start has to say (17 §3): that the run before it was cut off, and that it did not finish.
+//! What a start has to say (17 §3): how the run before it ended, that a log of the database was put
+//! aside, and that it did not finish.
 
 use super::exits::{TAKEN_OVER, is_said_once};
 use super::{
-    AlertPolicy, GAP, HALTED, Key, NOT_CLOSED, Raise, UNPLANNED, Wish, named, orphan, raise, state,
+    AlertPolicy, GAP, HALTED, Key, LOG_SET_ASIDE, NOT_CLOSED, Raise, STOPPED_OPEN, UNPLANNED, Wish,
+    event, named, orphan, raise, state,
 };
 use crate::account::AtStop;
 use intellect_core::contract::{ExposureKey, Holding};
 use intellect_core::event::{AlertIntentCreated, OrderCreated};
 use intellect_core::id::OrderId;
 use intellect_core::trading_types::{
-    AlertScope, AlertSeverity, HaltCause, OrderMark, OrderPurpose, StopProtection,
+    AlertScope, AlertSeverity, HaltCause, OpenOrderAtStop, OrderMark, OrderPurpose, PositionAtStop,
+    StopProtection,
 };
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 
 impl AlertPolicy {
     /// What a run knows of the records before it: the orders that the owner had settled with the
@@ -128,4 +132,57 @@ pub fn did_not_finish(cause: HaltCause, fault: &str) -> Raise {
             ),
         )
     }
+}
+/// The mark of the planned stop names what was open, and that no stop ran from then on.
+pub(super) fn stopped_open(positions: &[PositionAtStop], orders: &[OpenOrderAtStop]) -> Vec<Wish> {
+    let is_open = |it: &StopProtection| *it != StopProtection::AwaitsSettlement;
+    let positions = positions.iter().filter(|it| is_open(&it.protection));
+    let positions = positions.map(|it| {
+        let what = named(Some(&it.position));
+        let rests = match it.protection {
+            StopProtection::AtBroker => "a sell order for all of it rests at the broker",
+            StopProtection::WithEngine => "it was simulated and ended with the app",
+            _ => "unprotected",
+        };
+        format!("{} {what} ({rests})", it.qty)
+    });
+    let orders = orders.iter().map(|it| {
+        let what = named(Some(&ExposureKey {
+            account: it.account.clone(),
+            holding: Holding::Contract(it.contract.clone()),
+        }));
+        let qty: NonZeroU32 = it.open_qty;
+        format!("an order for {qty} {what} that can still fill")
+    });
+    let open: Vec<_> = positions.chain(orders).collect();
+    if open.is_empty() {
+        return Vec::new();
+    }
+    let open = open.join("; ");
+    let text = format!(
+        "Intellect was stopped while something was open: {open}. No stop of Intellect ran from \
+         then on. Compare your positions with the app of your broker"
+    );
+    vec![event(STOPPED_OPEN, AlertScope::Platform, text)]
+}
+/// A start found a log of the database that SQLite cannot read whole (10 §4, ADR-0056). `file` is
+/// the name of its copy, `None` when it could not be put aside.
+pub(super) fn log_set_aside(file: Option<&str>) -> Raise {
+    let kept = match file {
+        Some(file) => {
+            format!("The log was put aside beside the database as {file}. Keep that file")
+        }
+        None => {
+            "The log could not be put aside, so what it held behind the damage is lost".to_owned()
+        }
+    };
+    let text = format!(
+        "At this start the log of the database could not be read whole. The newest records may \
+         be missing, also a kill switch, a halt or a lowered limit: check these settings, and \
+         compare your positions with the app of your broker. Intellect opens no new trade until \
+         you press Resume, and a limit can be changed only after that. So when one has to be \
+         lowered again, engage the kill switch first, press Resume, then lower the limit, then \
+         release the kill switch. {kept}"
+    );
+    raise(LOG_SET_ASIDE, AlertScope::Platform, text)
 }
