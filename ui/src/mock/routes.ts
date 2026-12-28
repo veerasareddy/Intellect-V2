@@ -5,7 +5,7 @@ import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
 import { handleManual } from './manualCommands'
 import { handleSpreads } from './spreadCommands'
-import { handleSettings } from './settingsCommands'
+import { handleConnect } from './connectCommands'
 import { handleStudio } from './studioCommands'
 import { handleWealth } from './wealthCommands'
 
@@ -26,8 +26,7 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   // ── spreads ──
   // ── portfolio, wealth, trades ──
   if (GET && path === '/api/positions') return ok(positionsWire())
-  const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
+  const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleConnect(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
-  // ── config (read-only on the mock; the manifest-generated Config replaces it, 28 A12) ──
   return undefined
 }

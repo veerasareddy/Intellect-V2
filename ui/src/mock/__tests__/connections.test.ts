@@ -1,13 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import type * as Commands from '../settingsCommands'
+import type * as Commands from '../connectCommands'
 import type * as Adapter from '../adapter'
-let handle: typeof Commands.handleSettings
+let handle: typeof Commands.handleConnect
 let engine: typeof Adapter.engine
 beforeAll(async () => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { location: { search: '' } })
   ;({ engine } = await import('../adapter'))
-  ;({ handleSettings: handle } = await import('../settingsCommands'))
+  ;({ handleConnect: handle } = await import('../connectCommands'))
 })
 type Obj = Record<string, unknown>
 const call = (method: string, path: string, body?: Obj): { status?: number; body: Obj } => {
@@ -78,36 +78,19 @@ describe('the Connect section: brokers', () => {
   })
 })
 describe('the Connect section: where orders and prices go', () => {
-  const field = (id: string): { value: string; options: { value: string }[] } => {
-    const page = call('GET', '/api/settings').body as unknown as { fields: { id: string; value: string; options: { value: string }[] }[] }
-    return need(page.fields.find((f) => f.id === id))
-  }
+  /** The owner's choice of a broker, made on the mock engine itself: the page that made it is the engine's now. */
+  const choose = (changes: Record<string, string>): void => { engine.command('config_apply_changes', { changes, note: '' }) }
   it('is two choices for every instrument, with the brokers marked on their cards', () => {
-    expect(field('routing.execution_venue').value).toBe('ibkr')
-    expect(field('routing.data_venue').value).toBe('tastytrade')
     expect(broker('ibkr')).toMatchObject({ sends_orders: true, gives_prices: false })
     expect(broker('tastytrade')).toMatchObject({ sends_orders: false, gives_prices: true })
   })
-  it('offers only the brokers that are connected', () => {
-    expect(field('routing.execution_venue').options.map((o) => o.value)).not.toContain('tradier')
-    expect(connect('tradier', { environment: 'paper', fields: { token: 'a-long-enough-token' } }).status).toBe(200)
-    expect(field('routing.execution_venue').options.map((o) => o.value)).toContain('tradier')
-    expect(call('POST', '/api/connections/brokers/tradier/disconnect').status).toBe(200)
-    expect(field('routing.data_venue').options.map((o) => o.value)).not.toContain('tradier')
-  })
-  it('refuses a broker that is not connected, in words, for orders and for prices', () => {
-    for (const id of ['routing.execution_venue', 'routing.data_venue']) {
-      const r = call('POST', '/api/settings/validate', { changes: { [id]: 'tradier' } })
-      expect(JSON.stringify(r.body)).toMatch(/not connected/i)
-    }
-  })
   it('moves the brokers on the cards when the choice is saved, and the Manual route follows', () => {
     expect(connect('tradier', { environment: 'paper', fields: { token: 'a-long-enough-token' } }).status).toBe(200)
-    expect(call('POST', '/api/settings/apply', { changes: { 'routing.execution_venue': 'tradier' } }).status).toBe(200)
+    choose({ 'routing.execution_venue': 'tradier' })
     expect(broker('tradier')).toMatchObject({ sends_orders: true })
     expect(broker('ibkr')).toMatchObject({ sends_orders: false })
     expect(engine.executionVenue).toBe('tradier')
-    expect(call('POST', '/api/settings/apply', { changes: { 'routing.execution_venue': 'ibkr' } }).status).toBe(200)
+    choose({ 'routing.execution_venue': 'ibkr' })
     expect(call('POST', '/api/connections/brokers/tradier/disconnect').status).toBe(200)
   })
 })

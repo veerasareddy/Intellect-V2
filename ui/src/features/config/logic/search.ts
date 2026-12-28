@@ -1,4 +1,4 @@
-import type { SettingField } from '@/data/settings'
+import type { SettingField } from '@/data/config/fields'
 /** The settings whose name, explanation, id or item contain every word typed, in the order given. An empty search matches nothing. */
 export function search(fields: readonly SettingField[], query: string, sectionLabel: (key: string) => string): SettingField[] {
   const words = query.toLowerCase().split(/\s+/).filter((w) => w !== '')

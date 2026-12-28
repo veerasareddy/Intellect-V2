@@ -8,6 +8,7 @@ import { chart, open as openManual, ticket } from './manualPage'
 import { test } from './replay/engine'
 import { book, followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
+import { at, recorded, settingsRead } from './studioRecorded'
 
 const bar = (page: Page) => page.getByRole('region', { name: 'Top bar' })
 const silence = async (page: Page): Promise<void> => {
@@ -51,8 +52,10 @@ test('T-UI-058 with the link lost no key arms or sends an order, and the tabs st
 
 test('a refusal and the lost link are in sight from further down the page', async ({ page, engine }) => {
   const refused = { reason_code: 'VENUE_NOT_READY', message: 'The paper account is not linked', evidence: {} }
-  const replay = await signedIn(page, engine, [...usual, command('mode.set_dry_run', { environment: 'paper', enabled: false }, refused), ...usual])
+  const replay = await signedIn(page, engine, [...usual, at(recorded('config-apply'), 'subscribe', { topics: ['config'] }), ...settingsRead(), command('mode.set_dry_run', { environment: 'paper', enabled: false }, refused), ...usual])
   await page.goto('/#config')
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /^Shields/ }).click()
+  await page.getByRole('button', { name: /^Advanced/ }).click()
   await page.mouse.move(700, 600)
   // The page is short until its settings are there.
   await expect.poll(async () => {

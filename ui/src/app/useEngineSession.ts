@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { onLocked } from '@/data/bridge'
 import type { OwnerEngine } from '@/data/owner'
 import { forgetStudio } from '@/features/config/studio/list/useStudio'
-import { forgetKeep } from '@/features/config/useKeep'
+import { forgetConfig } from '@/features/config/useConfig'
 
 /** A sign-out that is not confirmed is sent again after this long. */
 const TELL_AGAIN_MS = 5000
@@ -43,7 +43,7 @@ export function useEngineSession(engine: OwnerEngine): EngineSession {
   // A sign-in starts from nothing: what was read in the last session is read anew, and a topic is
   // subscribed anew, since the engine ended its subscription with the session.
   const close = useCallback((why: string | null) => {
-    forgetKeep()
+    forgetConfig()
     forgetStudio()
     queries.clear()
     setNotice(why)

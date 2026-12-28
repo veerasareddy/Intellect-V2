@@ -5,7 +5,7 @@ import type { DefinitionRow } from '../src/contract/types'
 import { test as replayed } from './replay/engine'
 import {
   after, at, between, DRAFTS, IN_FORCE, list, newRow, NOT_READABLE, numbered, query, recorded, rowsOf, screen,
-  signInToStudio, start, studio, typed, type Exchange,
+  settingsRead, signInToStudio, start, studio, typed, type Exchange,
 } from './studioRecorded'
 
 /** Every recording here is put together from several, so its messages are numbered anew. */
@@ -193,7 +193,7 @@ test.describe('switching', () => {
 
   test('keeps a refusal at its row through other tabs and pages, until it is closed', async ({ page, engine }) => {
     // The settings are read again on the way back.
-    await engine.play({ exchanges: [...start(PAUSED), answered(RESUME, loaded), list(PAUSED), at(recorded('config-apply'), 'config.section')] })
+    await engine.play({ exchanges: [...start(PAUSED), answered(RESUME, loaded), list(PAUSED), ...settingsRead()] })
     await signInToStudio(page)
     await tab(page, /Strategies/).click()
     await studio(page).getByRole('switch', { name: `Resume ${BOTH}` }).click()
@@ -672,7 +672,9 @@ function signedInAgain(): Exchange[] {
 test('while a day is loaded, a change is refused in the engine’s words, which name the way out', async ({ page, engine }) => {
   // The loaded day as recorded; the refusal is a TEST MESSAGE, no recording holds one of the Studio.
   const day = between(recorded('player-day'), ['system.version'], ['player.control'])
-  await engine.play({ exchanges: [...day, ...screen(PAUSED), answered(RESUME, { reason_code: 'SESSION_LOADED', message: LOADED_WORDS, evidence: { operation: 'studio.resume', session: 'sample-day' } }), list(PAUSED)] })
+  // The state of the engine is the loaded day's own, as the day was recorded.
+  const shown = screen(PAUSED).filter((one) => (one.line as { op: string }).op !== 'system.status')
+  await engine.play({ exchanges: [...day, ...shown, answered(RESUME, { reason_code: 'SESSION_LOADED', message: LOADED_WORDS, evidence: { operation: 'studio.resume', session: 'sample-day' } }), list(PAUSED)] })
   await signInToStudio(page)
   await tab(page, /Strategies/).click()
   await studio(page).getByRole('switch', { name: `Resume ${BOTH}` }).click()
