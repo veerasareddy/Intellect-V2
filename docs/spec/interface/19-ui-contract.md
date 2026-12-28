@@ -717,8 +717,9 @@ hard stop still protects the position.
   stops. For cancel all it also names each exit that runs without a working order, because that exit goes
   on. On the owner's own limit exit they end that order and nothing else.
 - `COMMAND orders.cancel_all` answers `{ "command_id": "…", "left_out": [ { "order_id": "01JD…", "reason_code": "…", "message": "…" } ] }`:
-  each order that could still fill and that it did not cancel, with the refusal that `orders.cancel` would give for it, as
-  `positions.flatten_all` names the positions that it leaves out, under the same name. An empty list says that it cancelled every one
+  each order that could still fill and that it did not cancel, with the refusal that `orders.cancel` would give for it. The field has
+  the name under which `positions.flatten_all` names the positions that it leaves out, but a row of its own, keyed by `order_id`, beside
+  the `LeftOut` of `positions.flatten_all`, which is keyed by `trade_id`. An empty list says that it cancelled every one
   (ADR-0060). The `left_out` of `config.validate` (Config check) is another field: the fields that this build does not have.
 - `COMMAND orders.modify` on a target sets a new target price. On the owner's own limit exit it takes a new
   price and no quantity. On an order of the ladder it is refused with `ORDER_OF_RUNNING_EXIT`.

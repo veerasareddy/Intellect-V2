@@ -24,7 +24,8 @@ owner gave on 2026-12-27 (D-81, D-82, D-83). Two questions below are his to answ
 - **An alert about old prices comes after 15 seconds without prices,** as the app does today, and not only after 60 (point 15).
 
 No limit of yours changes, and no setting's default but `journal.hang_limit_ms` (D-83) and the alert routing of point 14, which
-`alerts.categories.routing` takes from the catalogue of 17 §3; the two questions can change one more each. No new page, crate or event.
+`alerts.categories.routing` takes from the catalogue of 17 §3; question 1 can change one more, and question 2 Rapid's soft stop (one
+default in B, two figures in C). No new page, crate or event.
 
 **Two questions to you.**
 
@@ -129,7 +130,7 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
 
 ### B. Changes of frozen words and of the contract
 
-2. **The simulator in `venues.list`** (19 §2 and §4, 28 F1a, M1-59). *Silent:* `venues.list` names only the two brokers, so the
+2. **The simulator in `venues.list`** (19 §2 and §4, 28 F1a, M1-59, M1-116). *Silent:* `venues.list` names only the two brokers, so the
    ticket of Manual has no account to place on in a played day. *New:* while a session is loaded, `venues.list` names a third
    venue after the brokers, `sim`, with the accounts of the simulator on which the day trades. Its state is always `READY`; it
    never carries another state and never null. Without a session, and after LEAVE, it is absent and the answer is as today. The contract types stay. *Old* in 28 F1a: "'No broker
@@ -138,8 +139,11 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
    is decided when it is.
    - *Pages:* Portfolio (`connection()`) and Positions (`connected()`) say "Broker Connected" when any venue of the answer is
      `READY`. With the simulator named they would say so in every played day and lose "Broker Offline", as the browser run of
-     p81 showed (`portfolio.spec.ts`). Both read their chip from the two brokers alone, built with M1-59 and with their browser
-     tests. The broker cards of Portfolio already show the simulator as "simulated" and stay as built.
+     p81 showed (`portfolio.spec.ts`). Both read their chip from the two brokers alone. The screens' package builds this, M1-116
+     (P63 · S), with `brokerState.ts` of Portfolio, the page of Positions and the browser tests `portfolio.spec.ts` and
+     `positions.spec.ts`. The chips need neither M1-115 nor M1-59 and land no later than the engine answer of M1-59, so no merge
+     leaves `portfolio.spec.ts` failing. M1-59 (P27 · O) builds the answer alone. The broker cards of Portfolio already show the
+     simulator as "simulated" and stay as built.
 
 5. **The origin of an order** (19 §4, M1-115, M1-116, M1-80). *Missing:* a position and a trade carry `origin`, an order does not.
    So the page cannot tell whether a working entry without a position is automated, and 16 §7 never lets such an entry grow. The
@@ -167,7 +171,8 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
 10. **Five places of the owner's orders** (19 §4, 10 §2 and §3, 12 §5, M1-115, M1-50).
     - **What Cancel all left.** *Today* `orders.cancel_all` answers "accepted" also when an order was not cancelled. *New:* the answer
       carries `left_out`, each order that could still fill and that it did not cancel, with the refusal that `orders.cancel` would
-      give for it, in the form of `positions.flatten_all`. An empty list says that it cancelled every one.
+      give for it, in a row of its own keyed by `order_id`, beside the `LeftOut` of `positions.flatten_all`, which is keyed by
+      `trade_id`. An empty list says that it cancelled every one.
     - **An exit that buys.** *Today* the owner's buy that closes a short reserves as `EXIT_SELL` in `exposure_reservations`, because
       the projection takes the word from the purpose alone. ADR-0058 point 12 settled the reason of that buy, not this word. *New:*
       `EXIT_BUY` for an exit whose side is buy, with a forward migration of the table, after the copy of 10 §5. No record changes:
@@ -301,7 +306,7 @@ The permitted actions of 16 §7 and the schema of 10 §3 change with their code 
 | Point | Task |
 |---|---|
 | 1 | M1-89: the code row, its words and the cover of a sell in CREATED |
-| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings, with the chips of Portfolio and Positions and their browser tests; the page of Manual in M1-80 |
+| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings, for the engine answer; M1-116 for the chips of Portfolio and Positions and their browser tests, no later than M1-59; the page of Manual in M1-80 |
 | 5 | M1-115 for the contract and the engine; M1-116 for Positions; M1-80 for Manual |
 | 6, 10 (but the alert after a restart), 13 with the help of `shield.fresh_bid_max_age_s` | M1-115 |
 | 9, 11 | M1-48 tests their cells (T-SAF-001) |
