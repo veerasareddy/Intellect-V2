@@ -1,5 +1,5 @@
 // What the owner has typed and not yet saved. An edit that puts a setting back to what it already is, is no edit.
-import type { Edits, Scalar, SettingField } from '@/data/settings'
+import type { Edits, Scalar, SettingField } from '@/data/config/fields'
 export const sameValue = (a: Scalar, b: Scalar): boolean => String(a) === String(b)
 /** The edits with this setting set to `value`, or without it when `value` is what the setting already is. */
 export function setEdit(edits: Edits, f: Pick<SettingField, 'id' | 'value'>, value: Scalar): Edits {

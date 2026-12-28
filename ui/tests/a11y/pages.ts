@@ -161,9 +161,8 @@ export const PAGES: readonly Moved[] = [
   },
   {
     name: 'config-backups',
-    // Grey on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small lines;
-    // and one gold text on a light ground, 2.2 to 1.
-    faint: [['#64748b', '#0b1424'], ['#64748b', '#1e2328'], ['#64748b', '#0a1120'], ['#c9a84c', '#fbf8f1']],
+    // Grey on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small lines.
+    faint: [['#64748b', '#0b1424'], ['#64748b', '#1e2328'], ['#64748b', '#0a1120']],
     open: async (page, engine) => {
       await engine.play('config-apply')
       await page.goto('/')
@@ -171,11 +170,10 @@ export const PAGES: readonly Moved[] = [
       await page.getByRole('button', { name: 'Sign In' }).click()
       await page.getByRole('navigation', { name: 'Pages' }).waitFor()
       await page.goto('/#config')
-      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /System & profile/ }).click()
-      await page.getByRole('button', { name: /^Advanced/ }).click()
-      await expect(page.getByText('The engine holds 14.')).toBeVisible()
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /^Updates & Backups/ }).click()
+      await expect(page.getByLabel('Backups kept', { exact: true })).toHaveValue('14')
     },
-    pictured: (page) => page.getByText('The engine holds 14.'),
+    pictured: (page) => page.getByLabel('Backups kept', { exact: true }),
   },
   {
     name: 'config-studio',

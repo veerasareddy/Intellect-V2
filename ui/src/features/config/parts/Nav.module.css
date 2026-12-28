@@ -7,7 +7,6 @@
 .item[aria-current='page'] { background: rgba(201, 168, 76, 0.1); border-color: rgba(201, 168, 76, 0.45); }
 .item[aria-current='page'] .name { color: var(--gold); }
 .item:disabled { opacity: 0.5; cursor: not-allowed; }
-.icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; font-size: 15px; background: #111c30; border: 1px solid #1f2d48; }
 .name { display: flex; flex-direction: column; flex: 1; font: 700 12.5px var(--font-mono); }
 .name small { font: 10px var(--font-mono); color: #64748b; }
 .badge { min-width: 20px; padding: 1px 6px; text-align: center; border-radius: 999px; font: 800 10px var(--font-mono); color: #0b1220; background: var(--gold); }

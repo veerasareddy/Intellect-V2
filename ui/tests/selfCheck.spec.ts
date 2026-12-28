@@ -12,12 +12,17 @@ const SCRIPT = fileURLToPath(new URL('../../desktop/src/self_check/pages.js', im
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
 const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
 const command = (op: string, body: unknown, answer: unknown) => ({ line: { op, request: { command_id: 'x', idempotency_key: 'x', body } }, answer, events: [] })
-/** The page Config reads the setting with this value. */
+/** What the page Config reads: the manifest of this one setting, its section and the state of the engine. */
+const field = {
+  id: 'backups.keep', entry: 'backups.keep', items: [], section: 'Updates & Backups', label: 'Backups kept', help: 'Help.', level: 'basic', unit: 'backups', factor: '1', type: 'int',
+  min: 3, max: 90, default: 14, choices: [], zone: null, scope: 'global', activation: 'HOT', ui_widget: 'number',
+}
 const config = (keep: number) => [
   { line: { op: 'subscribe', topics: ['config'] }, answer: null, events: [{ v: 1, topic: 'config', kind: 'snapshot', seq: 0, ts_ns: 1, data: { version: 1, waiting: [] } }] },
+  { line: { op: 'config.schema', request: {} }, answer: { fields: [field], labels: {} }, events: [] },
   { line: { op: 'config.section', request: { section: 'Updates & Backups' } }, answer: { version: 1, values: { 'backups.keep': keep }, waiting: [] }, events: [] },
+  ready('PRESENT'),
 ]
-
 const ask = (page: Page, line: string): Promise<unknown> => page.evaluate(line)
 /** Sent again until it says something, as the app does. */
 const until = (page: Page, line: string) => expect.poll(() => ask(page, line), line).toBe(true)
@@ -26,7 +31,7 @@ const open = async (page: Page) => {
   await page.goto('/')
 }
 const toConfig = async (page: Page) => {
-  for (const key of ['config', 'section', 'advanced']) await until(page, `window.__selfCheck.press("${key}")`)
+  for (const key of ['config', 'section']) await until(page, `window.__selfCheck.press("${key}")`)
 }
 
 test('the first step: it types, presses each button once and sees the pages and the setting', async ({ page, engine }) => {

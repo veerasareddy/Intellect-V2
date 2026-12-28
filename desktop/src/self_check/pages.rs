@@ -23,7 +23,7 @@ pub(super) const OPTIONS_SHOWN: &str = "window.__selfCheck.optionsShown()";
 pub(super) const MANUAL_SHOWN: &str = "window.__selfCheck.manualShown()";
 
 /// The presses that open the row "Backups kept".
-const CONFIG: [&str; 3] = ["config", "section", "advanced"];
+const CONFIG: [&str; 2] = ["config", "section"];
 
 impl Check {
     /// The first step makes the owner and says that the recovery code is written down; the second

@@ -1,4 +1,5 @@
-import type { Edits, SettingField, Settings } from '@/data/settings'
+import type { Edits, SettingField } from '@/data/config/fields'
+import type { Settings } from '@/data/config/view'
 import { FieldRow } from './FieldRow'
 import styles from './Results.module.css'
 interface Props { readonly query: string; readonly matches: readonly SettingField[]; readonly groups: Settings['groups']; readonly edits: Edits; readonly problems: Readonly<Record<string, string>>; readonly onEdit: (next: Edits) => void; readonly onOpen: (section: string) => void }
