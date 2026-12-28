@@ -36,6 +36,11 @@ test('protection shows its real state, a stuck exit its step and cause, and the 
   expect(problems).toEqual([])
 })
 
+test('the simulator is not a connected broker', async ({ page, engine }) => {
+  await openPositions(page, engine, { ...ONE, venues: [{ id: 'ibkr', state: 'DOWN', accounts: [] }, { id: 'sim', state: 'READY', accounts: [] }] })
+  await expect(page.getByText('Broker Offline')).toBeVisible()
+  await expect(page.getByText('Broker Connected')).toHaveCount(0)
+})
 test('nothing open reads as nothing open', async ({ page, engine }) => {
   await openPositions(page, engine, { positions: held([], { totals: { real: totals({ positions: 0, working_orders: 0 }), dry_run: totals({ positions: 0, working_orders: 0 }) } }), orders: [] })
   await expect(page.getByText('No open positions', { exact: true })).toBeVisible()

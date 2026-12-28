@@ -37,6 +37,8 @@ export function profitText(of: Pick<StatsSummary, 'profit_factor' | 'avg_win' | 
 }
 
 const VENUES: Readonly<Record<Venue['id'], string>> = { ibkr: 'IBKR', tastytrade: 'Tastytrade', sim: 'Simulator' }
+/** Whether a broker is connected. The simulator is inside Intellect and never makes "Broker Connected" (ADR-0060 point 2). */
+export const brokerConnected = (venues: readonly Venue[]): boolean => venues.some((v) => v.id !== 'sim' && v.state === 'READY')
 export const venueName = (venue: Venue['id']): string => VENUES[venue]
 /** The option in words; a trade from outside has only its own. */
 export function contractText({ contract, other_contract: other }: Trade): string {
