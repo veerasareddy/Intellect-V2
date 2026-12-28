@@ -51,7 +51,6 @@ const portfolio = z.object({
     win_rate: z.number().nullable(), profit_factor: z.number().nullable(), avg_win: z.number().nullable(), avg_loss: z.number().nullable(), total_pnl: z.number(),
   }),
 })
-export type PortfolioAccount = z.infer<typeof account>
 export type PortfolioTrade = z.infer<typeof trade>
 export type Portfolio = z.infer<typeof portfolio>
 export const fetchPortfolio = () => getJson('/api/portfolio', portfolio)

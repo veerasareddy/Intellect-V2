@@ -1,4 +1,4 @@
-.drawer { position: fixed; inset: 0 0 0 auto; width: min(560px, 100vw); height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; border-left: 1px solid var(--border-strong); color: var(--text); background: var(--bg-panel-flat); box-shadow: -12px 0 40px rgba(0, 0, 0, 0.5); }
+.drawer { position: fixed; inset: var(--banner-height, 0px) 0 0 auto; width: min(560px, 100vw); height: calc(100vh - var(--banner-height, 0px)); max-height: none; margin: 0; padding: 0; border: 0; border-left: 1px solid var(--border-strong); color: var(--text); background: var(--bg-panel-flat); box-shadow: -12px 0 40px rgba(0, 0, 0, 0.5); }
 .drawer::backdrop { background: rgba(2, 6, 14, 0.6); }
 .drawer[open] { display: flex; flex-direction: column; animation: in 0.18s ease; }
 .head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); background: linear-gradient(135deg, #0e1829 0%, #131f35 100%); }

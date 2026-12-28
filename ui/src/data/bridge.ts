@@ -13,6 +13,7 @@ import type {
 import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './controlCalls'
 import { after, createLink, type After } from './link'
 import { MARKET_CALLS, type MarketQueries } from './marketCalls'
+import { PORTFOLIO_CALLS, type PortfolioQueries } from './portfolioCalls'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
 import { STORY_CALLS, type StoryQueries } from './storyCalls'
 
@@ -23,6 +24,7 @@ const CALL = {
   ...MARKET_CALLS,
   ...STUDIO_CALLS,
   ...STORY_CALLS,
+  ...PORTFOLIO_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
   'owner.create': 'owner_create',
@@ -41,7 +43,7 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends MarketQueries, StudioQueries, StoryQueries {
+interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }

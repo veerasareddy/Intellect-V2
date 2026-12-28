@@ -455,7 +455,7 @@ collide with, so their requirement tests are named apart:
 
 | Requirement | Its test | Why |
 |---|---|---|
-| REQ-A-030, REQ-A-031, REQ-A-032 | `T-AREQ-030`, `T-AREQ-031`, `T-AREQ-032` | T-A-030 … T-A-046 are running numbers |
+| REQ-A-030, REQ-A-031, REQ-A-032, REQ-A-033 | `T-AREQ-030`, `T-AREQ-031`, `T-AREQ-032`, `T-AREQ-033` | T-A-030 … T-A-046 are running numbers |
 | REQ-API-001 … REQ-API-010 | `T-APIREQ-001` … `T-APIREQ-010` | T-API ids number the operations of 19 |
 | The STU requirements | The T-STU ids of §3e, by the Requirement column | T-STU ids are running numbers |
 
@@ -472,6 +472,7 @@ test table in their own spec. "From" is the milestone (27) that builds the featu
 | T-AREQ-030 | REQ-A-030 | Option-series records are append-only and versioned; every order, execution and trade stores the series version it was created under; a deliverable adjustment is a new option class; a series change that alters settlement, multiplier or deliverable while exposure is open is refused | M1 |
 | T-AREQ-031 | REQ-A-031 | Each adapter declares its capabilities, permissions, authentication needs, pacing limits and order semantics; an action the declaration does not support is refused with a reason before routing and is never emulated; changing the declaration changes the outcome with no change in `trading` | M2 |
 | T-AREQ-032 | REQ-A-032 | Every time-of-day rule names its IANA zone: a rule saved without one is rejected; a 09:35 window in one zone is never converted silently to another; session rules give the right instants across both daylight-saving changes, and offset rules (`open+5m`) follow an early close | M1 |
+| T-AREQ-033 | REQ-A-033 | A planted file with 501 lines of product code and a planted function with 81 fail the check, and 500 and 80 pass; tests, comments, empty lines and generated files do not count; an entry of the list that grew, that fits by now or that names nothing fails; the repository passes. What no machine can judge, the need for a line or a test, is question 18 of the review (20) | M1 |
 | T-RSK-001 | REQ-RSK-001 | Proposal → intent → order: an intent whose terms differ from its proposal is refused `INTENT_TERMS_CHANGED`; the account cannot be called without an ApprovedIntent (30 §8) | M1 |
 | T-RSK-002 | REQ-RSK-002 | Property: for every capital, fraction, price, multiplier and stop, quantity × loss per unit never exceeds the risk budget; a strategy can lower the fraction and never raise it; for every stage capital and every amount in use the quantity is the smaller of the risk quantity and the plan quantity, and an entry refused on the risk quantity is refused with every plan (30 §8) | M1, the plan part M6 |
 | T-RSK-003 | REQ-RSK-003 | Property: rounding is down; below one contract is NO_TRADE, and its evidence names both quantities and which one decided; a move of more than one tick voids the intent (30 §8) | M1 |

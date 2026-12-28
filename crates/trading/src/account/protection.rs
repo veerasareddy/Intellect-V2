@@ -5,6 +5,11 @@
 //! missing. Nothing else places, changes or ends a protective sell. It asks `Orders` for each order
 //! and each cancel, and sends nothing itself.
 
+mod target;
+
+pub use target::above;
+pub(super) use target::{Target, is_protected, no_target, own_target, target_at, target_in};
+
 use super::ladder::{is_closed, is_the_owners};
 use super::ledger::Allocation;
 use super::orders::{NewOrder, Order, Orders};
@@ -12,17 +17,16 @@ use super::protection_change::{self, Lost, Tries};
 use super::sell_bound::{Bound, executable_sell_qty};
 use super::trade::Trades;
 use super::{Account, Closed, Refusal, Turn};
-use intellect_core::config::SettingValue;
 use intellect_core::contract::AllocationId;
 use intellect_core::enums::Side;
 use intellect_core::event::{Event, ProtectionChanged, Record};
 use intellect_core::id::{IdError, OrderId, TradeId};
-use intellect_core::num::{Money, Pct, Px};
+use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::{Adjustment, OrderPrice};
 use intellect_core::trading_types::{
-    CancelCause, DesiredTarget, Management, OrderMark, OrderPurpose, OrderState, OrderTerms,
-    ProtectionState, StandingExits, TimeInForce,
+    CancelCause, DesiredTarget, OrderMark, OrderPurpose, OrderState, OrderTerms, ProtectionState,
+    StandingExits, TimeInForce,
 };
 use std::collections::BTreeMap;
 use std::mem;
@@ -114,6 +118,14 @@ pub(super) const fn stage_of(state: &OrderState) -> Stage {
 }
 
 impl Protection {
+    /// What an obligation of this trade waits for (T-FSM-045).
+    pub(super) fn waits_for(&self, trade_id: TradeId) -> Option<&Reason> {
+        match &self.guards.get(&trade_id)?.state {
+            ProtectionState::Obligated { waits_for } => waits_for.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Takes over a record of the journal, in the order of the journal. It says only what is said
     /// already: after a restart the state itself begins anew, and the questions of the restart
     /// settle which sells can still fill (T-FSM-272).
@@ -584,50 +596,6 @@ struct View<'a, 'b, 'w> {
     turn: &'a Turn<'b, 'w>,
 }
 
-/// The price of a target, before and after it was put onto a step of the contract.
-pub(super) struct Target {
-    pub(super) exact: Px,
-    pub(super) price: Px,
-}
-
-/// The target so much above the entry price of a trade, up to the next step (REQ-A-020). `None`
-/// without an entry price above zero. Nobody sells for nothing, so the lowest target is one step.
-pub(super) fn target_at(share: &Allocation, pct: Pct) -> Option<Target> {
-    let paid = share.entry_vwap().filter(|paid| paid.micros() > 0)?;
-    let exact = above(paid, pct)?;
-    let price = share.series.tick_grid.up(exact.max(Px::from_micros(1)))?;
-    Some(Target { exact, price })
-}
-
-/// Whether a policy asks for a target sell (13 §1).
-pub(super) const fn is_protected(management: &Management) -> bool {
-    match management {
-        Management::SystemManaged { .. } | Management::ProtectionOnly { .. } => true,
-        Management::UserManaged { target_pct } => target_pct.is_some(),
-        Management::Unresolved => false,
-    }
-}
-
-/// The percentage that the trade itself names for its target.
-pub(super) const fn own_target(share: &Allocation) -> Option<Pct> {
-    target_in(&share.management)
-}
-
-pub(super) const fn target_in(management: &Management) -> Option<Pct> {
-    match management {
-        Management::SystemManaged { target_pct, .. }
-        | Management::ProtectionOnly { target_pct, .. }
-        | Management::UserManaged { target_pct } => *target_pct,
-        Management::Unresolved => None,
-    }
-}
-
-/// Why no target can be placed when the trade names none (REQ-A-020).
-pub(super) fn no_target(contract: String) -> Reason {
-    let contract = EvidenceValue::Text(contract);
-    Reason::new(ReasonCode::TargetProvenanceBroken, [("contract", contract)])
-}
-
 impl<'a> View<'a, '_, '_> {
     /// Whether the contract still trades on its last day (13 §3).
     fn trades_still(&self) -> bool {
@@ -776,25 +744,6 @@ impl<'a> View<'a, '_, '_> {
         let is_overlapped = is_judged && self.bound().is_overlapped(self.share);
         is_overlapped.then(|| self.bound().sell_overlap(&self.share.id.exposure))
     }
-}
-
-impl Target {
-    fn adjustment(&self) -> Adjustment {
-        Adjustment {
-            field: "target_px".to_owned(),
-            configured: SettingValue::Px(self.exact),
-            applied: SettingValue::Px(self.price),
-            reason_code: ReasonCode::AdjustedToTick,
-        }
-    }
-}
-
-/// The price that is so much above another one, and not a part of a micro-dollar below that.
-pub fn above(paid: Px, pct: Pct) -> Option<Px> {
-    const ONE: i128 = 1_000_000;
-    let exact = i128::from(paid.micros()) * (ONE + i128::from(pct.micros()));
-    let price = -(-exact).div_euclid(ONE);
-    i64::try_from(price).ok().map(Px::from_micros)
 }
 
 pub(super) fn unknown(contract: String, missing: &str) -> Reason {

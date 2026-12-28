@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
+import { playedDay } from '../playedDay'
 import type { test } from '../replay/engine'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
 
@@ -78,6 +79,14 @@ async function tradeStory(page: Page, engine: Engine, tab: string, shows: string
   await expect(page.getByText(shows).first()).toBeVisible()
 }
 
+/** A page on the recorded day with its one trade, after the day was played and paused. */
+async function tradeDay(page: Page, engine: Engine, route: string, shows: string) {
+  await engine.play('trade-story')
+  await playedDay(page)
+  await page.goto(`/#${route}`)
+  await expect(page.getByText(shows).first()).toBeVisible()
+}
+
 /** The one trade of the recorded day. A new recording can give it another id. */
 const TRADE = /"trades\.get","request":\{"trade_id":"([^"]+)"/.exec(readFileSync(new URL('../fixtures/trade-story.json', import.meta.url), 'utf8'))?.[1] ?? 'not recorded'
 
@@ -86,7 +95,9 @@ export const PAGES: readonly Moved[] = [
   { name: 'trade-story-trade', open: (page, engine) => tradeStory(page, engine, `tab=story&trade=${TRADE}`, 'Every step, to the millisecond') },
   { name: 'trade-story-decisions', open: (page, engine) => tradeStory(page, engine, 'tab=decisions', 'did not pass the last check', 'trade-story-no-trade') },
   { name: 'trade-story-list', open: (page, engine) => tradeStory(page, engine, 'tab=trades', '1 shown · 1 loaded') },
-  { name: 'sample-day', open: (page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },
+  { name: 'portfolio', open: (page, engine) => tradeDay(page, engine, 'portfolio-risk', 'TRADE LOG (1)'), pictured: (page) => page.getByText('TRADE LOG (1)') },
+  { name: 'analytics', open: (page, engine) => tradeDay(page, engine, 'review', 'Strategy performance'), pictured: (page) => page.getByText('Strategy performance') },
+  { name: 'sample-day', open:(page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },
   { name: 'sample-day-loaded', open: (page, engine) => player(page, engine, 'player-day', '$25,000.00') },
   {
     name: 'sign-in',

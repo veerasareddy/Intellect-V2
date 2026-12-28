@@ -1,0 +1,14 @@
+.range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 10px; font: 12px var(--font-ui); color: #94a3b8; }
+.rangeLabel { font: 700 0.62rem var(--font-mono); letter-spacing: 1.6px; text-transform: uppercase; color: #64748b; }
+.range label, .filters label { display: inline-flex; align-items: center; gap: 6px; font: 11.5px var(--font-ui); color: #94a3b8; }
+.range input, .filters select { padding: 4px 8px; border-radius: 6px; border: 1px solid #334155; background: #0a1120; color: #e2e8f0; font: 12px var(--font-mono); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
+.exports { display: inline-flex; gap: 6px; }
+.exports button { padding: 3px 10px; border-radius: 6px; border: 1px solid rgba(201, 168, 76, 0.45); background: rgba(201, 168, 76, 0.08); color: var(--gold); font: 700 11px var(--font-ui); cursor: pointer; }
+.exports button:disabled { opacity: 0.4; cursor: not-allowed; }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 4px 0; font: 11.5px var(--font-ui); color: #94a3b8; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 12px; align-items: start; }
+@media (max-width: 1280px) { .grid { grid-template-columns: 1fr; } }
+
+.more { margin-top: 10px; font: 11.5px var(--font-ui); color: #94a3b8; }
+.more summary { cursor: pointer; padding: 4px 0; }

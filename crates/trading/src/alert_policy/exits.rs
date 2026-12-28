@@ -1,11 +1,13 @@
-//! What the owner is told of an exit that has not closed its position. The trading core names these
-//! states, because no record holds them (17 §3).
+//! What the owner is told of an exit that has not closed its position, of a position that is not
+//! covered although nothing has said why, and of an account that this engine does not have. The
+//! trading core names these states, because no record holds them (17 §3).
 
-use super::{Known, NOT_CLOSED, OWNER_AT_EXPIRY, Raise, named, raise};
-use crate::account::NotClosed;
+use super::{GAP, Known, MISMATCH, NOT_CLOSED, OWNER_AT_EXPIRY, Raise, named, raise};
 pub use crate::account::OpenExit;
+use crate::account::{NotClosed, OpenGap};
 use intellect_core::id::{OrderId, canonical_text};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::AccountRef;
 use intellect_core::trading_types::{AlertScope, StopExit};
 
 pub(super) const TAKEN_OVER: &str = "taken_over";
@@ -61,6 +63,73 @@ pub fn of_exits(open: &[OpenExit], known: &Known) -> Vec<Raise> {
         }
     }
     found
+}
+
+/// Whether the trading core names this state, and no record does. Such a state is over as soon as
+/// the core does not name it any more.
+pub fn is_named(key: &str, cause: &str) -> bool {
+    [NOT_CLOSED.name, OWNER_AT_EXPIRY.name].contains(&key)
+        || [UNKNOWN_ACCOUNT, UNEXPLAINED, WAITS].contains(&cause)
+}
+
+const UNKNOWN_ACCOUNT: &str = "unknown_account";
+
+/// A broker reported about an account that this engine does not have. No record holds that.
+pub fn of_a_stranger(account: &AccountRef) -> Raise {
+    Raise {
+        state: Some(UNKNOWN_ACCOUNT.to_owned()),
+        ..raise(
+            MISMATCH,
+            AlertScope::Account(account.clone()),
+            format!(
+                "Your broker reported about the account {account}, which Intellect does not trade. \
+                 Nothing of the report was counted, and Intellect protects nothing there. If \
+                 something is open in that account, look after it in the app of your broker"
+            ),
+        )
+    }
+}
+
+/// The causes of the alerts of the net. No record raises or ends them.
+const UNEXPLAINED: &str = "unexplained";
+const WAITS: &str = "obligation_waits";
+
+/// The alert of the net (13 §6), or of an obligation that has waited past the critical limit
+/// (17 §3).
+pub fn of_gap(found: &OpenGap, known: &Known) -> Raise {
+    let OpenGap {
+        allocation,
+        held,
+        uncovered,
+        waits_for,
+    } = found;
+    let what = named(Some(&allocation.exposure));
+    let (cause, text) = match waits_for {
+        Some(reason) => (
+            WAITS,
+            format!(
+                "{uncovered} of {held} {what} have had no sell order that protects them for more \
+                 than 2 seconds. {}. Intellect places it by itself as soon as that is over, and \
+                 opens no new trade in this contract before. Look at the position on the Positions \
+                 page now",
+                (known.say)(reason)
+            ),
+        ),
+        None => (
+            UNEXPLAINED,
+            format!(
+                "{uncovered} of {held} {what} are not covered by a sell order, and no alert has \
+                 said why. That is a fault of Intellect. It sends no order because of this, and it \
+                 opens no new trade in this contract until the position is covered. Look at the \
+                 orders in the app of your broker, and sell there if you do not want to wait"
+            ),
+        ),
+    };
+    Raise {
+        state: Some(cause.to_owned()),
+        weight: (*uncovered).into(),
+        ..raise(GAP, AlertScope::Trade(allocation.trade_id), text)
+    }
 }
 
 fn of_one(why: &NotClosed, what: &str, known: &Known) -> (String, String) {

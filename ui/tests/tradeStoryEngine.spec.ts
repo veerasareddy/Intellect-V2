@@ -116,7 +116,7 @@ test('every tab, filter and story of the page can be used while the engine link 
   await expect(page.getByLabel('Search trades')).toBeVisible()
   expect([...followed]).toEqual(expect.arrayContaining(['mode', 'positions', 'trades']))
   // The bar goes on with its topics, also the one that the page read too, when the page is left.
-  await page.goto('/#portfolio')
+  await page.goto('/#dashboard')
   await expect.poll(() => [...followed]).not.toContain('trades')
   expect([...followed]).toEqual(expect.arrayContaining(['mode', 'positions', 'safety', 'system']))
   expect(wrong).toEqual([])

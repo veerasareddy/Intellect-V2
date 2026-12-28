@@ -1,6 +1,8 @@
+import { percentWritten } from './decimal'
 import styles from './Donut.module.css'
 export type DonutTone = 'good' | 'bad' | 'gold' | 'cyan' | 'purple' | 'muted'
-interface Slice { readonly label: string; readonly count: number; readonly tone: DonutTone }
+/** `share` is the engine's own share of one, written as sent; without it the ring's counts give it. */
+interface Slice { readonly label: string; readonly count: number; readonly tone: DonutTone; readonly share?: string }
 const RADIUS = 42
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 /** Shares of a whole as a ring, with the total in the middle and every slice named with its count in the legend. */
@@ -23,7 +25,7 @@ export function Donut({ title, slices }: { title: string; slices: readonly Slice
         <div className={styles.centre}><strong>{total}</strong><span>{total === 1 ? 'trade' : 'trades'}</span></div>
       </div>
       <ul className={styles.legend}>
-        {slices.map((s) => <li key={s.label}><i className={styles.dot} data-tone={s.tone} />{s.label}<span>{s.count}{total > 0 ? ` (${((s.count / total) * 100).toFixed(0)}%)` : ''}</span></li>)}
+        {slices.map((s) => <li key={s.label}><i className={styles.dot} data-tone={s.tone} />{s.label}<span>{s.count}{s.share !== undefined ? ` (${percentWritten(s.share, 0)})` : total > 0 ? ` (${((s.count / total) * 100).toFixed(0)}%)` : ''}</span></li>)}
       </ul>
     </figure>
   )

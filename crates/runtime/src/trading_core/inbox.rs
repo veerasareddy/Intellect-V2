@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use storage::emergency::{EmergencyWriter, Told};
 use storage::journal::{Answer, Replayed};
-use trading::account::{AtStop, OpenExit, OwnerCommand, Refusal};
+use trading::account::{AtStop, OpenExit, OpenGap, OwnerCommand, Refusal};
 use trading::alert_policy::can_be_critical;
 use trading::risk::Now;
 use trading::signal::plan::Plan;
@@ -209,12 +209,16 @@ pub(crate) struct Observed {
     pub late_fills: u64,
     /// By how much the open risk is above the risk capital. `None` when nobody can say it.
     pub over_capital: Option<Money>,
+    /// For how long a position has had no full cover, the longest of them.
+    pub without_cover: Duration,
 }
 
 /// What the owner has to be told of now and no record says (17 §1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Named {
     pub exits: Vec<OpenExit>,
+    /// Positions without cover of which no record tells the owner (13 §6, 17 §3).
+    pub gaps: Vec<OpenGap>,
     /// Accounts that a report named and the core does not have, since its start.
     pub strangers: Vec<AccountRef>,
 }

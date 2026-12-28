@@ -133,6 +133,17 @@ pub(crate) const SELLS_OVER_LONG: Invariant = count(
     "≥ 1 allocation",
     (None, 1),
 );
+/// The net tells the owner itself, and only when nothing else has (13 §6).
+pub(crate) const WITHOUT_COVER: Invariant = Invariant {
+    unit: Unit::Millis,
+    ..count(
+        "unprotected_exposure_seconds_over_budget",
+        Scope,
+        Some("> 0"),
+        "> 2 s on any key",
+        (Some(1), 2_000_001),
+    )
+};
 pub(crate) const REPLACE_GAP: Invariant = slow(
     "replace_gap_ms_max",
     "< 2,000",
@@ -387,7 +398,8 @@ mod tests {
 
     const SPEC: &str = include_str!("../../../docs/spec/quality/20-invariants.md");
 
-    const ALL: [&Invariant; 20] = [
+    const ALL: [&Invariant; 21] = [
+        &WITHOUT_COVER,
         &JOURNAL,
         &DATABASE,
         &UNBALANCED,

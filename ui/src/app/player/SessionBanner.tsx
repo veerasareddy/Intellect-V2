@@ -11,7 +11,7 @@ import styles from './Player.module.css'
 
 const UNKNOWN = 'Intellect cannot tell whether a sample day is being played.'
 /** Every page that reads the played day from the engine, and what of it does (33 §5): the next one is one more word. */
-const SHOWS_THE_DAY = ['Options', 'Trade Story', 'the chart and the chain on Manual']
+const SHOWS_THE_DAY = ['Options', 'Trade Story', 'Portfolio', 'Analytics', 'the chart and the chain on Manual']
 const EXAMPLES = `Only ${new Intl.ListFormat('en-US').format(SHOWS_THE_DAY)} show this day. Other trading figures are examples.`
 
 function Loaded({ player, loaded }: { player: Player; loaded: LoadedSession }) {
@@ -27,7 +27,7 @@ function Loaded({ player, loaded }: { player: Player; loaded: LoadedSession }) {
         <a className={styles.link} href="#player">Sample day page</a>
         <button type="button" className={styles.leave} {...lock(player.busy)}onClick={player.leave}>Leave</button>
       </div>
-      <p className={styles.note}>{EXAMPLES}</p>
+      <p className={styles.note}>{EXAMPLES}{loaded.kind === 'SYNTHETIC' && ' The day is invented, so its results are no evidence.'}</p>
       {!player.drawer && <Notes player={player} />}
     </div>
   )

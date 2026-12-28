@@ -175,6 +175,16 @@ const STORY_TOPICS: [&str; 2] = [
     r#"{"op":"unsubscribe","topics":["trades","decisions","scanners"]}"#,
 ];
 
+/// What the Portfolio page asks besides the trades and the figures, and the topic that it and
+/// Analytics follow. The unsubscribe is what they send when they are left.
+const PORTFOLIO: [&str; 5] = [
+    r#"{"op":"subscribe","topics":["trades"]}"#,
+    r#"{"op":"unsubscribe","topics":["trades"]}"#,
+    r#"{"op":"portfolio.summary","request":{}}"#,
+    r#"{"op":"portfolio.growth","request":{}}"#,
+    r#"{"op":"venues.list","request":{}}"#,
+];
+
 /// What the Trade Story page asks before it knows an id.
 const STORY: [&str; 11] = [
     STORY_TOPICS[0],
@@ -331,6 +341,8 @@ const RECORDINGS: [(&str, Before, Script); 25] = [
         engine.send(MODE);
         engine.send_all(&FIGURES);
         engine.send_all(&FIGURES_OF_THE_DAY);
+        engine.send(TRADES);
+        engine.send_all(&PORTFOLIO);
     }),
     // The normal start after a LOAD that could not be loaded.
     ("player-not-loaded.json", Before::NotLoaded, |engine| {
@@ -734,6 +746,7 @@ impl Recorder {
         self.send_all(&FIGURES);
         self.send_all(&FIGURES_OF_THE_DAY);
         self.send(DEFINITIONS);
+        self.send_all(&PORTFOLIO);
         let decisions = self.unrecorded(DECISIONS)["decisions"].take();
         let mut reasons = BTreeSet::new();
         for decision in decisions.as_array().unwrap() {

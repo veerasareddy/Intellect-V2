@@ -1,18 +1,30 @@
-import type { Analytics } from '@/data/analytics'
+import type { Statistics } from '@/contract/types'
+import { percentWritten } from '@/shared/decimal'
 import { exitView } from '@/shared/exits'
+import { amountSign, amountText, toneOfSign } from '@/shared/figures'
 import { Panel } from '@/shared/Panel'
-import { money, percent } from '../logic/format'
 import styles from './Tables.module.css'
+
+function Row({ e }: { e: Statistics['exits'][number] }) {
+  const view = e.of === null ? { icon: '—', label: 'Closed outside Intellect' } : exitView(e.of)
+  return (
+    <tr>
+      <th scope="row"><span aria-hidden="true">{view.icon}</span> {view.label}</th><td>{e.trades}</td><td>{percentWritten(e.share_pct, 0)}</td>
+      <td data-tone={toneOfSign(amountSign(e.avg_net))}>{amountText(e.avg_net)}</td>
+    </tr>
+  )
+}
+
 /** How trades ended, and what each kind of ending was worth on average. */
-export function ExitMix({ data }: { data: Analytics }) {
+export function ExitMix({ data }: { data: Statistics }) {
   return (
     <Panel title="How trades closed">
       <p className={styles.caption}>Informs: <strong>target percent and shield levels</strong>.</p>
       {data.exits.length === 0 ? <p className={styles.empty}>No counted trades yet.</p> : (
-        <div className={styles.scroll}>
+        <div className={styles.scroll} tabIndex={0} role="region" aria-label="How trades closed table">
           <table className={styles.table}>
             <thead><tr><th>Closed by</th><th>Trades</th><th>Share</th><th>Average net</th></tr></thead>
-            <tbody>{data.exits.map((e) => <tr key={e.name}><th scope="row"><span aria-hidden="true">{exitView(e.name).icon}</span> {exitView(e.name).label}</th><td>{e.count}</td><td>{percent(e.share, 0)}</td><td data-tone={e.avg_net === null || e.avg_net === 0 ? 'muted' : e.avg_net > 0 ? 'good' : 'bad'}>{money(e.avg_net, data.currency, { sign: true })}</td></tr>)}</tbody>
+            <tbody>{data.exits.map((e) => <Row key={e.of ?? ''} e={e} />)}</tbody>
           </table>
         </div>
       )}

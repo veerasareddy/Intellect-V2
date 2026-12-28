@@ -63,6 +63,7 @@ screen by screen as the Rust simulator takes over (ADR-0028).
 |---|---|
 | Engine | `cargo test`, `proptest`, `insta` snapshots, `criterion` benchmarks, the replay harness, `cargo-mutants` on the evaluator and exit rules (ADR-0026) |
 | UI | Vitest, fast-check, Playwright on recorded contract fixtures (REQ-UI-057); knip for dead code; axe-core for accessibility |
+| Size of the Rust code (ADR-0059) | A step of `cargo xtask check`, without a new crate: a file at most 500 lines of product code, a function at most 80. Tests, comments, empty lines and generated files do not count. One list in `xtask` holds what is longer; it only shrinks |
 | CI | GitHub Actions on macOS arm64, Windows x64 and Linux x64: spec check, UI checks, Rust checks, installer build and smoke test (REQ-REL-015) |
 
 ## Deliberately not used

@@ -1,11 +1,10 @@
 // The engine's study of a trade as the dialog draws one. The frames are the ones the contract names for
-// its two charts.
+// its two charts. Trade Story and Portfolio both open it, so one trade reads the same on both.
 import type { ChartBars, Trade, TradeStudy } from '@/contract/types'
 import { chartOf } from '@/shared/chart/engineBars'
 import { percentWritten } from '@/shared/decimal'
-import type { StudyChart, StudyMoment, StudyView } from '@/shared/study/view'
-import { amountSign, amountText } from '../logic/tradeWords'
-import { priceNumber } from '../logic/values'
+import { amountSign, amountText, priceNumber } from '@/shared/figures'
+import type { StudyChart, StudyMoment, StudyView } from './view'
 
 const moment = (at: string | null, price: string | null): StudyMoment | null =>
   (at === null ? null : { t: at, price: priceNumber(price) })

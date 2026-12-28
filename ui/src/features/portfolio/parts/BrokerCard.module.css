@@ -26,3 +26,4 @@
 .slotDot { width: 7px; height: 7px; border-radius: 50%; background: #334155; border: 1.5px solid rgba(100, 116, 139, 0.3); }
 .slotName { font: 700 0.72rem var(--font-mono); letter-spacing: 1.5px; color: #475569; }
 .slotNote { margin-left: auto; font: italic 0.65rem var(--font-ui); color: #64748b; }
+.note { margin: 4px 0 0; font: italic 0.65rem/1.4 var(--font-ui); color: #7d8ba6; }

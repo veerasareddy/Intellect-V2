@@ -1,0 +1,4 @@
+.risk { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: #0a1120; border: 1px solid #1c2740; font: 11.5px var(--font-ui); color: #94a3b8; }
+.risk b { font-family: var(--font-mono); color: #e2e8f0; }
+.risk b[data-tone='good'] { color: var(--tone-good); }
+.risk b[data-tone='bad'] { color: var(--tone-bad); }
