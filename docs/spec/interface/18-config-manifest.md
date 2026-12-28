@@ -389,7 +389,7 @@ re-authentication (REQ-RSK-008).
 | `risk.max_orders_per_second` | int | 5 | 1–100 | HOT | REQ-SIG-012 |
 | `risk.fat_finger_pct` | pct | 0.20 | 0.01–1 | HOT | REQ-SIG-012 |
 | `venue.{venue}.account_summary_max_age_s` | seconds | 200 (IBKR), 30 (tastytrade) | 1–600. The shipped values are replaced by the refresh interval measured in M1b (T-CONF-031) | HOT | REQ-RSK-005 |
-| `trade.cancel_entry_remainder_on_flat` | bool | false | — | NEXT_TRADE | REQ-ACC-011 |
+| `trade.cancel_entry_remainder_on_flat` | bool | true | — | NEXT_TRADE | REQ-ACC-011 |
 
 ## Alerts
 

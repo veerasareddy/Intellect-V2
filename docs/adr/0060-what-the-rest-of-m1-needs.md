@@ -1,9 +1,11 @@
 # ADR-0060 — What the rest of M1 needs: the owner's answers, the simulator as a venue, and the places the last packages found
 
-**Status:** PROPOSED. Nothing in it holds before the owner renews the freeze; that renewal will be decision D-84. Its words
-stand in the specification with the mark "(ADR-0060)", so that they can be read in their place. Until the renewal the frozen
-text stands, and no code or test relies on a word of this record. Three of its points write the text of answers that the
-owner gave on 2026-12-27 (D-81, D-82, D-83). Two questions below are his to answer.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-27** (decision D-84). He gave his yes in
+advance, "yes agreed freeze", on the condition that the record holds only the eighteen points listed for it, and Kiro, the
+orchestrator, relayed it at 20:14:59 EST with five fixes of the last review, which are in the frozen text. Its words stand in
+the specification with the mark "(ADR-0060)". Three of its points write the text of answers that the owner gave on 2026-12-27
+(D-81, D-82, D-83). He left the two questions below to Kiro the same day ("i given u the choice to both the answers"), and
+Kiro chose the answer with less exposure, B to both (D-85, D-86).
 
 **What changes for you:**
 
@@ -22,12 +24,14 @@ owner gave on 2026-12-27 (D-81, D-82, D-83). Two questions below are his to answ
   older bid the stop sells at the market price at once. The 15 seconds still decide which price judges a stop (point 13).
 - **"Cancel all" names each order that it could not cancel,** and why (point 10).
 - **An alert about old prices comes after 15 seconds without prices,** as the app does today, and not only after 60 (point 15).
+- **Once the target has sold, the rest of the buy order is cancelled** (question 1, D-85).
+- **Rapid's soft stop is off.** It never acted before Rapid's hard stop, so the app behaves as today (question 2, D-86).
 
 No limit of yours changes, and no setting's default but `journal.hang_limit_ms` (D-83) and the alert routing of point 14, which
-`alerts.categories.routing` takes from the catalogue of 17 §3; question 1 can change one more, and question 2 Rapid's soft stop (one
-default in B, two figures in C). No new page, crate or event.
+`alerts.categories.routing` takes from the catalogue of 17 §3, and the two answers: `trade.cancel_entry_remainder_on_flat` becomes
+`true`, and Rapid's `soft_stop_enabled` becomes off. No new page, crate or event.
 
-**Two questions to you.**
+**Two questions to you.** You left both to Kiro, who chose B to both (D-85, D-86).
 
 **Question 1. You buy 1,000, 250 fill, and those 250 are sold at the target. What happens to the 750 still on order?**
 
@@ -38,7 +42,7 @@ default in B, two figures in C). No new page, crate or event.
 
 In both cases an automatic buy order ends after its own time (08 "The time of an entry"), and you can cancel the rest by hand.
 *The lead's recommendation:* B, because it is less exposure. Today the setting is fixed at `false` in the code and is not on the
-Config page; this record puts it there with the value that you choose.
+Config page; this record puts it there with the value `true`. **Answer: B** (D-85).
 
 **Question 2. Rapid's soft stop never acts.** Its hard stop sells at a loss of 20 %. Its soft stop would move the target at a loss
 of 25 %, which the hard stop has already sold. Day is not affected (60 % and 30 %).
@@ -49,21 +53,24 @@ of 25 %, which the hard stop has already sold. Day is not affected (60 % and 30 
 | **B. Soft stop off for Rapid** | `soft_stop_enabled` of Rapid becomes off. The app behaves as today; the table no longer shows a rule that cannot act |
 | **C. A lower figure** | You name `soft_stop_pct` below 0.20 for Rapid, and with it `soft_stop_modify_pct`. The soft stop then moves the target after 6 minutes at that loss |
 
-Nobody recommends a figure. Until you answer, the frozen table stands.
+Nobody recommends a figure. **Answer: B** (D-86). No new figure; the app behaves as today, because the soft stop at 25 % never
+acted before the hard stop at 20 %.
 
 **Changes the wording of three requirements:** REQ-MD-015 and REQ-PRT-011 (point 13), and REQ-MD-002 (point 15). None is added or retired.
 **Changes what an order means:** point 13, the price of a rung. **Changes who decides:** no point. **Changes durability:** point 10,
 what `emergency.log` admits, and one word of a projection table with its migration. **No identity changes. No new crate, event or
 reason code.**
 **Amends:** the roadmap 27 (§2, §3 and its head) and 00 (the row of 27), 01 (REQ-MD-002, REQ-MD-015, REQ-PRT-011), 07 §6 (the exit
-ladder mid-rung), 08 (T-FSM-068, 069, 070, 087, 088), 10 §2 and the schema of §3, 11 §3 and §3a, 12 §5, 13 §5 and §6, 15 §1, 16 §7 and §8, 17 §3, 19 §4 and §5 with two rows of §2, 28
-F1a, the M1 task list, and ADR-0059 by one mark. One proposal file is new, the proving plan.
+ladder mid-rung), 08 (T-FSM-068, 069, 070, 087, 088), 10 §2 and the schema of §3, 11 §3 and §3a, 12 §5, 13 §4 to §6, 15 §1, 16 §7 and §8, 17 §3, 18 (two defaults, D-85 and D-86), 19 §4 and §5 with two
+rows of §2, 28 F1a, the M1 task list, and ADR-0059 by one mark. One proposal file is new, the proving plan.
 **Keeps unchanged:** every limit; every setting with its default and its bounds but `journal.hang_limit_ms` (D-83) and
-`alerts.categories.routing`, whose default is the catalogue of 17 §3 that point 14 changes; every state and every
+`alerts.categories.routing`, whose default is the catalogue of 17 §3 that point 14 changes, `trade.cancel_entry_remainder_on_flat`
+(D-85) and Rapid's `soft_stop_enabled` (D-86); every state and every
 transition of 08 but for the words of the five rows above, every reason code and every event; no block of 16 §7 is taken away. New are two
 rows of permitted actions, one row of the blocks with its row in 17 §3, one milestone, two tasks (M1-115, M1-116), and these
 fields and values:
-- in the contract: `origin` on an order; `left_out` in the answer of `orders.cancel_all`; `sim` as a third venue of `venues.list`
+- in the contract: `origin` on an order; `left_out` in the answer of `orders.cancel_all`, with the type `LeftOutOrder`
+  (`order_id`, `reason_code`, `message`); `sim` as a third venue of `venues.list`
   while a session is loaded;
 - in the tables: `EXIT_BUY` as a kind of `exposure_reservations`;
 - in the gates: the closed list of `consent` of `intent_valid`.
@@ -141,8 +148,9 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
      `READY`. With the simulator named they would say so in every played day and lose "Broker Offline", as the browser run of
      p81 showed (`portfolio.spec.ts`). Both read their chip from the two brokers alone. The screens' package builds this, M1-116
      (P63 · S), with `brokerState.ts` of Portfolio, the page of Positions and the browser tests `portfolio.spec.ts` and
-     `positions.spec.ts`. The chips need neither M1-115 nor M1-59 and land no later than the engine answer of M1-59, so no merge
-     leaves `portfolio.spec.ts` failing. M1-59 (P27 · O) builds the answer alone. The broker cards of Portfolio already show the
+     `positions.spec.ts`. The chips need neither M1-115 nor M1-59. They reach `main` in a pull request of their own, before the
+     simulator account of M1-59 (piece p81), so no merge leaves `ui/tests/portfolio.spec.ts` failing; the origin half of M1-116
+     follows after P43 and P62. M1-59 (P27 · O) builds the answer alone. The broker cards of Portfolio already show the
      simulator as "simulated" and stay as built.
 
 5. **The origin of an order** (19 §4, M1-115, M1-116, M1-80). *Missing:* a position and a trade carry `origin`, an order does not.
@@ -244,15 +252,16 @@ The points are numbered 1 to 19. A point that names an M1 task is built there; t
 
 6. **`trade.cancel_entry_remainder_on_flat`** (18, 08 T-FSM-137, M1-115). Question 1 above. *Today* 18 ships `false`, and the code
    holds `false` without a row in the manifest (`runtime/trading_core/wiring`), so the owner cannot change it. Either answer puts the
-   row into the code manifest and its words into the words file. Only B changes frozen text: the default in 18.
+   row into the code manifest and its words into the words file. Only B changes frozen text: the default in 18. **Answer: B**
+   (D-85): 18 ships `true`, and M1-115 builds the row with it.
 
-16. **Rapid's soft stop** (13 §4). Question 2 above. Only B and C change frozen text.
+16. **Rapid's soft stop** (13 §4). Question 2 above. Only B and C change frozen text. **Answer: B** (D-86): Rapid's
+    `soft_stop_enabled` is off in 13 §4 and in 18. Both go in with M1-115 ("Words that go in with their code").
 
 ## What stays open
 
 | Question | Who decides | By when |
 |---|---|---|
-| Questions 1 and 2 | The owner | With the freeze. Without an answer the frozen value stands |
 | The blocks, counts and figures of the proving plan; automatic spread strategies (D-05) | The owner, with the task list of MP | Before MP |
 | **`ContractQuote` has no "stale"** (the contract review of 2026-12-26). This record does not take it: no page marks a quote old yet | The lead, as a change of the contract | Before a page marks a quote old |
 | What the topic `venues` names while a session is loaded | The lead | When the topic is built |
@@ -270,43 +279,46 @@ Every changed sentence was compared with the old one. No limit is higher and no 
 | The net (point 7) | It could speak at once when an explaining alert closed | 2 s more | Without it the sell that follows the alert is called a fault. The block does not wait |
 | 16 §7 (point 9) | Silent on the owner's policies, assignments and words in HALTED | Allowed, "not confirmed" while the journal cannot commit | They are the owner's own commands. Only a takeover sells less, and it is admitted into the file |
 | Telegram (point 14) | Fourteen more keys | In the app only | The owner's words |
+| Rapid's soft stop (point 16) | On, at a loss of 25 % | Off | It never acted: the hard stop sells at 20 % first (D-86) |
 
 ## Words that go in with their code
 
 Two tables of the specification are tested against the code word for word: the permitted actions of 16 §7 (T-SAF-001) and the
-statements of the schema of 10 (`the_schema_holds_the_statements_of_10_word_for_word`). Their new words therefore go into the
-specification with the change that builds them, as the words of D-79 do (ADR-0058), and not before. With the freeze they are
-decided; until that change they stand only here.
+statements of the schema of 10 (`the_schema_holds_the_statements_of_10_word_for_word`). So are the defaults of 18 that the code
+manifest holds (`t_cfg_001_every_setting_of_the_manifest_is_its_row_of_18`), which Rapid's soft stop of D-86 changes; 13 §4
+changes with it, so that the two agree. Their new words therefore go into the specification with the change that builds them,
+as the words of D-79 do (ADR-0058), and not before. With the freeze they are decided; until that change they stand only here.
 
 | Place | New | Goes in with |
 |---|---|---|
 | 16 §7, Permitted actions, a row behind "The cancel of the owner's buy that closes a short" | Action: "The owner takes a position over, USER_MANAGED (13 §6, ADR-0060)". NORMAL: "Allowed". DEGRADED, in scope: "Allowed". HALTED: "Allowed; through `emergency.log` if the journal cannot commit" | M1-48 |
 | 16 §7, Permitted actions, the row behind it | Action: "Every other policy of a position, a hand-back included; the assignment of a sale or of an outcome at expiry (`positions.assign_execution`); the owner's word on an unclear order (`orders.owner_resolution`) (ADR-0060)". NORMAL: "Allowed". DEGRADED, in scope: "Allowed". HALTED: "Allowed. While the journal cannot commit, the answer says 'not confirmed': it counts at once, and a restart before the Resume forgets it" | M1-48 |
 | 10 §3, the statement of `exposure_reservations` | `'EXIT_BUY'` joins the list of `kind` after `'EXIT_SELL'`, with the comment "EXIT_BUY: an exit whose side is buy, such as the owner's buy that closes a short (13 §5c, ADR-0060)" | M1-115, with its migration |
+| 18, Shields, the row of `shield.{shield}.soft_stop_enabled` | Default `false / true` | M1-115, with the code manifest |
+| 13 §4, Defaults, the row of the soft stop | Rapid `off / 0.25 / 0.20` | M1-115 |
 
-## The words of each answer
+## The words of the two answers
 
-| Answer | Place | Old | New |
-|---|---|---|---|
-| Question 1, B | 18, the row of `trade.cancel_entry_remainder_on_flat` | default `false` | default `true` |
-| Question 1, A | — | — | No frozen text changes |
-| Question 2, B | 13 §4, Defaults, Rapid | `on / 0.25 / 0.20` | `off / 0.25 / 0.20` |
-| Question 2, C | 13 §4, Defaults, Rapid | `on / 0.25 / 0.20` | `on /` the owner's two figures |
+| Answer | Place | Old | New | Goes in |
+|---|---|---|---|---|
+| Question 1, B (D-85) | 18, the row of `trade.cancel_entry_remainder_on_flat` | default `false` | default `true` | With the freeze |
+| Question 2, B (D-86) | 13 §4, Defaults, Rapid; 18, `shield.{shield}.soft_stop_enabled` | `on / 0.25 / 0.20`; `true / true` | `off / 0.25 / 0.20`; `false / true` | With M1-115 |
 
 ## What it changes in the text
 
 27 (head, §2 rows M6, MP and M7, §3) and the row of 27 in 00; REQ-MD-002, REQ-MD-015 and REQ-PRT-011 in 01; 07 §6 (the exit ladder
 mid-rung); 08 T-FSM-068, 069, 070, 087 and 088; 10 §2 (a cancel that can only be wished); 11 §3 and §3a; 12 §5; 13 §5 and §6; 15 §1; 16 §7 (the blocks) and §8;
 17 §3 (with what the Dashboard shows for the block of point 11); 19 §2, §4 and §5; 28 F1a; the M1 task list (§5, §6, §7, §9); the mark in ADR-0059; and the new
-`docs/proposals/2026-12-27-proving-plan.md`. `CLAUDE.md` §2 changes with the freeze (point 19). 18 changed already (point 1).
-The permitted actions of 16 §7 and the schema of 10 §3 change with their code ("Words that go in with their code").
+`docs/proposals/2026-12-27-proving-plan.md`. `CLAUDE.md` §2 changes with the freeze (point 19). 18 changed already (point 1),
+and its default of `trade.cancel_entry_remainder_on_flat` changes with the freeze (D-85). The permitted actions of 16 §7, the schema of 10 §3 and
+Rapid's soft stop in 13 §4 and 18 (D-86) change with their code ("Words that go in with their code").
 
 ## Who builds what
 
 | Point | Task |
 |---|---|
 | 1 | M1-89: the code row, its words and the cover of a sell in CREATED |
-| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings, for the engine answer; M1-116 for the chips of Portfolio and Positions and their browser tests, no later than M1-59; the page of Manual in M1-80 |
+| 2 | M1-59, by the package of the simulator in `venues.list` and the recordings, for the engine answer; M1-116 for the chips of Portfolio and Positions and their browser tests, in a pull request of their own before the simulator account of M1-59 (piece p81); the page of Manual in M1-80 |
 | 5 | M1-115 for the contract and the engine; M1-116 for Positions; M1-80 for Manual |
 | 6, 10 (but the alert after a restart), 13 with the help of `shield.fresh_bid_max_age_s` | M1-115 |
 | 9, 11 | M1-48 tests their cells (T-SAF-001) |
@@ -315,4 +327,4 @@ The permitted actions of 16 §7 and the schema of 10 §3 change with their code 
 | 7, 12, 15, 17 | Built; the text follows |
 | 8, 19 | Text only |
 | 18 | Not taken |
-| 16 | M1-115, when the answer changes a default |
+| 16 | M1-115: Rapid's soft stop off in the code manifest, in 13 §4 and in 18 (D-86) |
