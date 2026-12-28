@@ -218,6 +218,11 @@ const DASHBOARD: [&str; 6] = [
     TRADES,
     DEFINITIONS,
 ];
+/// What the top bar asks of the safety state when the pages open. It follows the topic from then on.
+const SAFETY: [&str; 2] = [
+    r#"{"op":"subscribe","topics":["safety"]}"#,
+    r#"{"op":"unsubscribe","topics":["safety"]}"#,
+];
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -329,8 +334,11 @@ const RECORDINGS: [(&str, Before, Script); 26] = [
         engine.tells_the_story();
     }),
     // The same day, and the Dashboard is opened after the trade.
+    // The top bar's safety state is the engine's, so that it and the Dashboard tell of one engine.
     ("dashboard.json", Before::LoadedForATrade, |engine| {
-        engine.trades_once();
+        engine.sign_in();
+        engine.send_all(&SAFETY);
+        engine.plays_the_trade();
         engine.send_all(&DASHBOARD);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
@@ -736,6 +744,11 @@ impl Recorder {
     /// Signs in and plays the day until its one trade is closed.
     fn trades_once(&mut self) {
         self.sign_in();
+        self.plays_the_trade();
+    }
+
+    /// Plays the day until its one trade is closed.
+    fn plays_the_trade(&mut self) {
         self.command("player.control", r#"{"action":"PLAY"}"#);
         self.told(at_ns(10, 22, 0), 1);
         self.told(at_ns(10, 24, 0), 1);

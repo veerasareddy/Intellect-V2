@@ -1,5 +1,6 @@
 // The Dashboard on the engine's own recording: a played day with one trade (M1-76). The safety state
-// and the mode are the top bar's test messages (`replay/withBar.ts`).
+// is the engine's too, as the top bar is told it at sign-in; the mode is the bar's test message
+// (`replay/withBar.ts`).
 import { readFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { dashboardAfterTheDay as opened, playedDay } from './playedDay'
