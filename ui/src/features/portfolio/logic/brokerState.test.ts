@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { connection, dayTradesTone, showsFigures, stateWord } from './brokerState'
+import { dayTradesTone, showsFigures, stateWord } from './brokerState'
 
 describe('what a broker card says', () => {
   it('names the state in words', () => {
@@ -15,9 +15,5 @@ describe('what a broker card says', () => {
   })
   it('warns when few day trades are left and stops when none is', () => {
     expect([dayTradesTone(null), dayTradesTone(0), dayTradesTone(1), dayTradesTone(2)]).toEqual(['none', 'bad', 'warn', 'good'])
-  })
-  it('is connected when one broker is', () => {
-    expect(connection([])).toBe('offline')
-    expect(connection([{ id: 'ibkr', state: null, accounts: [] }, { id: 'tastytrade', state: 'READY', accounts: [] }])).toBe('connected')
   })
 })

@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import type { Positions, Venue } from '@/contract/types'
+import type { Positions } from '@/contract/types'
 import { positionsEngine, type PositionsEngine } from '@/data/positionsEngine'
 import { Chip } from '@/shared/Chip'
 import { CommandBanner } from '@/shared/CommandBanner'
 import { etClock, etDate } from '@/shared/etTime'
+import { brokerConnected } from '@/shared/figures'
 import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
 import { isOld } from '@/shared/useAsked'
@@ -31,7 +32,6 @@ function oldness(f: Figures, now: number): boolean {
     isOld(f.venues, EVERY_MS, now) || isOld(f.status, EVERY_MS, now)
 }
 
-const connected = (venues: readonly Venue[]): boolean => venues.some((v) => v.state === 'READY')
 
 function ModeChips({ mode }: { mode: Figures['mode']['data'] }) {
   if (mode === null) return null
@@ -54,7 +54,7 @@ function Chips({ figures, old }: { figures: Figures; old: boolean }) {
   const orders = feed(figures, old)
   return (
     <>
-      {venues === null ? null : <Chip tone={connected(venues) && !old ? 'live' : 'offline'}>{connected(venues) ? 'Broker Connected' : 'Broker Offline'}</Chip>}
+      {venues === null ? null : <Chip tone={brokerConnected(venues) && !old ? 'live' : 'offline'}>{brokerConnected(venues) ? 'Broker Connected' : 'Broker Offline'}</Chip>}
       <Chip tone={orders.tone}>{orders.text}</Chip>
       <ModeChips mode={figures.mode.data} />
     </>

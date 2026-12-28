@@ -18,7 +18,3 @@ export function dayTradesTone(left: number | null): 'good' | 'warn' | 'bad' | 'n
   return left <= 0 ? 'bad' : left === 1 ? 'warn' : 'good'
 }
 
-/** Whether any broker is connected, said for the chip of the page. */
-export function connection(venues: readonly Venue[]): 'connected' | 'offline' {
-  return venues.some((v) => v.state === 'READY') ? 'connected' : 'offline'
-}
