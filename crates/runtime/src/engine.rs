@@ -1116,7 +1116,7 @@ impl IdSource for SharedIds {
 
 fn end(
     (to_market, market): (ToThread<Market>, Threads),
-    trading: Option<Running>,
+    mut trading: Option<Running>,
     (to_notify, notify): (ToNotify, JoinHandle<()>),
     (to_core, core): (ToCore, JoinHandle<Result<(), JournalError>>),
 ) -> Result<(), ShutdownError> {
@@ -1124,7 +1124,7 @@ fn end(
     // full queue. The core and the journal never wait for the market.
     let _ = to_market.0.try_send(None);
     // While the journal is still there. The market can be waiting for it.
-    let trading = trading.map_or(Ok(()), |mut trading| trading.end());
+    let trading = trading.as_mut().map_or(Ok(()), Running::end);
     // It writes into the journal, which the core closes.
     to_notify.end();
     let notify = notify.join();

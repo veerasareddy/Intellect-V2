@@ -1184,17 +1184,17 @@ fn a_played_day_gives_the_core_its_time_before_a_market_a_proposal_or_a_commit()
     assert!(inbox.answer_from(None).is_none());
     assert!(inbox.answer_from(Some(4)).is_none());
     assert!(inbox.answer_from(Some(3)).is_some());
-    inbox.wait_for_news();
+    inbox.wait(LIMIT);
     inbox.rests();
 
     let offer = offer_of(&*setup.clock, &mut SeededIds::new(9), OWN, CALL);
     let _decided = setup.to_core.propose(offer).unwrap();
-    inbox.wait_for_news();
+    inbox.wait(LIMIT);
     assert!(inbox.planned(None).is_none());
     let market = Some(Arc::new(snapshot(&*setup.clock, &MARKET)));
     let turns = Arc::clone(&inbox);
     let turn = thread::spawn(move || turns.turn(at, market));
-    inbox.wait_for_news();
+    inbox.wait(LIMIT);
     assert!(inbox.news().0.is_none());
     assert!(inbox.planned(None).is_none());
     assert!(inbox.begin_turn().is_some_and(|now| now.ts_ns == at.ts_ns));

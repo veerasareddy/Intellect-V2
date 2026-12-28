@@ -811,7 +811,7 @@ fn nobody_waits_for_the_file_and_after_an_answer_is_given_up_nothing_is_taken_un
     let writer = EmergencyWriter::start_on(memory.clone(), tell).unwrap();
     found(&told);
     // Without an open answer there is nothing to give up.
-    writer.give_up();
+    assert!(!writer.give_up());
     let records = some();
     let part = |from: usize| all_admitted(&records[from..from + 1]);
     {
@@ -820,7 +820,7 @@ fn nobody_waits_for_the_file_and_after_an_answer_is_given_up_nothing_is_taken_un
         assert_eq!(writer.append(part(0)), Ok(1));
         assert_eq!(writer.append(part(1)), Ok(2));
         assert!(writer.is_outstanding());
-        writer.give_up();
+        assert!(writer.give_up());
         assert_eq!(writer.append(part(2)), Err(NotTaken::Overdue));
         assert!(told.try_recv().is_err());
     }

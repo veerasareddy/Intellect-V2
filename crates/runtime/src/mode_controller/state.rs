@@ -294,17 +294,8 @@ impl State {
         if is_known || self.unhealthy.contains(&cause) {
             return;
         }
-        tracing::error!("the platform halts: {cause}");
         self.unhealthy.push(cause);
-        self.halts += 1;
-        // In one run no two have the same ticket. A later run starts after every record of this one,
-        // whatever its clock says.
-        let journal = self.journal.as_ref();
-        let after = journal.map_or(0, |journal| journal.durable_seq());
-        let key = format!("HALTED {cause} {after} {}", self.next_ticket);
-        let key = IdempotencyKey::of(key.as_bytes());
-        let halted = Event::ModeChanged(ModeChanged::Halted(cause));
-        self.add(None, vec![(key, halted)], clock);
+        self.latches(cause, None, clock);
     }
 
     /// Hands over what waits for that, and takes into `durable` what is durable.

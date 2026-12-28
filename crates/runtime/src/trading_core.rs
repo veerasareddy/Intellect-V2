@@ -31,9 +31,11 @@ mod trace;
 mod turns;
 mod values;
 mod view;
+mod watched;
 mod wiring;
 
 pub use entry::Offer;
+pub(crate) use inbox::watch::{Pulse, ROUND};
 pub use inbox::{NotRecorded, NotTaken, Stopped, ToCore};
 pub(crate) use inbox::{Observed, OpenAtStop};
 pub use trace::OrderTrace;
@@ -43,7 +45,7 @@ pub use turns::{Pace, Turns, start_played};
 
 use crate::config_authority::{InForce, SeenVenue};
 use crate::failure::Failure;
-use crate::mode_controller::{Action, ModeController, does_not_commit};
+use crate::mode_controller::{Action, ModeController};
 use adapters::sim::SimBroker;
 use adapters::venue::ExecutionVenue;
 use api::read::overview::CountedLoss;
@@ -431,21 +433,6 @@ impl Core {
         })
     }
 
-    fn work(mut self, mut end: End) {
-        while !self.inbox.is_to_end() {
-            match self.lap() {
-                Ok(true) => {}
-                // The time only wakes it. What is due is read from the clock.
-                Ok(false) => self.inbox.wait(TICK),
-                Err(fault) => {
-                    tracing::error!("the trading core ends: {fault:?}");
-                    return;
-                }
-            }
-        }
-        end.is_wanted = true;
-    }
-
     /// Every kind of work once. `false`: there was none.
     fn lap(&mut self) -> Result<bool, Fault> {
         let mut left = EVENTS;
@@ -778,9 +765,7 @@ impl Core {
             Request::Open(answer) => {
                 let _ = answer.send(self.open());
             }
-            Request::Resume(record, answer) => {
-                self.failure.resumes(record, answer, does_not_commit());
-            }
+            Request::Resume(record, answer) => self.resumes(record, answer),
         }
         Ok(())
     }

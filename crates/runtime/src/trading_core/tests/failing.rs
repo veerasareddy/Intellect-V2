@@ -5,6 +5,7 @@
 mod by_hand;
 mod inbox;
 mod runs;
+mod watched;
 
 use super::alerts::{GAP, Told as ToldToTheOwner};
 use super::exits::restored;
@@ -115,15 +116,21 @@ fn pause(tries: u32) {
 impl Both {
     /// The core with its account and its market known.
     fn new() -> Self {
+        Self::with(|_| ()).0
+    }
+
+    /// And what this makes before the core is there.
+    fn with<T>(before: impl FnOnce(&Setup) -> T) -> (Self, T) {
         let clock = Setup::clock();
         let left = (bench::Temp::new(), Arc::clone(&clock), venue_of(&clock));
         let (setup, writer, answers) = starts(left, 7).unwrap();
         setup.parts.modes.ready();
+        let made = before(&setup);
         let mut both = Self::of(setup.build(), writer, answers);
         both.settles();
         both.bench.show(&MARKET);
         both.settles();
-        both
+        (both, made)
     }
 
     fn of(bench: Bench, writer: Arc<EmergencyWriter>, answers: Arc<Mutex<Answers>>) -> Self {

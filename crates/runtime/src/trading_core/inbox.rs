@@ -1,6 +1,8 @@
 //! What the other threads hand to the trading core. Each kind has its own place with its own bound,
 //! so none can push another one out, and the core takes them in its order (04 §4).
 
+pub(super) mod watch;
+
 use super::entry::Offer;
 use super::manual::{Consent, Order, Placed};
 use super::owner::{LeftOut, Word};
@@ -33,6 +35,7 @@ use trading::account::{AtStop, OpenExit, OpenGap, OwnerCommand, Refusal};
 use trading::alert_policy::can_be_critical;
 use trading::risk::Now;
 use trading::signal::plan::Plan;
+use watch::Beats;
 
 /// How many commands of the owner can wait, and how many plans and proposals together.
 pub(super) const WAITING: usize = 64;
@@ -120,6 +123,8 @@ pub(super) enum OfTheFile {
     Told(Told),
     /// The journal has committed what a Resume has brought it.
     Replayed(Replayed),
+    /// The emergency log has not answered in time.
+    Silent,
 }
 
 /// What a planned stop has to know of the core (08 §Platform mode).
@@ -197,6 +202,7 @@ struct Places {
     named: Option<Named>,
     unrecorded: Vec<Record>,
     observed: Option<Observed>,
+    beats: Beats,
 }
 
 /// What only the core knows of the invariants of 20. It says so once a second and does nothing
@@ -619,13 +625,6 @@ impl Inbox {
             Answer::Durable(seq) => needed.is_some_and(|needed| needed <= *seq),
             Answer::Failed { .. } => true,
         })
-    }
-
-    /// Returns when something has come in.
-    pub fn wait_for_news(&self) {
-        let has_none = |places: &mut Places| !places.has_news;
-        let waited = self.came.wait_while(self.lock(), has_none);
-        waited.unwrap_or_else(PoisonError::into_inner).has_news = false;
     }
 
     /// The core has done all that its moment gives. What came in meanwhile is seen before that.

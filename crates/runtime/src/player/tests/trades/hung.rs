@@ -1,10 +1,12 @@
 //! A commit that hangs under a played day (04 §7a). The market waits for the records of each moment,
 //! and it stops waiting when nothing can come of it. SQLite tries for 5 s, so all that is asked here
-//! happens before the commit has failed.
+//! happens before the commit has failed. And a core that stands still.
 
 use super::*;
 use crate::engine::tests::modes_of;
+use crate::mode_controller::Action;
 use intellect_core::trading_types::HaltCause;
+use storage::sql_for_tests::emergency_records;
 
 /// 10:21:59. A second later the day has its first Decision, and no order comes of it.
 const JUDGES: i64 = (52 * 60 + 59) * 1_000;
@@ -30,7 +32,21 @@ fn stored_decisions(run: &DataDir) -> usize {
     decisions(&up_to(run, SETTLED)).len()
 }
 
-/// The latch is set by hand here: what watches the commits comes with M1-89.
+/// The watchdog of a run is there before its core, and writes into the emergency log of the run.
+#[test]
+fn a_played_day_has_a_watchdog_that_halts_a_core_which_stands_still() {
+    let (temp, clock) = (Temp::new("hung-core"), clock());
+    let engine = begun(&temp, &clock);
+    let (run, modes) = (run_of(&temp), modes_of(&engine));
+    // Each lap of the core asks for the modes.
+    let gate = modes.gate(Action::Flatten).unwrap();
+    until(|| !emergency_records(&run).unwrap().is_empty());
+    drop(gate);
+    assert_eq!(modes.halt_causes(), [HaltCause::EngineHeartbeatAge]);
+    engine.shutdown().unwrap();
+}
+
+/// The latch is set by hand here: the run has no figure for a commit that hangs yet (18).
 #[test]
 fn a_day_goes_on_behind_a_hung_commit_once_the_journal_is_latched_for_it() {
     let (temp, clock) = (Temp::new("hung-latched"), clock());
