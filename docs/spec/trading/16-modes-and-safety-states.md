@@ -158,6 +158,7 @@ the broker.
 | An order UNKNOWN, or a late-fill watch (REQ-A-026) | ExposureKey | `ORDER_UNKNOWN` |
 | Reconciliation mismatch (REQ-ACC-007), an execution whose money cannot be booked (09 §3), or a fill booked twice (20) | ExposureKey | `EXPOSURE_RECONCILING` |
 | Sell overlap detected (REQ-PRT-018) | ExposureKey | `SELL_OVERLAP` |
+| A long without full cover above the critical limit of `unprotected_exposure_seconds_over_budget` (20, 13 §6, ADR-0060) | ExposureKey | `PROTECTION_STATE_UNKNOWN`, with `missing` = `order_unknown` |
 | Spread leg exposure (REQ-SPR-007) | Account, spread entries | `LEG_EXPOSURE` |
 | Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005), or than the last correction of an execution of the account (30 §3, ADR-0057) | Account | `BROKER_SUMMARY_STALE` |
 | The stage capital of a wealth plan is unknown (REQ-WM-015, 30 §3a): its `wealth_drift` is not zero; or an ACTIVE strategy names the plan and, in the environment in force, its book is not opened or its ladder is missing or failed its check | Automated entries on that plan in that environment | `PLAN_CAPITAL_UNKNOWN` |
@@ -244,6 +245,9 @@ A strategy version sends live automated entries only while it holds an approval.
 | Its scanners (ADR-0056) | The approval also names the version of every scanner that the strategy listens to. When another version of one of them takes effect, the approval ends, and the strategy version runs in Dry Run only until the owner approves it again. Pausing a scanner, resuming the same version, or renaming it ends nothing. The page that applies the scanner names the approvals that will end, before the owner confirms |
 | Without approval | The version runs in Dry Run only; a live entry is refused with `STRATEGY_NOT_LIVE_APPROVED`. The Studio labels it `DRY RUN ONLY` (REQ-UI-059) |
 | Withdrawal | The owner can withdraw an approval at any time; open trades continue under their recorded version |
+
+**The first approval waits for the proving milestone (D-81, ADR-0060).** No strategy version is approved for live entries before
+the proving milestone MP of 27 is done on the release that is to trade live. The owner gives that word; the engine does not check it.
 
 The approval does not replace Go Live (§4a): a live automated entry needs both. It also needs a
 connected wealth plan; without one it is refused with `PLAN_CAPITAL_UNKNOWN` (30 §3a, ADR-0042).

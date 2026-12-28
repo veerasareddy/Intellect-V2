@@ -1,0 +1,7 @@
+.panel { margin-bottom: 16px; padding: 12px 16px; border-radius: 12px; background: rgba(127, 29, 29, 0.12); border: 1px solid rgba(248, 113, 113, 0.4); }
+.title { margin: 0 0 8px; font: 800 0.72rem var(--font-mono); letter-spacing: 2px; text-transform: uppercase; color: var(--tone-bad); }
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 4px 0; font: 12px var(--font-mono); }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.buttons button { padding: 3px 10px; border-radius: 5px; font: 800 10px var(--font-mono); text-transform: uppercase; cursor: pointer; color: var(--cyan); background: rgba(125, 211, 252, 0.08); border: 1px solid rgba(125, 211, 252, 0.4); }
+.buttons em { font: 11px var(--font-ui); color: var(--text-muted); }

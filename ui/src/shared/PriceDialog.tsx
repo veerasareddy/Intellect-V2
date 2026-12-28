@@ -9,13 +9,15 @@ interface PriceDialogProps {
   readonly priceLabel: string
   readonly initialPrice: string
   readonly initialQty?: string
+  /** A price and a quantity that may not be gone above, and why. */
+  readonly atMost?: { readonly price: number; readonly qty: number; readonly why: string }
   readonly submitLabel: string
   readonly busy: boolean
   readonly onSubmit: (price: number, qty: number | undefined) => void
   readonly onCancel: () => void
 }
 /** A small form on the native <dialog>: a price, and optionally a quantity, each checked before anything is sent. */
-export function PriceDialog({ open, title, context, priceLabel, initialPrice, initialQty, submitLabel, busy, onSubmit, onCancel }: PriceDialogProps) {
+export function PriceDialog({ open, title, context, priceLabel, initialPrice, initialQty, atMost, submitLabel, busy, onSubmit, onCancel }: PriceDialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const lock = useCommandLock()
@@ -34,6 +36,7 @@ export function PriceDialog({ open, title, context, priceLabel, initialPrice, in
     const q = initialQty === undefined ? null : parseQuantity(qty)
     if (!p.ok) { setProblem(p.message); return }
     if (q && !q.ok) { setProblem(q.message); return }
+    if (atMost && (p.value > atMost.price || (q?.ok === true && q.value > atMost.qty))) { setProblem(atMost.why); return }
     onSubmit(p.value, q?.ok ? q.value : undefined)
   }
   return (

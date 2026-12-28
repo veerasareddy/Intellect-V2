@@ -1,22 +1,25 @@
-import type { PositionRow } from '@/data/positions'
-import { Panel } from '@/shared/Panel'
-import { formatMoney } from '@/shared/money'
-import { priceText } from '../logic/money'
+import type { Position } from '@/contract/types'
 import { Bar } from '@/shared/Bar'
+import { Panel } from '@/shared/Panel'
+import { contractName, money, price } from '../logic/words'
 import styles from './TargetDistance.module.css'
+
 /** How far each position is from its target: the bar fills as the bid climbs from the entry toward the target. */
-export function TargetDistance({ rows }: { rows: readonly PositionRow[] }) {
+export function TargetDistance({ positions }: { positions: readonly Position[] }) {
   return (
     <Panel title="Target distance">
-      {rows.length === 0 ? <p className={styles.none}>No open positions.</p> : (
+      {positions.length === 0 ? <p className={styles.none}>No open positions.</p> : (
         <ul className={styles.list} aria-label="Distance to target">
-          {rows.map((r) => (
-            <li key={r.allocation_id} className={styles.item}>
-              <div className={styles.head}><span className={styles.name}>{r.contract}</span><span className={styles.togo}>{r.target ? `${formatMoney(r.target.to_go, r.currency)} to go` : 'no target'}</span></div>
-              <Bar pct={r.target?.progress_pct ?? 0} tone="good" />
+          {positions.map((p) => (
+            <li key={p.trade_id} className={styles.item}>
+              <div className={styles.head}>
+                <span className={styles.name}>{contractName(p)}</span>
+                <span className={styles.togo}>{p.target === null ? 'no target' : `${price(p.target.to_go)} to go`}</span>
+              </div>
+              <Bar pct={p.target?.progress == null ? 0 : Number(p.target.progress) * 100} tone="good" />
               <div className={styles.foot}>
-                <span>entry {priceText(r.avg_cost, r.currency)} · now {formatMoney(r.bid, r.currency)}</span>
-                <span className={styles.fill}>{r.target ? `${formatMoney(r.target.if_fills, r.currency, { sign: true, whole: true })} if it fills` : ''}</span>
+                <span>entry {price(p.avg_cost)} · now {price(p.quote.bid)}</span>
+                <span className={styles.fill}>{p.target === null ? '' : `${money(p.target.if_fills, { sign: true, whole: true })} if it fills`}</span>
               </div>
             </li>
           ))}

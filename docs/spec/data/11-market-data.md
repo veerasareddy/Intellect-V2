@@ -94,8 +94,8 @@ round **down** — always onto the tier that applies to the rounded price.
   option chain in V2 and is never part of an order (REQ-G-004).
 - Every quote carries `source_ts_ns` (when provided), `recv_ts_ns`, `age_ms` and `quality`
   (REQ-MD-001).
-- Liveness of a **subscription** (the connection is healthy): no data for 15 s → STALE and
-  re-subscribe; 60 s → DOWN and alert (REQ-MD-002). A keepalive or unchanged quote confirmed by
+- Liveness of a **subscription** (the connection is healthy): no data for 15 s → STALE,
+  re-subscribe and alert; 60 s → DOWN, the alert stays open (REQ-MD-002, ADR-0060). A keepalive or unchanged quote confirmed by
   the feed counts as data (REQ-MD-003). Subscription liveness is a health signal, not
   permission to trade; trading uses §3a.
 - Subscription priority when capacity is limited: (1) contracts with exposure or working
@@ -141,8 +141,8 @@ the current epoch. An unchanged quote stays qualified only while the feed confir
 that subscription (heartbeat, or other contracts on the same connection updating); an unchanged
 quote with no liveness evidence is not called stale, it is called `UNCONFIRMED`.
 
-Uses: entry gate, preflight PASS, sizing price, every stop-ladder rung (a rung with no
-qualified bid goes to MKT, named, 13 §5). UI render throttling (10/s coalescing) applies only
+Uses: entry gate, preflight PASS, sizing price, every stop-ladder rung, of which only the bid side is judged (a rung with no
+qualified bid goes to MKT, named, 13 §5, ADR-0060). UI render throttling (10/s coalescing) applies only
 to display and never to these checks.
 
 ## 4. Bars

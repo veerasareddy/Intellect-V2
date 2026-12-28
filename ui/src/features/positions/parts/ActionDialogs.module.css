@@ -1,0 +1,2 @@
+.box { display: flex; gap: 8px; margin: 0 0 16px; font-size: 12px; line-height: 1.5; color: #e2e8f0; }
+.changed { margin: 0 0 8px; font-size: 12px; line-height: 1.5; color: #fbbf24; }

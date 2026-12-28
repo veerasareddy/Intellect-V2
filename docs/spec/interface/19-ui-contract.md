@@ -96,7 +96,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND mode.go_live` | ModeController | Leave the start-safe state of the live environment after re-authentication (REQ-DRY-010) | T-API-120 |
 | `QUERY safety.state` | ModeController | Return the safety state with the scope and reason of every block (REQ-SAF-001) | T-API-121 |
 | `COMMAND safety.resume` | ModeController | Resume from HALTED after re-authentication (REQ-SAF-002) | T-API-122 |
-| `QUERY venues.list` | venue registry | List brokers with connection state | T-API-013 |
+| `QUERY venues.list` | venue registry | List brokers with connection state, with the simulator while a session is loaded (ADR-0060) | T-API-013 |
 | `COMMAND venues.link` | venue registry | Store credentials in the OS keychain | T-API-014 |
 | `COMMAND venues.unlink` | venue registry | Remove stored credentials | T-API-015 |
 | `COMMAND venues.connect` | venue adapter | Open the broker session | T-API-016 |
@@ -226,7 +226,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `EVENT topic.positions` | AccountAuthority | Publish single-leg positions with P&L and protection | T-API-151 |
 | `EVENT topic.spreads` | AccountAuthority | Publish open spreads with legs, combo orders and exit levels | T-API-152 |
 | `EVENT topic.protection` | AccountAuthority | Publish required and working protection per ExposureKey | T-API-153 |
-| `EVENT topic.trades` | AccountAuthority | Publish open and today's single-leg trades | T-API-154 |
+| `EVENT topic.trades` | AccountAuthority | Publish open and today's single-leg trades, with each later change of an earlier one (ADR-0060) | T-API-154 |
 | `EVENT topic.receipts` | AccountAuthority | Publish today's single-leg receipts | T-API-155 |
 | `EVENT topic.spread_receipts` | AccountAuthority | Publish today's spread receipts | T-API-156 |
 | `EVENT topic.events` | Journal writer | Publish the last 150 journal events for the Dashboard feed | T-API-157 |
@@ -620,6 +620,10 @@ an order is shown: the `orders` and `spreads` topics, `QUERY trades.timeline` an
 `venue_text` is null when the venue sent none. It is plain text: the UI shows it as text beside
 the reason, never as markup, and reads nothing from it.
 
+**The origin of an order (ADR-0060).** Every single-leg order that the engine serves carries `origin`, that of its trade:
+`STRATEGY`, `MANUAL` or `EXTERNAL`, as a position and a trade do. A page reads from it whether a working entry is automated, which
+16 §7 never lets grow; the engine refuses such a change by itself too.
+
 **VIX at entry.** A trade carries `vix_at_entry`, a decimal string, or null when the VIX had no
 live value at the entry decision (10 §3).
 
@@ -628,6 +632,8 @@ its trades, and a list that was cut says so. Only a signal with a Decision stand
 today. So for a scanner without a listener `signals_today` and its first and last signal are absent, and the page shows "—", never zero.
 
 **How the served trade and its lists are read (ADR-0058).**
+- **A page that shows past trades** follows the topic `trades` (ADR-0060). It is the one topic that tells of a change of a trade of an
+  earlier day, such as a corrected receipt; the topic `receipts` carries today's receipts only.
 - **A list that was cut** says so with `more`, in `trades.list`, `decisions.list` and `signals.tape`. When it is false there is no further page to ask for. In the topic
   `trades` it is always false.
 - **The ConfigReceipt of a trade** is `config_receipt` in `QUERY trades.timeline`, with the adjustments that came after the Decision; null for a trade that
@@ -710,6 +716,11 @@ hard stop still protects the position.
   The confirmation says that nothing will protect the position and, when an exit runs, that this exit
   stops. For cancel all it also names each exit that runs without a working order, because that exit goes
   on. On the owner's own limit exit they end that order and nothing else.
+- `COMMAND orders.cancel_all` answers `{ "command_id": "…", "left_out": [ { "order_id": "01JD…", "reason_code": "…", "message": "…" } ] }`:
+  each order that could still fill and that it did not cancel, with the refusal that `orders.cancel` would give for it. The field has
+  the name under which `positions.flatten_all` names the positions that it leaves out, but a type of its own, `LeftOutOrder`
+  (`order_id`, `reason_code`, `message`), keyed by `order_id`, beside the `LeftOut` of `positions.flatten_all`, which is
+  keyed by `trade_id`. An empty list says that it cancelled every one (ADR-0060). The `left_out` of `config.validate` (Config check) is another field: the fields that this build does not have.
 - `COMMAND orders.modify` on a target sets a new target price. On the owner's own limit exit it takes a new
   price and no quantity. On an order of the ladder it is refused with `ORDER_OF_RUNNING_EXIT`.
 - Both commands are accepted under every management policy (13 §6). An order of a flatten carries the
@@ -1131,6 +1142,13 @@ While a session is loaded, `orders.*`, `spreads.*`, `positions.*`, `market.set_f
 changes something is refused with `SESSION_LOADED`, and so is `config.validate`. Queries show the run and never the owner's own data,
 `config.versions`, `config.export` and the definitions among them. So the page offers no Export then: the file could be taken for the owner's settings (ADR-0057).
 
+**The simulator in `venues.list` (ADR-0060).** While a session is loaded, `venues.list` names a third venue after the two brokers,
+`{ "id": "sim", "state": "READY", "accounts": [ … ] }`, with the accounts of the simulator on which the played day trades. While a
+session is loaded the simulator is always `READY`; it never carries another state and never null. Without a loaded session, and
+after LEAVE, it is absent and the answer names the two brokers only. The simulator is
+no broker: it is never linked, never in `not_connected`, and "No broker linked" is read from the two brokers alone (28 F1a). The
+ticket of Manual takes the account of a played day from it.
+
 The `player` topic carries the loaded session, its kind, its starting capital, what `runs`, its position in
 time, whether it is playing, whether it is over, and whether a linked broker is not watched meanwhile (33 §5). `over` is
 true from the last message of the day on; the clock of the session can still go on then. It stays true when the day is paused, and a STEP then
@@ -1202,7 +1220,7 @@ Event envelope:
 | `positions` | — | single-leg positions with P&L and protection | upserts, removals |
 | `spreads` | — | open spreads with legs, combo orders and exit levels | upserts, removals |
 | `protection` | — | per ExposureKey required, working, state | changes |
-| `trades` | — | open and today's single-leg trades | state changes |
+| `trades` | — | open and today's single-leg trades | state changes; once, a trade of an earlier day that a later record changed, such as a corrected receipt (ADR-0060) |
 | `receipts` | — | today's single-leg receipts | new revision |
 | `spread_receipts` | — | today's spread receipts | new revision |
 | `events` | — | last 150 journal events for the Dashboard feed | new event |

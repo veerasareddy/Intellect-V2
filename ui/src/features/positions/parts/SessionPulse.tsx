@@ -1,32 +1,31 @@
-import type { Positions } from '@/data/positions'
 import { formatHold } from '@/shared/duration'
-import { etClock } from '@/shared/etTime'
-import { formatMoney } from '@/shared/money'
 import { Panel } from '@/shared/Panel'
-import { timeToClose } from '../logic/time'
+import { books } from '../logic/session'
 import styles from './SessionPulse.module.css'
+
 function Tile({ label, value }: { label: string; value: string }) {
   return <div className={styles.tile}><div className={styles.cap}>{label}</div><div className={styles.val}>{value}</div></div>
 }
-/** The session in numbers, and the latest fills. */
-export function SessionPulse({ summary: s, pulse }: { summary: Positions['summary']; pulse: Positions['pulse'] }) {
+
+interface PulseProps {
+  readonly totals: Parameters<typeof books>[0]
+  /** Of the trades that closed today in the book of automated entries; null while unknown. */
+  readonly averageHoldS: number | null
+}
+
+/** The session in numbers. What the engine does not send yet says so, and is never counted here. */
+export function SessionPulse({ totals, averageHoldS }: PulseProps) {
+  const shown = books(totals)
   return (
     <Panel title="Session pulse">
-      <div className={styles.clock}><div className={styles.cap}>{s.market_open ? 'Market open · time left' : 'Market closed'}</div><div className={styles.time}>{timeToClose(s.seconds_to_close, s.market_open)}</div></div>
       <div className={styles.grid}>
-        <Tile label="Contracts" value={`×${String(s.contracts)}`} />
-        <Tile label="Average hold" value={formatHold(s.avg_hold_s)} />
-        <Tile label="Fills" value={String(pulse.fills)} />
-        <Tile label="Events" value={String(pulse.events)} />
+        {shown.map((b) => <Tile key={b.label ?? 'only'} label={b.label === null ? 'Contracts' : `Contracts, ${b.label.toLowerCase()}`} value={`×${String(b.totals.contracts)}`} />)}
+        <Tile label="Average hold today" value={formatHold(averageHoldS)} />
+        <Tile label="Fills" value="—" />
+        <Tile label="Events" value="—" />
       </div>
       <h3 className={styles.h}>Recent fills</h3>
-      {pulse.recent_fills.length === 0 ? <p className={styles.none}>No fills yet.</p> : (
-        <ul className={styles.fills} aria-label="Recent fills">
-          {pulse.recent_fills.map((f) => (
-            <li key={`${f.ts}${f.contract}${f.side}${String(f.qty)}`}><span className={styles.side} data-side={f.side}>{f.side}</span><span>{f.contract} ×{f.qty}</span><span className={styles.at}>{etClock(f.ts)}</span><span className={styles.px}>{formatMoney(f.price, f.currency)}</span></li>
-          ))}
-        </ul>
-      )}
+      <p className={styles.none}>Intellect does not send this page today’s fills yet; see them in Trade Story.</p>
     </Panel>
   )
 }

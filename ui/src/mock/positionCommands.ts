@@ -1,5 +1,5 @@
 // The position and order commands of 19-api.md, answered by the mock engine: modify and cancel an order,
-// cancel all, limit exit, market exit (flatten), flatten all, and set the management policy. A command is
+// cancel all, limit exit, market exit (flatten) and flatten all. A command is
 // accepted with 202 and a command id, or refused with 4xx { reason_code, message, evidence } (REQ-API-001).
 import type { CommandResult } from '@engine/contract/live'
 import { parseContractId } from '@engine/contract/contractId'
@@ -9,7 +9,6 @@ import { instrument } from '@engine/fixtures/instruments'
 import { engine } from './adapter'
 interface Reply { status?: number; body: unknown }
 type Body = Record<string, unknown> | undefined
-const POLICIES = ['SYSTEM_MANAGED', 'USER_MANAGED', 'PROTECTION_ONLY']
 let commandCount = 0
 const accepted = (extra: Record<string, unknown> = {}): Reply => ({ status: 202, body: { command_id: `cmd_${String(++commandCount).padStart(6, '0')}`, ...extra } })
 const refused = (status: number, reason_code: string, message: string, evidence: Record<string, unknown> = {}): Reply => ({ status, body: { reason_code, message, evidence } })
@@ -57,10 +56,6 @@ function limitExit(key: string, b: Body): Reply {
   const limit = priceOf(b?.limit)
   return limit === null ? refused(400, 'INVALID_PRICE', 'The limit price must be a positive number', { limit: b?.limit }) : reply(engine.command('limit_exit', { exposure_key: key, limit }))
 }
-function policy(key: string, b: Body): Reply {
-  const wanted = typeof b?.policy === 'string' ? b.policy : ''
-  return POLICIES.includes(wanted) ? reply(engine.command('set_policy', { exposure_key: key, policy: wanted })) : refused(422, 'INVALID_POLICY', `The policy must be one of ${POLICIES.join(', ')}`, { policy: b?.policy })
-}
 interface Route { method: string; pattern: RegExp; run: (match: readonly string[], b: Body) => Reply }
 const arg = (match: readonly string[]): string => decode(match[1] ?? '')
 const ROUTES: readonly Route[] = [
@@ -70,7 +65,6 @@ const ROUTES: readonly Route[] = [
   { method: 'POST', pattern: /^\/api\/positions\/flatten-all$/, run: () => reply(engine.command('flatten_all', {})) },
   { method: 'POST', pattern: /^\/api\/positions\/([^/]+)\/limit-exit$/, run: (m, b) => limitExit(arg(m), b) },
   { method: 'POST', pattern: /^\/api\/positions\/([^/]+)\/flatten$/, run: (m) => reply(engine.command('flatten', { exposure_key: arg(m) })) },
-  { method: 'PUT', pattern: /^\/api\/positions\/([^/]+)\/policy$/, run: (m, b) => policy(arg(m), b) },
 ]
 /** Returns the reply for a position or order command, or undefined when the path is not one. */
 export function handlePositionCommand(method: string, path: string, b: Body): Reply | undefined {

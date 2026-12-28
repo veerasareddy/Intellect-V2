@@ -1,27 +1,52 @@
-import type { PositionRow, Positions } from '@/data/positions'
+import type { PositionTotals } from '@/contract/types'
 import { useCommandLock } from '@/shared/locks'
 import { MetricTile } from '@/shared/MetricTile'
-import { pnlTone } from '@/shared/tone'
-import { totalText } from '../logic/money'
-import { timeToClose } from '../logic/time'
+import { books } from '../logic/session'
+import { money, toneOf } from '../logic/words'
 import styles from './Hero.module.css'
-interface HeroProps { readonly summary: Positions['summary']; readonly rows: readonly PositionRow[]; readonly busy: boolean; readonly onFlattenAll: () => void; readonly onCancelAll: () => void }
-const toneOf = (pnl: number, count: number): 'good' | 'bad' | 'muted' => (count === 0 ? 'muted' : pnlTone(pnl) === 'good' ? 'good' : pnlTone(pnl) === 'bad' ? 'bad' : 'muted')
+
+interface HeroProps {
+  readonly totals: Parameters<typeof books>[0]
+  readonly timeLeft: { readonly text: string; readonly open: boolean }
+  readonly pending: (subject: string) => boolean
+  /** Why each button is off; undefined while it can be pressed. */
+  readonly noPositions: string | undefined
+  readonly noOrders: string | undefined
+  readonly onFlattenAll: () => void
+  readonly onCancelAll: () => void
+}
+
+function figuresOf(t: PositionTotals) {
+  return {
+    net: t.net_pnl, ifFills: t.if_targets_fill, positions: String(t.positions), orders: String(t.working_orders),
+    deployed: t.cost === null ? '—' : `${money(t.cost, { whole: true })} → ${money(t.value, { whole: true })}`,
+  }
+}
+
+function Tiles({ t, timeLeft, label }: { t: PositionTotals; timeLeft: HeroProps['timeLeft']; label: string | null }) {
+  const f = figuresOf(t)
+  return (
+    <>
+      <MetricTile value={money(f.net, { sign: true })} label="Net P/L" tone={toneOf(f.net)} sub={label ?? 'measured at the bid'} />
+      <MetricTile value={f.positions} label="Positions" />
+      <MetricTile value={f.orders} label="Working orders" tone="gold" />
+      <MetricTile value={f.deployed} label="Deployed → now" />
+      <MetricTile value={money(f.ifFills, { sign: true, whole: true })} label="If targets fill" tone={f.ifFills === null ? 'muted' : 'good'} />
+      <MetricTile value={timeLeft.text} label="Time left" tone={timeLeft.open ? 'neutral' : 'muted'} />
+    </>
+  )
+}
+
 /** The page at a glance, and the two buttons that act on everything: close all positions, cancel all orders. */
-export function Hero({ summary: s, rows, busy, onFlattenAll, onCancelAll }: HeroProps) {
-  const deployed = rows.length === 0 ? '—' : `${totalText(s.deployed, rows, { whole: true })} → ${totalText(s.value_now, rows, { whole: true })}`
+export function Hero({ totals, timeLeft, pending, noPositions, noOrders, onFlattenAll, onCancelAll }: HeroProps) {
   const lock = useCommandLock()
+  const shown = books(totals)
   return (
     <section className={styles.hero} aria-label="Positions at a glance">
-      <MetricTile value={totalText(s.net_pnl, rows, { sign: true })} label="Net P/L" tone={toneOf(s.net_pnl, rows.length)} sub="measured at the bid" />
-      <MetricTile value={String(s.positions)} label="Positions" />
-      <MetricTile value={String(s.working_orders)} label="Working orders" tone="gold" />
-      <MetricTile value={deployed} label="Deployed → now" />
-      <MetricTile value={rows.length === 0 ? '—' : totalText(s.if_targets_fill, rows, { sign: true, whole: true })} label="If targets fill" tone={rows.length === 0 ? 'muted' : 'good'} />
-      <MetricTile value={timeToClose(s.seconds_to_close, s.market_open)} label="Time left" tone={s.market_open ? 'neutral' : 'muted'} />
-      <div className={styles.buttons}>
-        <button type="button" className={styles.close} {...lock(busy || rows.length === 0, rows.length === 0 ? 'No position is open.' : undefined)} onClick={onFlattenAll}>Close all</button>
-        <button type="button" className={styles.cancel} {...lock(busy || s.working_orders === 0, s.working_orders === 0 ? 'No order is working.' : undefined)}onClick={onCancelAll}>✕ Cancel all</button>
+      {shown.map((book) => <Tiles key={book.label ?? 'only'} t={book.totals} label={book.label} timeLeft={timeLeft} />)}
+      <div className={styles.buttons} data-rows={shown.length}>
+        <button type="button" className={styles.close} {...lock(pending('sell-all') || noPositions !== undefined, noPositions)} onClick={onFlattenAll}>Close all</button>
+        <button type="button" className={styles.cancel} {...lock(pending('cancel-all') || noOrders !== undefined, noOrders)} onClick={onCancelAll}>✕ Cancel all</button>
       </div>
     </section>
   )

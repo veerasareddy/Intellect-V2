@@ -209,14 +209,17 @@ const STORY: [&str; 11] = [
     STATUS,
 ];
 
-/// What the Dashboard asks when it is shown, and the topics it lets go when it is left.
-const DASHBOARD: [&str; 6] = [
+/// What the Dashboard asks when it is shown, and the topics it lets go when it is left; then what
+/// the Positions page asks of the day, which a figure of the Dashboard opens.
+const DASHBOARD: [&str; 8] = [
     r#"{"op":"subscribe","topics":["risk","trades","studio"]}"#,
     r#"{"op":"unsubscribe","topics":["risk","trades","studio"]}"#,
     r#"{"op":"dashboard.summary","request":{}}"#,
     r#"{"op":"market.history_readiness","request":{}}"#,
     TRADES,
     DEFINITIONS,
+    STATUS,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
 ];
 /// What the top bar asks of the safety state when the pages open. It follows the topic from then on.
 const SAFETY: [&str; 2] = [

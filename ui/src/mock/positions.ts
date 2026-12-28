@@ -54,14 +54,6 @@ function summaryWire(positions: readonly Wire[], workingOrders: number, avgHoldS
     covered, contracts: sum(positions.map((p) => p.qty)), avg_hold_s: avgHoldS, seconds_to_close: left, market_open: engine.market.now >= SESSION_OPEN && left > 0,
   }
 }
-function pulseWire() {
-  const fills = engine.journal.records.filter((r) => r.type === 'ExecutionConfirmed')
-  const recent = fills.slice(-8).reverse().map((r) => ({
-    ts: iso(r.ts), side: r.payload.side === 'BUY' ? 'BOT' : 'SLD', qty: Number(r.payload.qty), contract: typeof r.payload.contract === 'string' ? contractShort(r.payload.contract) : '—', price: Number(r.payload.px) / 1e6,
-    currency: typeof r.payload.contract === 'string' ? currencyOf(r.payload.contract) : null,
-  }))
-  return { fills: fills.length, events: engine.journal.records.length, recent_fills: recent }
-}
 export function positionsWire() {
   const open = engine.positionsView().filter((p) => p.structure === 'SINGLE' && p.book !== 'DRY')
   const orders = engine.ordersView().filter((o) => o.book !== 'DRY' && o.contract !== null)
@@ -74,6 +66,5 @@ export function positionsWire() {
     summary: summaryWire(positions, working.length, open.length ? sum(open.map((p) => (engine.market.now - p.openedTs) / 1000)) / open.length : null),
     positions,
     orders: working,
-    pulse: pulseWire(),
   }
 }

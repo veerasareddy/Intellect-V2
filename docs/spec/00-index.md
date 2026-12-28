@@ -19,6 +19,7 @@
 **Freeze renewed on 2026-12-26 (decision D-77):** with ADR-0056: thirty places that the orders, the limits, the stop ladder, the definitions, the password store and the start brought up are exact, and an exit waits for the broker's answer after a start or a lost link.
 **Freeze renewed on 2026-12-27 (decision D-78):** with ADR-0057, on what the shields, the settings, the Studio, the served pages and the log of the database found, and with ADR-0058, on what the emergency log, the alerts, the settlement of a replayed day and the served trades found. Their words have the marks "(ADR-0057)" and "(ADR-0058)".
 **Freeze renewed on 2026-12-27 (decision D-80):** with ADR-0059: every line of code and every test earns its place, and a machine checks the size of the Rust files and functions.
+**Freeze renewed on 2026-12-27 (decision D-84):** with ADR-0060, on what the rest of M1 needs: the text of the owner's answers D-81 to D-83 (the proving milestone, the calculated totals of a wealth plan, the hang limit of the journal), the simulator in the list of venues, the default channels of Telegram, the two answers D-85 and D-86 (the rest of a buy is cancelled once the trade is flat, and Rapid's soft stop is off), and the places that the last packages brought up. Its words have the mark "(ADR-0060)".
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
@@ -86,7 +87,7 @@ file by number.
 | 25 | [Release](quality/25-release.md) | Installers, updates, backup and restore, Doctor |
 | 26 | [Testing](quality/26-testing.md) | Test layers, oracles, scenario catalogue, conformance matrix |
 | | **plan/** | |
-| 27 | [Roadmap](plan/27-roadmap.md) | Milestones M0 … M7 and their gates |
+| 27 | [Roadmap](plan/27-roadmap.md) | Milestones M0 … M7, the proving milestone MP (ADR-0060), and their gates |
 
 Numbers 22, 23, 24 and 29 are retired: 22 and 23 are sections of 17b, 24 is
 `../adr/README.md`, and 29 (the feature-parity register) is history at the git tag

@@ -14,6 +14,7 @@ import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './contr
 import { DASHBOARD_CALLS, type DashboardQueries, type DashboardTopics } from './dashboardCalls'
 import { after, createLink, type After } from './link'
 import { MARKET_CALLS, type MarketQueries } from './marketCalls'
+import { POSITION_CALLS, type PositionCommands, type PositionQueries, type PositionTopics } from './positionCalls'
 import { PORTFOLIO_CALLS, type PortfolioQueries } from './portfolioCalls'
 import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
 import { STORY_CALLS, type StoryQueries } from './storyCalls'
@@ -27,6 +28,7 @@ const CALL = {
   ...STORY_CALLS,
   ...PORTFOLIO_CALLS,
   ...DASHBOARD_CALLS,
+  ...POSITION_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
   'owner.create': 'owner_create',
@@ -45,13 +47,13 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries {
+interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries, PositionQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
   'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
-interface Commands extends ControlCommands, StudioCommands {
+interface Commands extends ControlCommands, StudioCommands, PositionCommands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'session.login': { body: SessionLogin; answer: SignedIn }
@@ -60,7 +62,7 @@ interface Commands extends ControlCommands, StudioCommands {
   'config.apply': { body: ConfigApply; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
 }
-interface Topics extends ControlTopics, DashboardTopics {
+interface Topics extends ControlTopics, DashboardTopics, PositionTopics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }

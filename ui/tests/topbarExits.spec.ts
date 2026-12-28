@@ -3,6 +3,7 @@
 // The exchanges written here are TEST MESSAGES.
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
+import { held, order, position } from '../src/features/positions/testData'
 import { test } from './replay/engine'
 import { followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
@@ -29,6 +30,9 @@ const STATES = {
   'with the link lost': [...followed('mode', PAPER), ...followed('safety', NORMAL)],
 }
 
+/** A position and its sell order, so that the Positions page has something to sell and to cancel. */
+const open = [...followed('positions', held([position()])), ...followed('orders', { orders: [order()] })]
+
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).first()
 const dialog = (page: Page) => page.locator('dialog[open]')
 const go = async (page: Page, name: string): Promise<void> => {
@@ -50,7 +54,7 @@ for (const [state, lines] of Object.entries(STATES)) {
   test(`every way out is ${lost ? 'off' : 'open'} ${state}`, async ({ page, engine }) => {
     // The lost link is waited for three times, each after a long silence.
     if (lost) test.slow()
-    const replay = await engine.play({ exchanges: withPages([...starting, ...lines] as { line: object }[]) })
+    const replay = await engine.play({ exchanges: withPages([...starting, ...lines, ...open] as { line: object }[]) })
     await page.goto('/')
     await page.getByLabel('Password', { exact: true }).fill('secret')
     await page.getByRole('button', { name: 'Sign In' }).click()

@@ -208,6 +208,10 @@ own, writes it, so a hung journal writer does not block it.
    | `AllocationChanged` by which the owner takes a position over, USER_MANAGED (ADR-0057) | The engine sells less by itself. Without it a restart would sell what the owner has taken over. A hand-back, and every other policy, is not admitted |
    | `ProtectionChanged` by which a flatten of the owner begins to stand, and the one by which a flatten that the journal or this file holds stands no more (ADR-0057) | Less exposure. Without the first a restart forgets the flatten; without the second it takes up one that is over, and sells what was bought since |
 
+   **A cancel that can only be wished (ADR-0060).** A row above that admits the cancel of a sell admits it also as the wish alone,
+   when the state of the sell does not let the cancel go yet, such as an unsettled change (08 "A wanted cancel"). Without it a
+   restart before the Resume forgets the wish, and the sell works on after an exit or the owner wanted it ended.
+
    The latch and the refusal records of one failure go in one append, the latch first. So a crash can
    lose the refusal records, which leaves their orders UNKNOWN, but it cannot keep them and lose the
    latch. **Until an append with the latch was answered "yes", every append begins with it (ADR-0057).** Otherwise a sell could stand in

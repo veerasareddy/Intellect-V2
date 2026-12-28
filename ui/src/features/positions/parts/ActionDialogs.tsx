@@ -1,41 +1,68 @@
-import type { PositionRow, WorkingOrder } from '@/data/positions'
-import { ConfirmDialog } from '@/shared/ConfirmDialog'
-import { formatMoney } from '@/shared/money'
-import type { Action } from '../actions'
-import { confirmationFor } from '../logic/dialogText'
+import { useEffect, useId, useRef, useState } from 'react'
+import { useCommandLock } from '@/shared/locks'
 import { PriceDialog } from '@/shared/PriceDialog'
-interface ActionDialogsProps {
-  readonly action: Action | null
-  readonly busy: boolean
-  readonly real: boolean
-  readonly positions: number
-  readonly orders: number
-  readonly onConfirm: (price?: number, qty?: number) => void
-  readonly onClose: () => void
+import { priceFormOf, subjectOf, type Plan, type Seen } from '../logic/plan'
+import type { Actions } from '../useActions'
+import styles from '@/shared/ConfirmDialog.module.css'
+import own from './ActionDialogs.module.css'
+
+/** A confirmation in words, with the second word some of them need. Nothing is sent until it is pressed. */
+function Confirm({ plan, changed, onConfirm, onCancel }: { plan: Plan | null; changed: boolean; onConfirm: (ticked: boolean) => void; onCancel: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  const lock = useCommandLock()
+  // A tick is given to the words it stood under: new words start without one.
+  const words = JSON.stringify([plan?.message, plan?.box])
+  const [tickedFor, setTickedFor] = useState<string | null>(null)
+  const ticked = tickedFor === words
+  const open = plan !== null
+  useEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return
+    if (open && !dialog.open) { setTickedFor(null); dialog.showModal() }
+    if (!open && dialog.open) dialog.close()
+  }, [open])
+  return (
+    <dialog ref={ref} className={styles.dialog} aria-labelledby={titleId} onCancel={(e) => { e.preventDefault(); onCancel() }}>
+      <h2 id={titleId} className={styles.title}>{plan?.title}</h2>
+      {changed ? <p className={own.changed} role="alert">What you hold changed while you read. Nothing was sent: read it again.</p> : null}
+      <p className={styles.message}>{plan?.message}</p>
+      {plan?.box === undefined ? null : <label className={own.box}><input type="checkbox" checked={ticked} onChange={(e) => { setTickedFor(e.target.checked ? words : null) }} />{plan.box}</label>}
+      <div className={styles.actions}>
+        <button type="button" className={styles.cancel} onClick={onCancel}>Cancel</button>
+        {/* The second click of a double click never answers words that the first one has just changed. */}
+        <button type="button" className={styles.confirm} data-danger={plan?.danger ?? false} {...lock()} onClick={(e) => { if (e.detail <= 1) onConfirm(ticked) }}>{plan?.confirmLabel}</button>
+      </div>
+    </dialog>
+  )
 }
-type Send = (price?: number, qty?: number) => void
-const quote = (bid: number | null, ask: number | null, currency: string): string => `bid ${bid === null ? '—' : formatMoney(bid, currency)} / ask ${ask === null ? '—' : formatMoney(ask, currency)}`
-const reference = (row: PositionRow): string => `${row.contract} · ${quote(row.bid, row.ask, row.currency)} · entry ${formatMoney(row.avg_cost, row.currency, { decimals: 4 })}`
-const orderReference = (o: WorkingOrder): string => `${o.contract} · ${quote(o.bid, o.ask, o.currency)}${o.entry_px === null ? '' : ` · entry ${formatMoney(o.entry_px, o.currency, { decimals: 4 })}`}`
-function Words({ action, busy, real, positions, orders, onConfirm, onClose }: ActionDialogsProps) {
-  const text = confirmationFor(action, real, positions, orders)
-  return <ConfirmDialog open={text !== null} title={text?.title ?? ''} message={text?.message ?? ''} confirmLabel={busy ? 'Sending…' : (text?.confirmLabel ?? '')} danger={text?.danger ?? false} onConfirm={() => { if (!busy) onConfirm() }} onCancel={onClose} />
+
+type Form = NonNullable<ReturnType<typeof priceFormOf>>
+const CLOSED: Pick<Form, 'title' | 'context' | 'priceLabel' | 'initialPrice' | 'initialQty' | 'atMost' | 'submitLabel'> = {
+  title: '', context: '', priceLabel: '', initialPrice: '', submitLabel: '',
 }
-function LimitForm({ action, busy, onConfirm, onClose }: { action: Action | null; busy: boolean; onConfirm: Send; onClose: () => void }) {
-  const row = action?.kind === 'limit-exit' ? action.row : null
-  return <PriceDialog open={row !== null} title={`Limit exit for ${row?.trade_id ?? ''}`} context={row ? reference(row) : ''} priceLabel="Sell limit price" initialPrice={row ? String(row.target?.px ?? row.bid) : ''} submitLabel="Place limit exit" busy={busy} onSubmit={(price) => { onConfirm(price) }} onCancel={onClose} />
+
+function Price({ actions, seen }: { actions: Actions; seen: Seen }) {
+  const { action, send, dismiss } = actions
+  const form = action === null ? null : priceFormOf(action, seen)
+  const { title, context, priceLabel, initialPrice, initialQty, atMost, submitLabel } = form ?? CLOSED
+  return (
+    <PriceDialog open={form !== null} title={title} context={context} priceLabel={priceLabel} initialPrice={initialPrice}
+      {...(initialQty === undefined ? {} : { initialQty })} {...(atMost === undefined ? {} : { atMost })} submitLabel={submitLabel} busy={false} onCancel={dismiss}
+      onSubmit={(price, qty) => {
+        if (!form || action === null) return
+        if (send(subjectOf(action, seen), form.label, (e) => form.run(e, String(price), qty === undefined ? null : String(qty)))) dismiss()
+      }} />
+  )
 }
-function ModifyForm({ action, busy, onConfirm, onClose }: { action: Action | null; busy: boolean; onConfirm: Send; onClose: () => void }) {
-  const open = action?.kind === 'modify' ? action : null
-  return <PriceDialog open={open !== null} title={`Change order on ${open?.order.trade_id ?? ''}`} context={open ? orderReference(open.order) : ''} priceLabel="New limit price" initialPrice={String(open?.order.limit_px ?? '')} initialQty={String(open?.order.qty ?? '')} submitLabel="Change order" busy={busy} onSubmit={(price, qty) => { onConfirm(price, qty) }} onCancel={onClose} />
-}
-/** Whichever dialog the open action needs: a confirmation in words, or a small price form. Nothing is sent until it is confirmed. */
-export function ActionDialogs(props: ActionDialogsProps) {
+
+/** Whichever dialog the open action needs. A confirmation keeps the words it was opened with. */
+export function ActionDialogs({ actions, seen }: { actions: Actions; seen: Seen }) {
+  const { plan, changed, confirm, dismiss } = actions
   return (
     <>
-      <Words {...props} />
-      <LimitForm action={props.action} busy={props.busy} onConfirm={props.onConfirm} onClose={props.onClose} />
-      <ModifyForm action={props.action} busy={props.busy} onConfirm={props.onConfirm} onClose={props.onClose} />
+      <Confirm plan={plan} changed={changed} onCancel={dismiss} onConfirm={confirm} />
+      <Price actions={actions} seen={seen} />
     </>
   )
 }
