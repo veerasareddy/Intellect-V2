@@ -6,6 +6,7 @@ use crate::emergency;
 use crate::paths::DataDir;
 use intellect_core::event::Record;
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 use std::fs::{self, File};
 use std::io;
 
@@ -29,6 +30,19 @@ pub fn hold(dir: &DataDir) -> io::Result<Held> {
     Ok(Held(db))
 }
 
+/// While it is held, the log of the database stays beside it as a process that is killed leaves it:
+/// the last connection that closes is this one, and it moves nothing into the database.
+pub struct LogKept(Connection);
+pub fn keep_log(dir: &DataDir) -> io::Result<LogKept> {
+    let db = Connection::open(dir.intellect_db()).map_err(io::Error::other)?;
+    let no_checkpoint = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    db.set_db_config(no_checkpoint, true)
+        .map_err(io::Error::other)?;
+    // SQLite opens the file and its log only when it first reads.
+    let read = db.query_row("PRAGMA user_version", [], |_| Ok(()));
+    read.map_err(io::Error::other)?;
+    Ok(LogKept(db))
+}
 /// The records of the emergency log of this folder. It writes nothing, unlike the writer, which lays
 /// a blank file out.
 pub fn emergency_records(dir: &DataDir) -> io::Result<Vec<Record>> {
@@ -37,6 +51,12 @@ pub fn emergency_records(dir: &DataDir) -> io::Result<Vec<Record>> {
     Ok(emergency::records_in(&bytes))
 }
 
+impl LogKept {
+    /// Closes the last connection, after the engine has ended.
+    pub fn close(self) -> io::Result<()> {
+        self.0.close().map_err(|(_, error)| io::Error::other(error))
+    }
+}
 impl Held {
     /// Runs these statements in that place, and commits them.
     pub fn write(self, sql: &str) -> io::Result<()> {

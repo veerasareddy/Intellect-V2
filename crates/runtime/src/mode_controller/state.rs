@@ -1,9 +1,6 @@
 //! What the ModeController holds: what the durable records say, and the changes that wait.
 
-use super::failing::Failing;
-use super::gate::automated_book;
-use super::stopping::Stopping;
-use super::{text, topics};
+use super::{failing::Failing, gate::automated_book, stopping::Stopping, text, topics};
 use crate::publisher::Publisher;
 use api::types::system::{
     Halt, HaltCondition, Mode, PerEnvironment, Safety, SafetyBlock, SafetyScope,
@@ -99,7 +96,10 @@ impl Modes {
             | ModeChanged::ManualRoute { .. }
             | ModeChanged::Environment(_)
             | ModeChanged::PlannedStop { .. }
-            | ModeChanged::UnplannedStopFound { .. } => {}
+            | ModeChanged::UnplannedStopFound { .. }
+            // The start journals it before there is a ModeController, and the projection sets the
+            // latch that this one begins with.
+            | ModeChanged::LogSetAside { .. } => {}
         }
     }
 }

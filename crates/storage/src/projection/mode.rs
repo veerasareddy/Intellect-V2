@@ -2,6 +2,7 @@
 
 use intellect_core::event::ModeChanged;
 use intellect_core::time::TsNs;
+use intellect_core::trading_types::HaltCause;
 use rusqlite::{Params, Transaction, params};
 
 pub(super) fn change(tx: &Transaction, ts_ns: TsNs, change: &ModeChanged) -> rusqlite::Result<()> {
@@ -24,17 +25,20 @@ pub(super) fn change(tx: &Transaction, ts_ns: TsNs, change: &ModeChanged) -> rus
         }
         ModeChanged::KillSwitch { engaged } => set(tx, "kill_switch = ?1", [engaged]),
         // Behind what halted the platform before it.
-        ModeChanged::Halted(cause) => {
-            let added = "halt_causes_json = json_insert(coalesce(halt_causes_json, '[]'), \
-                         '$[#]', json_object('cause', ?1, 'ts_ns', ?2))";
-            set(tx, added, params![cause.to_string(), ts_ns.0])
-        }
+        ModeChanged::Halted(cause) => halted(tx, ts_ns, *cause),
+        // A log that SQLite cannot read whole sets the latch (10 §4, ADR-0056).
+        ModeChanged::LogSetAside { .. } => halted(tx, ts_ns, HaltCause::DatabaseIntegrity),
         ModeChanged::Resume => set(tx, "halt_causes_json = NULL", []),
         // How a run ended changes no mode.
         ModeChanged::PlannedStop { .. } | ModeChanged::UnplannedStopFound { .. } => Ok(()),
     }
 }
 
+fn halted(tx: &Transaction, ts_ns: TsNs, cause: HaltCause) -> rusqlite::Result<()> {
+    let added = "halt_causes_json = json_insert(coalesce(halt_causes_json, '[]'), '$[#]', \
+                 json_object('cause', ?1, 'ts_ns', ?2))";
+    set(tx, added, params![cause.to_string(), ts_ns.0])
+}
 fn set(tx: &Transaction, columns: &str, values: impl Params) -> rusqlite::Result<()> {
     tx.execute("INSERT OR IGNORE INTO mode_state (id) VALUES (1)", [])?;
     tx.execute(&format!("UPDATE mode_state SET {columns}"), values)?;
@@ -47,7 +51,7 @@ pub mod tests {
     use crate::projection::testing::Db;
     use intellect_core::enums::Environment;
     use intellect_core::event::Event;
-    use intellect_core::trading_types::{HaltCause, ManualRoute};
+    use intellect_core::trading_types::ManualRoute;
 
     pub fn examples() -> Vec<Event> {
         let halted = ModeChanged::Halted(HaltCause::DatabaseIntegrity);
@@ -133,7 +137,18 @@ pub mod tests {
                 ModeChanged::Environment(paper),
                 r#"1 'paper' 0 1 'ACCOUNT' 'SIM' 0 '[{"cause":"database_integrity","ts_ns":120}]'"#,
             ),
+            // The record of a log that was put aside is the latch too (10 §4, ADR-0056).
+            (
+                ModeChanged::LogSetAside { file: None },
+                r#"1 'paper' 0 1 'ACCOUNT' 'SIM' 0 '[{"cause":"database_integrity","ts_ns":120},{"cause":"database_integrity","ts_ns":170}]'"#,
+            ),
             (ModeChanged::Resume, "1 'paper' 0 1 'ACCOUNT' 'SIM' 0 NULL"),
+            (
+                ModeChanged::LogSetAside {
+                    file: Some("intellect-log_set-aside_x".to_owned()),
+                },
+                r#"1 'paper' 0 1 'ACCOUNT' 'SIM' 0 '[{"cause":"database_integrity","ts_ns":190}]'"#,
+            ),
         ] {
             db.apply(Event::ModeChanged(change.clone())).unwrap();
             assert_eq!(db.rows("mode_state"), [row], "{change:?}");

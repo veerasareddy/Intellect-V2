@@ -21,7 +21,7 @@ crates/runtime/src/engine.rs::answer 329
 crates/runtime/src/market_loop.rs 719
 crates/runtime/src/measure.rs 900
 crates/runtime/src/mode_controller.rs 577
-crates/runtime/src/mode_controller/state.rs 509
+crates/runtime/src/mode_controller/state.rs 507
 crates/runtime/src/owner.rs 673
 crates/runtime/src/trades.rs 915
 crates/runtime/src/trading_core.rs 1030
@@ -49,7 +49,7 @@ crates/trading/src/account/protection.rs::next_order 81
 crates/trading/src/account/shield.rs 757
 crates/trading/src/account/trade.rs 828
 crates/trading/src/account/trade/replay.rs::read 83
-crates/trading/src/alert_policy.rs 1007
+crates/trading/src/alert_policy.rs 978
 crates/trading/src/alert_policy.rs::protection 82
 crates/trading/src/alert_policy.rs::wishes 142
 crates/trading/src/alert_policy/exits.rs::of_one 108

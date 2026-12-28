@@ -52,6 +52,12 @@ pub enum ModeChanged {
         /// The time of its last record.
         last_record: TsNs,
     },
+    /// A start found a log of the database that SQLite cannot read whole (10 §4, ADR-0056). It sets
+    /// the HALTED latch with the cause `database_integrity`.
+    LogSetAside {
+        /// The name of the copy beside the database. `None`: the log could not be put aside.
+        file: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +210,14 @@ pub(super) mod tests {
                 ModeChanged::UnplannedStopFound { last_record },
                 "0a80a8d6b907",
             ),
+            (
+                ModeChanged::LogSetAside {
+                    file: Some("intellect-log_set-aside_2026-12-26T14-54-03.123456789Z".to_owned()),
+                },
+                "0b0136696e74656c6c6563742d6c6f675f7365742d61736964655f323032362d\
+                 31322d32365431342d35342d30332e3132333435363738395a",
+            ),
+            (ModeChanged::LogSetAside { file: None }, "0b00"),
         ]
     }
 

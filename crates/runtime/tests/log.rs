@@ -373,7 +373,7 @@ mod tests {
 
         let clock = Arc::new(Breaks(AtomicBool::new(false)));
         let broken = engine(&other, Arc::clone(&clock) as _);
-        let cut = "WARN runtime::engine: the run before this one was cut off";
+        let cut = "WARN runtime::boot: the run before this one was cut off";
         logged(&format!("{time}  {cut}\n{time}{started}"));
         clock.0.store(true, Ordering::SeqCst);
         change(&broken, 1, 15).unwrap_err();
@@ -932,7 +932,7 @@ mod tests {
                      to use it, then try again";
         let item =
             "runtime::owner: the owner's item was not read from the secret store: it refused";
-        let cut = "runtime::engine: the run before this one was cut off";
+        let cut = "runtime::boot: the run before this one was cut off";
         expected.push(line(" WARN", cut));
         expected.extend([item, start].map(|text| line("ERROR", text)));
         // The start does not wait for the store.

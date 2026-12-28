@@ -99,7 +99,7 @@ pub(crate) fn last_seq(db: &Connection) -> rusqlite::Result<u64> {
 }
 
 /// Makes the copy durable and gives it its name.
-fn publish(partial: Partial, to: &Path) -> io::Result<()> {
+pub(crate) fn publish(partial: Partial, to: &Path) -> io::Result<()> {
     sync_file(&partial.0)?;
     // Unlike a rename, a link never replaces a file.
     fs::hard_link(&partial.0, to)?;
