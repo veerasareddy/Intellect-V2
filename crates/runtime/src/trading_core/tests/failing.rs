@@ -1206,8 +1206,16 @@ fn t_fsm_299_no_command_is_sent_before_the_journal_has_what_the_resume_brings() 
 #[test]
 fn req_prt_013_the_net_does_not_count_the_time_of_a_resume() {
     let mut both = Both::new();
-    both.bench.filled(CALL);
+    let entry = both.bench.working(CALL);
+    // This journal tells the core by itself. Held, it cannot say that the sell is durable before
+    // the sell's record is cleared.
+    let held = hold(&both.bench.temp.0).unwrap();
+    both.bench.quote((CALL, "3.60", "3.70"));
+    both.bench.lap();
+    assert_eq!(both.bench.state(entry), Some(OrderState::Filled));
+    assert!(!both.bench.core.waiting.is_empty());
     both.bench.core.waiting.clear();
+    drop(held);
     both.fails();
     let without_cover = |both: &Both| {
         let account = both.bench.core.seats[0].account();
