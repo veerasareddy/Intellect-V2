@@ -10,7 +10,7 @@ what nobody needs, and at the end of each milestone you read how large it is.
 
 The pages have a limit for files and functions since ADR-0018, and a tool refuses what is longer. The Rust
 code never got one. The check of M1-114
-measured it on 2026-12-27, without tests, comments, empty lines and generated files: 41 files are above 500
+measured it on 2026-12-27 (its figures replace those of the frozen text, ADR-0060), without tests, comments, empty lines and generated files: 41 files are above 500
 lines, 9 of them above 1,000, and the longest has 1,954. 23 functions are above 80 lines. V1 became hard to change by growing without such a rule.
 
 ## Decision

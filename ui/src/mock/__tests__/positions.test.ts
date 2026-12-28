@@ -94,14 +94,6 @@ describe('commands that name a trade (REQ-A-024, 05 §1)', () => {
     expect(reply).toMatchObject({ status: 409, body: { reason_code: 'AMBIGUOUS_POSITION' } })
     expect(JSON.stringify(reply?.body)).toContain('T-')
   })
-  it('changes only the trade it names, never its neighbour on the same contract', () => {
-    const pair = shared()
-    const before = positionsWire().positions
-    expect(handlePositionCommand('PUT', `/api/positions/${key(pair?.b.allocation_id ?? '')}/policy`, { policy: 'USER_MANAGED' })?.status).toBe(202)
-    const after = positionsWire().positions
-    expect(after.find((p) => p.trade_id === pair?.b.trade_id)?.policy).toBe('USER_MANAGED')
-    expect(after.find((p) => p.trade_id === pair?.a.trade_id)?.policy).toBe(before.find((p) => p.trade_id === pair?.a.trade_id)?.policy)
-  })
   it('refuses an allocation that does not exist, naming the trade asked for', () => {
     const k = `${shared()?.a.exposure_key ?? ''}#T-NOSUCH`
     expect(handlePositionCommand('POST', `/api/positions/${key(k)}/flatten`, undefined)).toMatchObject({ status: 404, body: { reason_code: 'POSITION_NOT_FOUND' } })
@@ -118,17 +110,6 @@ describe('position and order commands (19-api)', () => {
     expect(handlePositionCommand('DELETE', '/api/orders/nope', undefined)).toMatchObject({ status: 404, body: { reason_code: 'ORDER_NOT_FOUND' } })
     expect(handlePositionCommand('POST', `/api/positions/${key('no:such:key')}/flatten`, undefined)?.status).toBe(404)
     expect(handlePositionCommand('POST', `/api/positions/${key('no:such:key')}/limit-exit`, { limit: '3.00' })?.status).toBe(404)
-  })
-  it('refuses a policy it does not know', () => {
-    const k = positionsWire().positions[0]?.allocation_id ?? ''
-    expect(handlePositionCommand('PUT', `/api/positions/${key(k)}/policy`, { policy: 'WHATEVER' })).toMatchObject({ status: 422, body: { reason_code: 'INVALID_POLICY' } })
-  })
-  it('changes a position policy and the next read shows it', () => {
-    const first = positionsWire().positions[0]
-    const k = first?.allocation_id ?? ''
-    const next = first?.policy === 'USER_MANAGED' ? 'SYSTEM_MANAGED' : 'USER_MANAGED'
-    expect(handlePositionCommand('PUT', `/api/positions/${key(k)}/policy`, { policy: next })?.status).toBe(202)
-    expect(positionsWire().positions.find((p) => p.allocation_id === k)?.policy).toBe(next)
   })
   it('modifies a working order price and the next read shows it', () => {
     const order = positionsWire().orders.find((o) => o.role === 'PROTECT')

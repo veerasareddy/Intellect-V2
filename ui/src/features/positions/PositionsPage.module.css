@@ -1,4 +1,4 @@
-.page { min-height: calc(100vh - var(--banner-height)); padding: 0 0 40px; color: #edf3ff; font-family: var(--font-mono); font-size: 12px; }
+.page { min-height: calc(100vh - var(--banner-height)); padding: 0 0 40px; background-color: var(--bg-body-start); color: #edf3ff; font-family: var(--font-mono); font-size: 12px; }
 .body { padding: 12px 18px; }
 .panels { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
 .stale { margin: 0 0 12px; font: 12px var(--font-ui); color: var(--amber); }

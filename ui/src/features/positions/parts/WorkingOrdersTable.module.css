@@ -18,7 +18,9 @@
 .gold { color: var(--gold); font-weight: 800; }
 .up { color: var(--tone-good); font-weight: 700; }
 .note { margin-top: 2px; font-size: 8px; letter-spacing: 0.4px; color: var(--amber); }
-.status { --c: var(--text-muted); font-weight: 800; letter-spacing: 0.4px; color: var(--c); white-space: nowrap; }
+.status { --c: var(--text-muted); padding: 0; font: 800 12px var(--font-mono); letter-spacing: 0.4px; color: var(--c); white-space: nowrap; cursor: pointer; background: none; border: 0; border-bottom: 1px dotted var(--c); }
+.why td { padding: 0 8px 8px 24px; font: 11px/1.45 var(--font-ui); color: #a9b7d4; background: rgba(15, 23, 42, 0.45); }
+.why[data-bad='true'] td { color: var(--tone-bad); }
 .status[data-tone='good'] { --c: var(--tone-good); }
 .status[data-tone='info'] { --c: var(--cyan); }
 .status[data-tone='warn'] { --c: var(--amber); }

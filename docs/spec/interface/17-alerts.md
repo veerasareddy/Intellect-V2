@@ -102,17 +102,17 @@ query: nothing is deleted, here or in the journal.
 |---|---|---|---|---|
 | `strategy.approved` | INFO | info | in-app | that an order was placed |
 | `strategy.suppressed` | INFO | info | in-app (digest) | — |
-| `vog.go` | INFO | info | in-app, Telegram | a fill |
+| `vog.go` | INFO | info | in-app | a fill |
 | `vog.no_go` | INFO | info | in-app (first per setup only) | — |
-| `vog.insufficient` | INFO | info | in-app, Telegram | — |
-| `order.entry.submitted` | INFO | trade | in-app, Telegram | a fill |
-| `order.entry.partial` | INFO | trade | in-app, Telegram | full fill |
+| `vog.insufficient` | INFO | info | in-app | — |
+| `order.entry.submitted` | INFO | trade | in-app | a fill |
+| `order.entry.partial` | INFO | trade | in-app | full fill |
 | `order.entry.filled` | INFO | trade | in-app, Telegram | — |
-| `order.entry.rejected` | WARNING | trade | in-app, Telegram | — |
-| `order.entry.cancelled` | INFO | trade | in-app, Telegram | that nothing of the order has filled; the message names the reason |
+| `order.entry.rejected` | WARNING | trade | in-app | — |
+| `order.entry.cancelled` | INFO | trade | in-app | that nothing of the order has filled; the message names the reason |
 | `protection.working` | INFO | trade | in-app | — |
 | `shield.action` | CRITICAL | critical | in-app, Telegram | that the exit filled |
-| `order.exit.filled` | INFO | trade | in-app, Telegram | final P&L before fees |
+| `order.exit.filled` | INFO | trade | in-app | final P&L before fees |
 | `trade.provisional` | INFO | trade | in-app | final |
 | `trade.final` | INFO | trade | in-app, Telegram, email | — |
 | `trade.revised` | WARNING | trade | in-app, email | — |
@@ -122,7 +122,7 @@ query: nothing is deleted, here or in the journal.
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
 | `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead; for a sell the message says that no second sell is placed beside it until its fate is known, that the position can be without a stop for that time or, when nothing is held, that the sell can still fill and leave the account short, and to look at the orders in the broker's own app (ADR-0055) |
 | `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
-| `mode.started_safe` | INFO | info | in-app, Telegram | that automated entries are running |
+| `mode.started_safe` | INFO | info | in-app | that automated entries are running |
 | `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |
 | `order.orphan_intellect` | CRITICAL | critical | in-app, Telegram, email | — |
 | `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |
@@ -132,32 +132,36 @@ query: nothing is deleted, here or in the journal.
 | `spread.pin_risk` | CRITICAL | critical | in-app, Telegram | that assignment will or will not happen |
 | `trade.fill_after_final` | CRITICAL | critical | in-app, Telegram, email | that the earlier receipt changed |
 | `venue.disconnected` | CRITICAL | critical | in-app, Telegram, email | — |
-| `venue.recovered` | INFO | critical | in-app, Telegram | recovery before reconciliation completes |
+| `venue.recovered` | INFO | critical | in-app | recovery before reconciliation completes |
 | `reconcile.mismatch` | CRITICAL | critical | in-app, Telegram, email | — |
 | `spread.leg_exposure` | CRITICAL | critical | in-app, Telegram, email | — |
 | `latency.breach` | WARNING | critical | in-app | — |
 | `journal.flush_lag` | CRITICAL | critical | in-app, Telegram | — |
 | `marketdata.stale` | WARNING | info | in-app | — |
 | `marketdata.recovered` | INFO | info | in-app | — |
-| `mode.dry_run_changed` | WARNING | info | in-app, Telegram | — |
+| `mode.dry_run_changed` | WARNING | info | in-app | — |
 | `config.applied` | INFO | info | in-app | — |
 | `owner.password_recovered` | CRITICAL | critical | in-app, Telegram, email | that it was the owner |
 | `wealth.milestone` | INFO | info | in-app, email | — |
 | `update.applied` | INFO | info | in-app | — |
 | `update.rolled_back` | WARNING | info | in-app, email | — |
-| `doctor.warning` | WARNING | info | in-app; for low disk space also Telegram | — |
+| `doctor.warning` | WARNING | info | in-app | — |
 | `system.sleep_imminent` | CRITICAL | critical | in-app, Telegram, email | that stops and shields keep running while the computer sleeps |
 | `engine.stopped_with_exposure` | CRITICAL | critical | in-app, Telegram, email | that a stop still runs |
 | `engine.unplanned_stop` | CRITICAL; WARNING when nothing was open | critical | in-app, Telegram, email | when exactly the engine stopped |
 | `engine.instance_lock_lost` | CRITICAL | critical | in-app, Telegram, email | that a second Intellect runs, or that none does |
 | `journal.log_set_aside` | CRITICAL | critical | in-app, Telegram, email | that records are surely missing, or that none is |
 | `safety.halted` | CRITICAL | critical | in-app, Telegram, email | that it will clear by itself; only the owner's Resume ends it |
-| `safety.resumed` | INFO | critical | in-app, Telegram | that every block is gone; the state that follows is named |
+| `safety.resumed` | INFO | critical | in-app | that every block is gone; the state that follows is named |
 | `safety.degraded` | WARNING | info | in-app | that every entry is blocked; the scope is named |
-| `strategy.live_approved` | INFO | info | in-app, Telegram | that live entries are on; Go Live is separate (16 §4a) |
+| `strategy.live_approved` | INFO | info | in-app | that live entries are on; Go Live is separate (16 §4a) |
 | `strategy.not_live_approved_entry_refused` | INFO | info | in-app (digest) | that an order was sent |
 | `risk.size_below_one_contract` | INFO | info | in-app (digest) | a fault; no trade is a correct outcome |
-| `recorder.stopped` | WARNING | info | in-app, Telegram | that trading is affected |
+| `recorder.stopped` | WARNING | info | in-app | that trading is affected |
+
+**Telegram by default (ADR-0060).** By default Telegram gets a filled entry (`order.entry.filled`), a closed trade with its result
+(`trade.final`) and every CRITICAL key, and nothing else; a planned stop sends nothing. These are defaults: the routing matrix of
+Config → Alerts can still send a lane to Telegram (§4).
 
 When Dry Run is on, every operational alert gets the 🧪 DRY RUN badge (REQ-DRY-006).
 
@@ -190,6 +194,7 @@ the block, once per cause and scope, and most causes have an alert already:
 | An order UNKNOWN, or a late-fill watch | `order.unknown` |
 | Reconciliation mismatch | `reconcile.mismatch` |
 | Sell overlap; spread leg exposure | `protection.sell_overlap` or `protection.over`; `spread.leg_exposure` |
+| A long without full cover above the critical limit (13 §6, ADR-0060) | The alert that said why (13 §6), else the net's own `protection.gap`. The Dashboard explains the block by this alert, and not by the text of its reason code `PROTECTION_STATE_UNKNOWN`, which speaks of a target sell |
 | `wealth_drift` is not zero | `wealth.capital.discrepancy.v1` (§8) |
 | Venue not READY | `venue.disconnected` |
 | Free disk space at the critical limit, or not measured | `doctor.warning`. The FAIL of the disk is a cause of its own beside its WARN: when the block begins, the alert of the warning closes and a new one opens. It says that no new trade is opened and that exits go on |

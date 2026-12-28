@@ -3,6 +3,10 @@
 .row[data-tone='bad'] { --c: var(--tone-bad); }
 .row td { padding: 9px 8px; border-top: 1px solid rgba(148, 163, 184, 0.06); vertical-align: middle; font: 12px var(--font-mono); color: #cbd5e1; }
 .contract { font-weight: 800; color: var(--cyan); white-space: nowrap; }
+.notes td { padding: 0 8px 8px 24px; font: 11px/1.45 var(--font-ui); color: #a9b7d4; background: rgba(15, 23, 42, 0.45); }
+.notes p { margin: 2px 0; }
+.notes p[data-tone='bad'] { color: var(--tone-bad); }
+.notes p[data-tone='warn'] { color: var(--amber); }
 .flag { margin-left: 6px; padding: 1px 5px; border-radius: 4px; font: 700 8px var(--font-mono); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }
 .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .num[data-tone='good'] { color: var(--tone-good); font-weight: 700; }
@@ -26,3 +30,10 @@
 .actions button { margin-left: 6px; padding: 4px 11px; border-radius: 5px; font: 800 10px var(--font-mono); letter-spacing: 0.6px; text-transform: uppercase; cursor: pointer; color: var(--cyan); background: rgba(125, 211, 252, 0.08); border: 1px solid rgba(125, 211, 252, 0.4); }
 .actions button[data-danger='true'] { color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.5); }
 .actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+/* In a narrower window a row grows taller, so that no button lies out of sight to the side. */
+@media (max-width: 1400px) {
+  .row td { padding: 9px 4px; }
+  .contract, .num, .shield { white-space: normal; }
+  .age { display: block; margin-left: 0; }
+  .actions button { display: block; margin: 0 0 4px auto; padding: 4px 8px; }
+}

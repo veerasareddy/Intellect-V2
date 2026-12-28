@@ -310,11 +310,16 @@ lock.
 
 | Step | Order | Timing |
 |---|---|---|
-| RUNG0 | LMT at fresh bid − 2 ticks (rounded down on the grid) | immediately |
-| RUNG1–3 | Reprice from the fresh bid − 2 ticks, never above the previous rung. A price that is not lower leaves the order as it is, and only the step advances | every 1 s |
+| RUNG0 | LMT at the qualified bid − 2 ticks (rounded down on the grid) | immediately |
+| RUNG1–3 | Reprice from the qualified bid − 2 ticks, never above the previous rung. A price that is not lower leaves the order as it is, and only the step advances | every 1 s |
 | MKT | Market order | after RUNG3, or immediately when evidence is missing |
 
-Missing evidence → MKT now, named: `LADDER_SKIPPED:NO_FRESH_BID`,
+**The bid of a rung (REQ-MD-015, ADR-0060).** A rung is priced only from a qualified bid: the bid side of the contract's quote,
+present with a size above zero, its source age within `md.exec_quote_max_age_ms` or unchanged while the feed confirms liveness for
+that subscription (11 §3a), and of the current feed epoch. The ask is not needed, because a sell is priced from the bid. The 15 s of
+`shield.fresh_bid_max_age_s` stay for the stop price that judges a breach (§4) and never price a rung.
+
+Missing evidence → MKT now, named: `LADDER_SKIPPED:NO_FRESH_BID` (no qualified bid),
 `LADDER_SKIPPED:NO_VALID_RUNG_PRICE`. What is held is what the ledger says (ADR-0056). The table shows three reprices, the
 default of `ladder.reprices`; with another value the market order follows the last one (08 §Stop ladder). A rung the venue does
 not accept goes to MKT immediately. Before a MKT flatten, every other working sell of the
@@ -389,7 +394,7 @@ not close the position:
 | It is rejected with a **permanent** code, learned by the reply or by a query | The rounds end (ENDED) |
 
 - **A further round** starts `ladder.round_pause_ms` after the end of the one before, and only for the
-  quantity left. It starts at RUNG0 again, from the fresh bid of that moment.
+  quantity left. It starts at RUNG0 again, from the qualified bid of that moment.
 - **The first round that ends without closing the position raises CRITICAL** `position.exit_not_closed`,
   and so does every later one.
 - **A permanent code on a rung** still lets the market order of that round go out, because the rung is
@@ -618,6 +623,12 @@ owner has been told when
   became flat, an exit of it was last decided, the policy last changed to one that asks for no protection. If
   none of them has happened, an alert since its entry was ordered counts. For the first opening of a manual
   trade the ticket says it (28), and for an imported position or a late fill their own alert.
+
+**After an alert that said why (ADR-0060).** When an alert of the first point above closes while the position is still not fully
+covered, the time in which the owner was not told counts from that close, so the net speaks only when the critical limit has passed
+since then. This holds only after such an alert stood, and not after a cause that ended below the limit. Without it the sell that
+follows such an alert would be called a fault in the moment before it leaves. The block of 16 §7 counts from the first moment without
+full cover and does not wait.
 
 The net sends and changes no order. Its alert closes by these facts too, and never by a state (17 §3).
 

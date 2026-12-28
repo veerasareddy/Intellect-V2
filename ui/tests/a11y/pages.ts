@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import { playedDay } from '../playedDay'
+import { BUSY, openPositions } from '../positionsPage'
 import type { test } from '../replay/engine'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
 
@@ -136,6 +137,17 @@ export const PAGES: readonly Moved[] = [
       await page.getByRole('button', { name: 'Sign In' }).click()
       await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Options' }).click()
       await expect(page.getByRole('region', { name: "Today's signal" })).toBeVisible()
+    },
+  },
+  {
+    // TEST MESSAGES: no recording holds a position yet.
+    name: 'positions',
+    // The approved table's own colours: the small grey lines and headings, 2.4 to 3.9 to 1, and the
+    // red of "Sell" and of a bad badge on its red tint, 4.4 to 1.
+    faint: [['#475569', '#0d1526'], ['#64748b', '#0c1423'], ['#ef4444', '#241a29']],
+    open: async (page, engine) => {
+      await openPositions(page, engine, BUSY)
+      await expect(page.getByRole('region', { name: 'Working orders' })).toContainText('no position yet')
     },
   },
   {

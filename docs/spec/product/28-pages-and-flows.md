@@ -184,8 +184,9 @@ A page that is empty because something is not set up yet says so and links to th
 | The Studio in Config | Install the starter templates, or create a definition |
 
 The sample day plays the shipped templates or, once a strategy is ACTIVE, the owner's own (33 §5).
-Spreads and Wealth follow with their milestones (M4, M6). "No broker linked" is read from `venues.list`. It
-is shown as a fact, not as a fault.
+Spreads and Wealth follow with their milestones (M4, M6). "No broker linked" is read from `venues.list`, from
+its two brokers alone: the simulator that it names while a session is loaded is no broker (19 §4, ADR-0060). It is shown as a
+fact, not as a fault.
 
 **F2 Session start.** The Dashboard readiness strip turns green item by item: engine READY →
 brokers synced → feeds live → option history warm. Automated entries stay blocked until all

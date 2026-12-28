@@ -42,6 +42,12 @@ Ladders are data files in `content/wealth/`, one per plan, with their rules and 
 (REQ-WM-014). The owner may edit a copy. When a week completes and what a withdrawal is are settled
 in §2 and §6 (ADR-0042); the other ladder rules are owner decision D-28.
 
+**What Intellect calculates (D-82, ADR-0060).** A column that follows from other columns is not data: Intellect calculates it
+and reads no value of it from a file. These are Profit = EndWeek − Start; Roll = EndWeek − Withdraw; CumWithdraw, the sum of
+Withdraw from week 1 to this week; Total = Roll + CumWithdraw; and the Start of every week after the first, which is the Roll of
+the week before. Every other column is data of the plan. The reference calculator of REQ-WM-014 calculates these columns too
+(T-WM-014). Built in M6, with the ladder as a versioned record (CR-97).
+
 **The ladder's check.** The engine checks a ladder before it uses it: the weeks run from 1 to the
 last without a gap; TradeStart, T1, T2, HeldAmt and EndWeek are there in every week and none is
 negative; EndWeek rises from week to week; and TradeStart ≤ T1 ≤ T2 in every week. When a ladder is

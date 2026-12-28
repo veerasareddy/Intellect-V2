@@ -317,6 +317,10 @@ where their judge is defined, not here:
 The Decision's `trace` holds the PipelineTrace stamps (REQ-PERF-005). A FAIL or SKIP at any gate
 ends the Decision with its named reason. Nothing is retried with looser values (REQ-SIG-018).
 
+**The owner's consent (ADR-0060).** The gate `intent_valid` of a manual order holds `consent`: `TOKEN` when the order was
+checked with a one-use token (19 §4), `QUICK` when it went in quick mode (REQ-UI-019). No other value exists. An automated
+entry, and an order of a journal from before ADR-0060, has none, and a page shows "—".
+
 ## 6. VOG — Veera Option Gateway (REQ-SIG-007, REQ-SIG-008, REQ-SIG-009)
 
 VOG re-checks the **selected strike's own chart** between strike selection and the proposal. It

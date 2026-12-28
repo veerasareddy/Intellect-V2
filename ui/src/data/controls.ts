@@ -2,11 +2,12 @@
 // `positions` and `system`, the kill switch, Dry Run, Resume, and the planned stop. Inside the app only. Answers are passed
 // on as the engine sent them, and nothing here changes what the topics say.
 import { z } from 'zod'
-import type { Halt, Mode, Safety, SafetyBlock } from '@/contract/types'
+import type { Halt, Mode, Positions, Safety, SafetyBlock } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Transport } from './bridge'
-import type { Held, Planned } from './controlCalls'
+import type { Planned } from './controlCalls'
 import { MODE, modeCopy } from './mode'
-import { topicCopies } from './topics'
+import { positionsCopy } from './positionsEngine'
+import { topicCopies, type TopicCopy } from './topics'
 
 const why = { reason_code: z.string(), message: z.string() }
 const plan = z.strictObject({ wealth_plan: z.enum(['WM231K', 'WM232K', 'WM235K', 'WM2310K', 'WM2320K']), environment: MODE.shape.environment })
@@ -24,12 +25,6 @@ const safety = contractSchema<Safety>()(z.strictObject({
   state: z.enum(['NORMAL', 'DEGRADED', 'HALTED']), blocks: z.array(block), halt: halt.nullable(),
 }))
 
-// Of the positions only the engine's own counts: the bar asks what is open (25 §10). A snapshot
-// and a change both carry them whole.
-const counts = z.object({ positions: z.number(), working_orders: z.number() })
-const held = contractSchema<Held>()(z.object({
-  totals: z.object({ real: counts, dry_run: counts }), unassigned: z.array(z.object({ exec_key: z.string() })),
-}))
 // Of the system topic only whether a planned stop runs.
 const planned = contractSchema<Planned>()(z.object({
   platform_mode: z.enum(['BOOTING', 'REPLAYING', 'RECONCILING', 'READY', 'EXIT_ONLY', 'HALTED', 'SHUTTING_DOWN']),
@@ -44,13 +39,32 @@ export interface Open {
   readonly unmatched: number
 }
 
-const openOf = ({ totals, unassigned }: Held): Open => ({
+// Of the positions the bar reads only the engine's own counts: what is open (25 §10).
+const openOf = ({ totals, unassigned }: Positions): Open => ({
   positions: totals.real.positions,
   orders: totals.real.working_orders,
   unmatched: unassigned.length,
 })
 
 export type { Planned }
+
+/** The counts of the shared copy of `positions`, as a copy of its own. */
+function openCopy(positions: TopicCopy<Positions>): TopicCopy<Open> {
+  let of: unknown = null
+  let seen: ReturnType<TopicCopy<Open>['get']> | null = null
+  return {
+    get: () => {
+      const held = positions.get()
+      if (held !== of || seen === null) {
+        of = held
+        seen = { ...held, data: held.data === null ? null : openOf(held.data) }
+      }
+      return seen
+    },
+    subscribe: positions.subscribe,
+    retry: positions.retry,
+  }
+}
 
 /** The engine's side of the top bar, or null in a browser, where there is no engine. */
 export function controlEngine(inside: () => boolean = insideApp, transport?: Transport) {
@@ -60,12 +74,8 @@ export function controlEngine(inside: () => boolean = insideApp, transport?: Tra
     (_key, listener) => bridge.subscribe('safety', { snapshot: safety, delta: safety }, listener),
     (_held, change) => change,
   )()
-  const open = topicCopies<Open, Open>(
-    (_key, listener) => bridge.subscribe('positions', { snapshot: held, delta: held }, (event) => {
-      listener(event.kind === 'snapshot' || event.kind === 'delta' ? { ...event, data: openOf(event.data) } : event)
-    }),
-    (_held, change) => change,
-  )()
+  // The page of positions reads the same copy; a second subscription would end the first.
+  const open = openCopy(positionsCopy(transport))
   const system = topicCopies<Planned, Planned>(
     (_key, listener) => bridge.subscribe('system', { snapshot: planned, delta: planned }, listener),
     (_held, change) => change,
