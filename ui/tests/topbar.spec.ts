@@ -78,7 +78,8 @@ test('HALTED shows its cause, and Resume asks for the password again', async ({ 
     command('safety.resume', { reauth: { password: 'not stored' } }, { reason_code: 'HALT_CONDITION_UNHEALTHY', message: 'Still unhealthy.', evidence: {} }),
   ])
   await expect(bar(page)).toContainText('HALTED')
-  await expect(page.getByText('Trading is halted since Mar 10, 10:05 ET: the database failed its check.', { exact: true })).toBeVisible()
+  // The Dashboard under the bar says the cause too; this is the bar's own line.
+  await expect(page.getByRole('alert').getByText('Trading is halted since Mar 10, 10:05 ET: the database failed its check.', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Resume', exact: true }).click()
   await page.getByLabel('Type your password again').fill('not stored') // the word a recording has for a password
   await page.getByRole('button', { name: 'Resume trading' }).click()

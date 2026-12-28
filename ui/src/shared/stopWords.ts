@@ -1,6 +1,6 @@
 // The words for the engine's list of what is open (19 §4). A word that is not here is said to be
 // unknown, and is never read as the harmless one.
-import type { OrderState, StopList, StopOrder, StopPosition } from '@/contract/types'
+import type { OrderState, SafetyScope, StopList, StopOrder, StopPosition } from '@/contract/types'
 import { etDateTime } from './etTime'
 import { orderStatus } from './orderStatus'
 
@@ -61,3 +61,15 @@ export const causeText = (cause: NonNullable<StopList['halt']>['cause']): string
 
 export const haltText = (halt: NonNullable<StopList['halt']>): string =>
   `Trading is halted since ${etDateTime(halt.since)}: ${causeText(halt.cause)}.`
+/** Where a block or an invariant holds, in words (16 §7). */
+export const scopeText = (block: SafetyScope): string => {
+  switch (block.scope) {
+    case 'PLATFORM': return 'All trading'
+    case 'VENUE': return `Broker ${block.key}`
+    case 'ACCOUNT': return `Account ${block.key}`
+    case 'INSTRUMENT': return block.key
+    case 'EXPOSURE': return `Contract ${block.key}`
+    case 'STRATEGY': return `Strategy ${block.key}`
+    case 'PLAN': return `Automated entries of plan ${block.key.wealth_plan} (${block.key.environment})`
+  }
+}

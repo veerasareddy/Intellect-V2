@@ -209,6 +209,23 @@ const STORY: [&str; 11] = [
     STATUS,
 ];
 
+/// What the Dashboard asks when it is shown, and the topics it lets go when it is left; then what
+/// the Positions page asks of the day, which a figure of the Dashboard opens.
+const DASHBOARD: [&str; 8] = [
+    r#"{"op":"subscribe","topics":["risk","trades","studio"]}"#,
+    r#"{"op":"unsubscribe","topics":["risk","trades","studio"]}"#,
+    r#"{"op":"dashboard.summary","request":{}}"#,
+    r#"{"op":"market.history_readiness","request":{}}"#,
+    TRADES,
+    DEFINITIONS,
+    STATUS,
+    r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
+];
+/// What the top bar asks of the safety state when the pages open. It follows the topic from then on.
+const SAFETY: [&str; 2] = [
+    r#"{"op":"subscribe","topics":["safety"]}"#,
+    r#"{"op":"unsubscribe","topics":["safety"]}"#,
+];
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -241,7 +258,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 25] = [
+const RECORDINGS: [(&str, Before, Script); 26] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -318,6 +335,14 @@ const RECORDINGS: [(&str, Before, Script); 25] = [
     ("trade-story.json", Before::LoadedForATrade, |engine| {
         engine.trades_once();
         engine.tells_the_story();
+    }),
+    // The same day, and the Dashboard is opened after the trade.
+    // The top bar's safety state is the engine's, so that it and the Dashboard tell of one engine.
+    ("dashboard.json", Before::LoadedForATrade, |engine| {
+        engine.sign_in();
+        engine.send_all(&SAFETY);
+        engine.plays_the_trade();
+        engine.send_all(&DASHBOARD);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {
@@ -722,6 +747,11 @@ impl Recorder {
     /// Signs in and plays the day until its one trade is closed.
     fn trades_once(&mut self) {
         self.sign_in();
+        self.plays_the_trade();
+    }
+
+    /// Plays the day until its one trade is closed.
+    fn plays_the_trade(&mut self) {
         self.command("player.control", r#"{"action":"PLAY"}"#);
         self.told(at_ns(10, 22, 0), 1);
         self.told(at_ns(10, 24, 0), 1);

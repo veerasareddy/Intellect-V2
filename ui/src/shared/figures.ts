@@ -1,7 +1,7 @@
 // How the figures of the engine read on a page. Writing only: nothing is added or averaged, and a
 // value that is absent is "—", never zero. Both pages with statistics use these, so that the same
 // trades read the same.
-import type { Amount, StatsSummary, Venue } from '@/contract/types'
+import type { Amount, StatsSummary, Trade, Venue } from '@/contract/types'
 import { percentWritten, written } from './decimal'
 import { formatMoney } from './money'
 
@@ -38,3 +38,8 @@ export function profitText(of: Pick<StatsSummary, 'profit_factor' | 'avg_win' | 
 
 const VENUES: Readonly<Record<Venue['id'], string>> = { ibkr: 'IBKR', tastytrade: 'Tastytrade', sim: 'Simulator' }
 export const venueName = (venue: Venue['id']): string => VENUES[venue]
+/** The option in words; a trade from outside has only its own. */
+export function contractText({ contract, other_contract: other }: Trade): string {
+  if (contract === null) return other ?? '—'
+  return `${contract.instrument} ${String(Number(contract.strike))} ${contract.side === 'CALL' ? 'Call' : 'Put'}`
+}

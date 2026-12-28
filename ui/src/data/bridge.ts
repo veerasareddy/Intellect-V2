@@ -11,6 +11,7 @@ import type {
   StudioChange, DecisionRow, Decisions, InstrumentQuote, Scanners, ScannersChange, Trade, Trades,
 } from '@/contract/types'
 import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './controlCalls'
+import { DASHBOARD_CALLS, type DashboardQueries, type DashboardTopics } from './dashboardCalls'
 import { after, createLink, type After } from './link'
 import { MARKET_CALLS, type MarketQueries } from './marketCalls'
 import { POSITION_CALLS, type PositionCommands, type PositionQueries, type PositionTopics } from './positionCalls'
@@ -26,6 +27,7 @@ const CALL = {
   ...STUDIO_CALLS,
   ...STORY_CALLS,
   ...PORTFOLIO_CALLS,
+  ...DASHBOARD_CALLS,
   ...POSITION_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
@@ -45,7 +47,7 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, PositionQueries {
+interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries, PositionQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
@@ -60,7 +62,7 @@ interface Commands extends ControlCommands, StudioCommands, PositionCommands {
   'config.apply': { body: ConfigApply; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
 }
-interface Topics extends ControlTopics, PositionTopics {
+interface Topics extends ControlTopics, DashboardTopics, PositionTopics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }

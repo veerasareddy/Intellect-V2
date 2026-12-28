@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
-import { playedDay } from '../playedDay'
+import { dashboardAfterTheDay, playedDay } from '../playedDay'
 import { BUSY, openPositions } from '../positionsPage'
 import type { test } from '../replay/engine'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
@@ -96,6 +96,15 @@ export const PAGES: readonly Moved[] = [
   { name: 'trade-story-trade', open: (page, engine) => tradeStory(page, engine, `tab=story&trade=${TRADE}`, 'Every step, to the millisecond') },
   { name: 'trade-story-decisions', open: (page, engine) => tradeStory(page, engine, 'tab=decisions', 'did not pass the last check', 'trade-story-no-trade') },
   { name: 'trade-story-list', open: (page, engine) => tradeStory(page, engine, 'tab=trades', '1 shown · 1 loaded') },
+  {
+    name: 'dashboard',
+    open: async (page, engine) => {
+      await engine.play('dashboard')
+      await playedDay(page)
+      await dashboardAfterTheDay(page)
+      await expect(page.getByText('SPX 6015 Call')).toBeVisible()
+    },
+  },
   { name: 'portfolio', open: (page, engine) => tradeDay(page, engine, 'portfolio-risk', 'TRADE LOG (1)'), pictured: (page) => page.getByText('TRADE LOG (1)') },
   { name: 'analytics', open: (page, engine) => tradeDay(page, engine, 'review', 'Strategy performance'), pictured: (page) => page.getByText('Strategy performance') },
   { name: 'sample-day', open:(page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },

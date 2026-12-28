@@ -3,24 +3,16 @@
 // kinds: it opens or raises, or it reduces or reads.
 import { createContext, useContext } from 'react'
 
-/** One reason why no new entry can be made: what it is, its state, and what it holds up. */
-export interface Hold {
-  readonly label: string
-  readonly text: string
-  readonly scope: string
-}
 
 export interface Locks {
   /** The one lock of a command that reduces or reads: the lost link. Null where it can be given. */
   readonly reducing: string | null
   /** Why no new exposure may be asked for on `symbol`; null where it may. */
   readonly opening: (symbol: string) => string | null
-  /** Everything that keeps the platform from being safe to enter in. */
-  readonly holds: readonly Hold[]
 }
 
 /** Outside the frame nothing is known to be locked. */
-const OPEN: Locks = { reducing: null, opening: () => null, holds: [] }
+const OPEN: Locks = { reducing: null, opening: () => null }
 
 export const LocksContext = createContext<Locks>(OPEN)
 

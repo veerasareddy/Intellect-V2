@@ -41,9 +41,9 @@ const go = (key: string, params?: Readonly<Record<string, string>>): void => {
   if (target) navigate(target.key, params)
 }
 
-function Page({ page }: { page: PageKey }) {
+function Page({ page, engine }: { page: PageKey; engine: ControlEngine | null }) {
   if (page === 'player') return <PlayerPage />
-  if (page === 'dashboard') return <DashboardPage offer={<SampleDayLink />} />
+  if (page === 'dashboard') return <DashboardPage control={engine} offer={<SampleDayLink />} />
   if (page === 'options-intelligence') return <OptionsPage />
   if (page === 'trade-center') return <TradeStoryPage />
   if (page === 'portfolio-risk') return <PortfolioPage />
@@ -70,7 +70,7 @@ function Pages({ engine, username, signOut }: { engine: ControlEngine | null; us
       <main className={styles.main}>
         <TopBarFrame engine={engine} username={username} signOut={signOut} banner={<SessionBanner />}>
           <PageBoundary page={page}>
-            <Page page={page} />
+            <Page page={page} engine={engine} />
           </PageBoundary>
         </TopBarFrame>
       </main>

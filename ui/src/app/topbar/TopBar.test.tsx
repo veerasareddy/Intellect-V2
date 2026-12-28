@@ -67,12 +67,12 @@ afterEach(() => {
 /** A page as the app's pages are: a command that asks `shared/locks`, and a tab that does not. */
 function Probe({ name }: { name: string }) {
   const lock = useCommandLock()
-  const { holds, opening } = useLocks()
+  const { opening } = useLocks()
   return (
     <>
       <button type="button" {...lock()}>{name} command</button>
       <button type="button">{name} tab</button>
-      <output data-holds={holds.map((hold) => hold.label).join('|')} data-entry={opening('SPX') ?? ''} />
+      <output data-entry={opening('SPX') ?? ''} />
     </>
   )
 }
@@ -105,7 +105,6 @@ const STOPPING: Planned = { platform_mode: 'SHUTTING_DOWN', stop: { restarts: tr
 const planned = async (engine: Fake, data: Planned) => {
   await act(async () => { engine.system.set({ data, current: true }); await Promise.resolve() })
 }
-const holds = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-holds') ?? ''
 const entry = (view: ParentNode) => view.querySelector('output')?.getAttribute('data-entry') ?? ''
 const all = (view: ParentNode, name: string) => [...view.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === name)
 function button(view: ParentNode, name: string): HTMLButtonElement {
@@ -205,7 +204,6 @@ describe('what the bar says (T-UI-003)', () => {
     for (const name of ['Kill switch', 'Dry Run unknown', 'Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
     // The prototype's pages are not locked by an engine it never had.
     expect(disabled(view, 'Page command')).toBe(false)
-    expect(holds(view)).toBe('')
     expect(entry(view)).toBe('')
     expect(words(view)).not.toContain('Stops run on this computer')
     await press(view, 'Sign out')
@@ -455,20 +453,18 @@ describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
   const block = (scope: 'INSTRUMENT' | 'PLATFORM', key?: string) =>
     ({ ...(scope === 'PLATFORM' ? { scope } : { scope, key: key ?? '' }), reason_code: 'X', message: `${key ?? 'all'} held` }) as Safety['blocks'][number]
 
-  it('holds nothing and locks nothing in NORMAL', async () => {
+  it('locks nothing in NORMAL', async () => {
     const engine = fake()
     const view = await mount(engine)
     await say(engine, PAPER)
-    expect([holds(view), entry(view)]).toEqual(['', ''])
+    expect(entry(view)).toBe('')
   })
 
-  it('holds everything while anything is unknown', async () => {
+  it('holds entries while anything is unknown', async () => {
     const engine = fake()
     const view = await mount(engine)
-    expect(holds(view)).toBe('Environment|Safety state')
     expect(entry(view)).not.toBe('')
     await say(engine, PAPER, null)
-    expect(holds(view)).toBe('Safety state')
     expect(entry(view)).toBe('The safety state is not known.')
     for (const name of ['Page command', 'Engage kill switch', 'Restart system']) expect(disabled(view, name)).toBe(false)
   })
@@ -477,11 +473,9 @@ describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
     const engine = fake()
     const view = await mount(engine)
     await say(engine, { ...PAPER, kill_switch: true })
-    expect(holds(view)).toBe('Kill switch')
     expect(entry(view)).toContain('kill switch')
     expect(disabled(view, 'Page command')).toBe(false)
     await say(engine, PAPER, HALTED)
-    expect(holds(view)).toBe('HALTED')
     expect(entry(view)).toContain('halted')
     expect(disabled(view, 'Page command')).toBe(false)
   })
@@ -491,13 +485,10 @@ describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
     const view = await mount(engine)
     await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('INSTRUMENT', 'QQQ')] })
     expect(entry(view)).toBe('')
-    expect(holds(view)).toBe('QQQ')
     await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('INSTRUMENT', 'SPX')] })
     expect(entry(view)).toBe('SPX held (X)')
     await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [block('PLATFORM')] })
     expect(entry(view)).toBe('all held (X)')
-    await say(engine, PAPER, { state: 'DEGRADED', halt: null, blocks: [] })
-    expect(holds(view)).toBe('DEGRADED')
   })
 
   it('stays usable where nothing is commanded when the link is lost, and says why where something is', async () => {
@@ -512,7 +503,6 @@ describe('what the pages are told (T-UI-058, 16 §4, §7)', () => {
       expect(button(view, name).title).toBe('The engine link is lost.')
     }
     expect(disabled(view, 'Page tab')).toBe(false)
-    expect(holds(view)).toBe('Engine link')
   })
 })
 
@@ -559,7 +549,6 @@ describe('the planned stop', () => {
     const stopped = () => {
       expect(words(view)).toContain('Intellect is closing.')
       expect(entry(view)).toBe('Intellect is stopping.')
-      expect(holds(view)).toContain('Intellect')
       for (const name of ['Restart system', 'Shutdown system']) expect(disabled(view, name)).toBe(true)
     }
     stopped()

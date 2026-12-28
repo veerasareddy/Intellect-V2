@@ -11,12 +11,14 @@ import { topicCopies, type TopicCopy } from './topics'
 
 const why = { reason_code: z.string(), message: z.string() }
 const plan = z.strictObject({ wealth_plan: z.enum(['WM231K', 'WM232K', 'WM235K', 'WM2310K', 'WM2320K']), environment: MODE.shape.environment })
-const block: z.ZodType<SafetyBlock> = z.discriminatedUnion('scope', [
-  z.strictObject({ scope: z.literal('PLATFORM'), ...why }),
-  z.strictObject({ scope: z.literal('VENUE'), key: z.enum(['ibkr', 'tastytrade', 'sim']), ...why }),
-  z.strictObject({ scope: z.enum(['ACCOUNT', 'INSTRUMENT', 'EXPOSURE', 'STRATEGY']), key: z.string(), ...why }),
-  z.strictObject({ scope: z.literal('PLAN'), key: plan, ...why }),
+/** These fields with the scope they hold for (16 §7), as a block and an invariant name it. */
+export const scoped = <F extends z.ZodRawShape>(fields: F) => z.discriminatedUnion('scope', [
+  z.strictObject({ scope: z.literal('PLATFORM'), ...fields }),
+  z.strictObject({ scope: z.literal('VENUE'), key: z.enum(['ibkr', 'tastytrade', 'sim']), ...fields }),
+  z.strictObject({ scope: z.enum(['ACCOUNT', 'INSTRUMENT', 'EXPOSURE', 'STRATEGY']), key: z.string(), ...fields }),
+  z.strictObject({ scope: z.literal('PLAN'), key: plan, ...fields }),
 ])
+const block: z.ZodType<SafetyBlock> = scoped(why)
 const cause = z.enum(['journal_append_failures', 'database_integrity', 'engine_heartbeat_age', 'ledger_unbalanced_entries'])
 const halt: z.ZodType<Halt> = z.strictObject({
   cause, since_ts_ns: z.number(), since: z.string(), conditions: z.array(z.strictObject({ invariant: cause, healthy: z.boolean() })),

@@ -1,4 +1,6 @@
-.page { display: flex; flex-direction: column; min-height: calc(100vh - var(--banner-height)); padding: 10px 14px 40px; box-sizing: border-box; font: 12px 'SF Mono', 'Fira Code', Consolas, monospace; }
+.page { display: flex; flex-direction: column; min-height: calc(100vh - var(--banner-height)); padding: 10px 14px 40px; box-sizing: border-box; }
 .body { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
-.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: 12px; }
 .stale { margin: 0; font: 12px var(--font-ui); color: var(--amber); }
+.diagnostics { align-self: flex-start; padding: 6px 12px; border-radius: 8px; border: 1px solid #243044; background: #0b1424; font: 700 12px var(--font-ui); color: #cbd5e1; cursor: pointer; }
+.diagnostics:hover { border-color: #3a4d73; color: var(--gold); }

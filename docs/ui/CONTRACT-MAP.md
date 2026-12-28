@@ -118,8 +118,9 @@ browser it says that it needs the app. The rows above stay as the audit found th
 
 | Page | Task | Asks | No longer calls |
 |---|---|---|---|
-| Options | M1-73 | `QUERY market.intelligence` every 5 s, `QUERY market.history_readiness` every 10 s, `EVENT quotes:<symbol>` of the chosen instrument | `GET /api/market/intelligence`, `GET /api/health/option-readiness` (the Dashboard still does) |
+| Options | M1-73 | `QUERY market.intelligence` every 5 s, `QUERY market.history_readiness` every 10 s, `EVENT quotes:<symbol>` of the chosen instrument | `GET /api/market/intelligence`, `GET /api/health/option-readiness` |
 | Manual, upper half | M1-79 | `EVENT quotes:<symbol>` for SPX, SPY, QQQ and VIX, `QUERY market.history_readiness` every 10 s, `QUERY market.expiries` every 30 s, `QUERY market.chain` and `QUERY market.bars` every 2 s, `QUERY market.context` every 5 s | Nothing on its own: `GET /api/manual` still feeds the ticket and the lower half (M1-80) |
+| Dashboard | M1-76 | `QUERY dashboard.summary` every 5 s, `QUERY market.history_readiness` every 10 s, `EVENT topic.risk`, `topic.trades` and `topic.studio` with one call, `QUERY trades.list` and `QUERY studio.definitions` when those two have news, `EVENT topic.health` and `topic.latency` while Diagnostics is open; the safety state and the mode from the top bar's `topic.safety` and `topic.mode` | `GET /api/health/full`, `WS /ws/health/full`, `GET /api/health/pipeline`, `GET /api/health/option-readiness`, the three flow calls, `GET /api/config/instruments`, `GET /api/portfolio`, and for this page `GET /api/system/app-version`, `GET /api/positions`, `GET /api/wealth` and `GET /api/studio/definitions` |
 
 ## Totals
 
@@ -151,4 +152,4 @@ The UI as built has no call for these. Each arrives with the screen work of its 
 `recorder.status`, `player.sessions`, `player.control`, `alerts.inbox`, `alerts.ack`,
 `alerts.deliveries`, `health.invariants`, `health.latency`, `doctor.run`, `doctor.report`,
 `backups.create`, `backups.list`, `backups.restore`, `support.create_bundle`, `updates.status`,
-`updates.apply`, and the topics `events`, `alerts`, `latency`, `research` and `player`.
+`updates.apply`, and the topics `events`, `alerts`, `research` and `player`.
