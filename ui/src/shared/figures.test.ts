@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { amountSign, amountText, priceNumber, priceWritten, profitText, toneOfSign, venueName, winText } from './figures'
+import type { Venue } from '@/contract/types'
+import { amountSign, brokerConnected, amountText, priceNumber, priceWritten, profitText, toneOfSign, venueName, winText } from './figures'
 
 const usd = (amount: string) => ({ amount, currency: 'USD' })
 
@@ -28,5 +29,12 @@ describe('the figures of the engine', () => {
     expect(profitText(null)).toBe('—')
     expect(profitText({ profit_factor: null, avg_win: usd('1'), avg_loss: usd('-1') })).toBe('—')
     expect(venueName('tastytrade')).toBe('Tastytrade')
+  })
+  it('is connected when a broker is, and never because of the simulator', () => {
+    const venue = (id: Venue['id'], state: Venue['state']): Venue => ({ id, state, accounts: [] })
+    expect(brokerConnected([])).toBe(false)
+    expect(brokerConnected([venue('sim', 'READY')])).toBe(false)
+    expect(brokerConnected([venue('ibkr', null), venue('tastytrade', 'READY')])).toBe(true)
+    expect(brokerConnected([venue('ibkr', 'DOWN'), venue('sim', 'READY')])).toBe(false)
   })
 })

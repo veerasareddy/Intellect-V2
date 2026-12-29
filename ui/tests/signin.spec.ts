@@ -17,9 +17,9 @@ const signIn = async (page: Page) => {
 const openBackups = async (page: Page) => {
   await expect(pages(page)).toBeVisible() // the welcome ends on the Dashboard; only then go on
   await page.goto('/#config')
-  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /System & profile/ }).click()
-  await page.getByRole('button', { name: /^Advanced/ }).click()
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /^Updates & Backups/ }).click()
 }
+const backups = (page: Page) => page.getByLabel('Backups kept', { exact: true })
 /** Every word the page holds, in the page itself, its address and what the browser keeps. */
 const everything = (page: Page) => page.evaluate(() => [document.body.innerText, window.location.href,
   JSON.stringify(window.localStorage), JSON.stringify(window.sessionStorage),
@@ -106,7 +106,7 @@ test('after a sign-out the next sign-in subscribes anew, and a change of a setti
   await page.goto('/')
   await signIn(page)
   await openBackups(page)
-  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await expect(backups(page)).toHaveValue('14')
   await page.goto('/#dashboard')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByText('Type your password, then press Sign In.')).toBeVisible()
@@ -114,11 +114,11 @@ test('after a sign-out the next sign-in subscribes anew, and a change of a setti
   await expect(page.getByText('The app is locked.')).toHaveCount(0)
   await signIn(page)
   await openBackups(page)
-  await page.getByLabel('Backups kept').fill('15')
+  await backups(page).fill('15')
   await page.getByRole('button', { name: /^Review & save/ }).click()
   await page.getByRole('dialog', { name: 'Review & save' }).getByRole('button', { name: 'Save and apply' }).click()
-  await expect(page.getByText('Backups kept: 15 was saved by the engine (its version 2).')).toBeVisible()
-  await expect(page.getByText('The engine holds 15.')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Applied changes' })).toContainText('Saved as version 2')
+  await expect(backups(page)).toHaveValue('15')
   expect(subscriptions).toBe(2)
   expect(ended).toBe(1)
 })
@@ -128,9 +128,8 @@ test('a call that finds the session over brings the sign-in card, with the engin
   await page.goto('/')
   await signIn(page)
   await openBackups(page)
-  await page.getByLabel('Backups kept').fill('15')
+  await backups(page).fill('15')
   await page.getByRole('button', { name: /^Review & save/ }).click()
-  await page.getByRole('dialog', { name: 'Review & save' }).getByRole('button', { name: 'Save and apply' }).click()
   await expect(page.getByText('The app is locked. Sign in to go on')).toBeVisible()
   await expect(pages(page)).toHaveCount(0)
   await expect(page.getByText(/[Ss]top|[Ee]xit|[Ww]atch/)).toHaveCount(0) // nothing that sounds like a promise about stops

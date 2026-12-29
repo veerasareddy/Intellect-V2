@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { onLocked, type Transport } from './bridge'
-import { configEngine } from './configEngine'
+import { configEngine } from './config/engine'
 
 const STEP = z.union([
   z.strictObject({ page: z.strictObject({ command: z.string(), args: z.record(z.string(), z.unknown()) }), answer: z.unknown() }),

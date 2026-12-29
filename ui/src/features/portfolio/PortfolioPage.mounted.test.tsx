@@ -162,6 +162,12 @@ describe('Portfolio on the engine', () => {
     expect(region('Tastytrade')).not.toContain('25,000')
     expect(text()).toContain('Broker Connected')
   })
+  it('does not call the simulator a connected broker', async () => {
+    h.answers.venues_list = { venues: [{ id: 'ibkr', state: 'DOWN', accounts: [] }, { id: 'sim', state: 'READY', accounts: [] }] }
+    await open()
+    expect(text()).toContain('Broker Offline')
+    expect(text()).not.toContain('Broker Connected')
+  })
   it('says no broker is connected, that automated entries are in Dry Run, and keeps Spreads to one line without figures', async () => {
     await open()
     expect(text()).toContain('Broker Offline')

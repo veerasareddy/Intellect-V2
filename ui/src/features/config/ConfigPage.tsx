@@ -1,143 +1,115 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { fetchBundle, restoreVersion, type Applied, type Edits, type Settings } from '@/data/settings'
+import type { Edits } from '@/data/config/fields'
+import { ALERTS, CONNECTIONS, SIGN_IN, type Settings } from '@/data/config/view'
 import { Chip } from '@/shared/Chip'
 import { CommandBanner } from '@/shared/CommandBanner'
-import { ConfirmDialog } from '@/shared/ConfirmDialog'
 import { downloadText } from '@/shared/download'
-import { etDateTime } from '@/shared/etTime'
-import { failureText } from '@/shared/failureText'
 import { PageHeader } from '@/shared/PageHeader'
 import { useShell } from '@/shared/shell'
 import { AlertsPanel } from './alerts/AlertsPanel'
 import { Connections } from './connect/Connections'
 import { countBySection } from './logic/edits'
+import { namesOf } from './logic/names'
+import { typedProblems } from './logic/problems'
+import type { Prepared } from './logic/prepare'
+import { receiptOf, type Receipt } from './logic/receipt'
 import { search } from './logic/search'
+import type { Settled } from './logic/settle'
+import type { Config } from './logic/store'
+import type { ConfigState, Step } from './logic/state'
 import { AppliedReceipt } from './parts/AppliedReceipt'
-import { EngineNotice } from './parts/EngineNotice'
-import { EngineRowContext } from './parts/engineRow'
+import { ChangeDialog } from './parts/ChangeDialog'
 import { HistoryDialog } from './parts/HistoryDialog'
 import { ImportDialog } from './parts/ImportDialog'
 import { Nav } from './parts/Nav'
 import { Results } from './parts/Results'
-import { ReviewDialog } from './parts/ReviewDialog'
 import { SectionView } from './parts/SectionView'
+import { Toolbar, type Dialog } from './parts/Toolbar'
+import { WaitingList } from './parts/WaitingList'
+import { SignIn } from './signin/SignIn'
 import { Studio } from './studio/Studio'
-import { useKeep } from './useKeep'
-import { useSettings } from './useSettings'
+import { useConfig } from './useConfig'
 import styles from './ConfigPage.module.css'
-type Dialog = 'review' | 'history' | 'import' | null
 interface Banner { readonly kind: 'ok' | 'error'; readonly text: string }
-const openTrades = (v: readonly number[]): string => (v.length === 0 ? 'none open' : v.length === 1 ? `v${String(v[0])}` : `v${String(v[0])}–v${String(v[v.length - 1])}`)
-function Status({ s, unsaved }: { s: Settings; unsaved: number }) {
-  const v = s.versions
-  return (
-    <div className={styles.chips}>
-      <Chip tone="neutral">Saved v{v.saved} · {etDateTime(v.saved_at)}</Chip>
-      <Chip tone={s.restart_pending.length === 0 ? 'live' : 'warn'}>{s.restart_pending.length === 0 ? `In force v${String(v.effective)}` : `${String(s.restart_pending.length)} wait for a restart`}</Chip>
-      <Chip tone="neutral">Open trades: {openTrades(v.open_trades)}</Chip>
-      <Chip tone={unsaved === 0 ? 'neutral' : 'warn'}>{unsaved === 0 ? 'No unsaved edits' : `${String(unsaved)} unsaved ${unsaved === 1 ? 'edit' : 'edits'}`}</Chip>
-    </div>
-  )
+type Make = (() => Promise<Step<Prepared>>) | null
+interface BodyProps { readonly config: Config | null; readonly state: ConfigState; readonly s: Settings }
+/** Why nothing can be saved now; null where something can. Nothing is saved from values that may be old (CR-125). */
+function frozen(config: Config | null, state: ConfigState, s: Settings): string | null {
+  if (config === null) return 'The settings are read from the engine of the app. This window has none.'
+  if (s.version === null) return 'The settings have not been read yet.'
+  if (state.lost !== null) return `The values on this page may be old: ${state.lost} Nothing is saved until the page is in step again.`
+  if (state.unread !== null) return `The settings could not be read again: ${state.unread} Nothing is saved from values that may be old.`
+  return state.played === true ? 'A played day is loaded. Its settings are shown and cannot be changed (SESSION_LOADED).' : null
 }
-interface ToolbarProps { readonly s: Settings; readonly unsaved: number; readonly query: string; readonly onQuery: (q: string) => void; readonly onDialog: (d: Dialog) => void; readonly onExport: () => void }
-/** The bar above the sections: the versions in force, search, History, Export, Import, and the one Review & save. */
-function Toolbar({ s, unsaved, query, onQuery, onDialog, onExport }: ToolbarProps) {
-  return (
-    <div className={styles.bar}>
-      <Status s={s} unsaved={unsaved} />
-      <input className={styles.search} type="search" placeholder="Search all settings…" aria-label="Search settings" value={query} onChange={(e) => { onQuery(e.target.value) }} />
-      <button type="button" className={styles.tool} onClick={() => { onDialog('history') }}>History</button>
-      <button type="button" className={styles.tool} onClick={onExport}>Export</button>
-      <button type="button" className={styles.tool} onClick={() => { onDialog('import') }}>Import</button>
-      <button type="button" className={styles.save} disabled={unsaved === 0} onClick={() => { onDialog('review') }}>Review & save{unsaved === 0 ? '' : ` (${String(unsaved)})`}</button>
-    </div>
-  )
+/** What a section shows: the alert routing, the broker and message cards, the sign-in, or its settings. */
+function Main({ at, s, edits, problems, onEdit, notice }: { at: string; s: Settings; edits: Edits; problems: Readonly<Record<string, string>>; onEdit: (e: Edits) => void; notice: (kind: 'ok' | 'error', text: string) => void }) {
+  if (at === 'studio') return <Studio />
+  const current = s.groups.flatMap((g) => g.sections).find((x) => x.key === at)
+  if (current === undefined) return null
+  const extra: ReactNode = at === ALERTS ? <AlertsPanel /> : at === CONNECTIONS ? <Connections onNotice={notice} /> : at === SIGN_IN ? <SignIn /> : undefined
+  return <SectionView key={current.key} section={current} fields={s.fields.filter((f) => f.section === current.key)} edits={edits} problems={problems} onEdit={onEdit} extra={extra} />
 }
-/** What a section shows above its settings: the alert routing, or the broker and message cards. */
-function extraFor(key: string, notice: (kind: 'ok' | 'error', text: string) => void): ReactNode {
-  return key === 'alerts' ? <AlertsPanel /> : key === 'connections' ? <Connections onNotice={notice} /> : undefined
-}
-/** Saves the bundle of the page's settings as a file, and says what happened. */
-function exportBundle(notice: (kind: 'ok' | 'error', text: string) => void, aside: string): void {
-  void fetchBundle().then((r) => {
-    if (!r.ok) { notice('error', `Export: ${failureText(r.failure)}`); return }
-    downloadText(`intellect-config-v${String(r.data.config_version)}.json`, JSON.stringify(r.data, null, 2), 'application/json')
-    notice('ok', `Exported version ${String(r.data.config_version)} with its checksum ${r.data.checksum}.${aside}`)
-  })
-}
-/** What an import says: how much of the bundle became edits, and what did not. */
-function imported(changes: Edits, skipped: number, aside: string): Banner {
-  return { kind: 'ok', text: `Read ${String(Object.keys(changes).length)} changes from the bundle${skipped === 0 ? '' : `, skipped ${String(skipped)} that cannot be applied here`}. Review & save to apply them.${aside}` }
-}
-function Body({ s: given, reload }: { s: Settings; reload: () => void }) {
-  const [edits, setEdits] = useState<Edits>({})
-  const [problems, setProblems] = useState<Readonly<Record<string, string>>>({})
-  const engine = useKeep(given, edits, setEdits)
-  const s = engine.s
-  const shown = engine.problems(problems)
+function Body({ config, state, s }: BodyProps) {
+  const [serverProblems, setServerProblems] = useState<Readonly<Record<string, string>>>({})
   const wanted = useShell().params.get('section')
   const [section, setSection] = useState(() => { const all = s.groups.flatMap((g) => g.sections); return wanted === 'studio' ? 'studio' : (all.find((x) => x.key === wanted)?.key ?? all[0]?.key ?? '') })
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<Dialog>(null)
-  const [restoring, setRestoring] = useState<number | null>(null)
+  const [make, setMake] = useState<Make>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
-  const [applied, setApplied] = useState<{ readonly receipt: Applied; readonly without: string | null } | null>(null)
-  const sections = useMemo(() => s.groups.flatMap((g) => g.sections), [s.groups])
-  const unsaved = Object.keys(edits).length
-  const matches = useMemo(() => search(s.fields, query, (k) => sections.find((x) => x.key === k)?.label ?? k), [s.fields, query, sections])
-  const edit = (next: Edits): void => { engine.typing(next); setEdits(next); setProblems((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id in next))) }
-  /** The review is done: what the page saved has its receipt, and the engine's part goes to the engine. */
-  const saved = (receipt: Applied | null): void => {
-    const without = engine.change?.label ?? null
-    setEdits(engine.send()); setProblems({}); setDialog(null); setBanner(null)
-    setApplied(receipt && { receipt, without })
-    if (receipt) reload()
-  }
+  const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const names = useMemo(() => namesOf(state.schema), [state.schema])
+  const edits = state.edits
+  const problems = { ...serverProblems, ...typedProblems(edits, state.schema) }
+  const matches = useMemo(() => search(s.fields, query, (k) => s.groups.flatMap((g) => g.sections).find((x) => x.key === k)?.label ?? k), [s.fields, s.groups, query])
   const notice = (kind: 'ok' | 'error', text: string): void => { setBanner({ kind, text }) }
-  const current = sections.find((x) => x.key === section) ?? sections[0]
-  const restore = (): void => {
-    if (restoring === null) return
-    const v = restoring
-    void restoreVersion(v).then((r) => {
-      setRestoring(null)
-      if (r.ok) { setDialog(null); notice('ok', `Version ${String(v)} was put back as the new version ${String(r.data.version)}. Your unsaved edits are still here.${engine.aside(`${engine.label} was not changed.`)}`); reload() } else notice('error', `Restore: ${failureText(r.failure)}`)
+  const edit = (next: Edits): void => { config?.setEdits(next); setServerProblems((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id in next))) }
+  const why = frozen(config, state, s)
+  const saved = (prepared: Prepared, settled: Extract<Settled, { kind: 'applied' }>): void => {
+    if (prepared.kind === 'edits') config?.setEdits({})
+    setServerProblems({}); setMake(null); setBanner(null)
+    setReceipt(receiptOf(prepared.checked, settled.version, settled.waiting))
+  }
+  const doExport = (): void => {
+    void config?.exported().then((r) => {
+      if (!r.ok) { notice('error', `Export: ${r.text}`); return }
+      downloadText(`intellect-config-v${String(r.data.version ?? 0)}.json`, r.data.text, 'application/json')
+      notice('ok', `Exported version ${String(r.data.version ?? '—')} with its checksum.`)
     })
   }
+  const unsaved = Object.keys(edits).length
   return (
     <div className={styles.body}>
       <CommandBanner banner={banner} onClose={() => { setBanner(null) }} />
-      {applied ? <AppliedReceipt applied={applied.receipt} without={applied.without} onClose={() => { setApplied(null) }} /> : null}
-      <EngineNotice label={engine.label} value={engine.value} save={engine.save} onClose={engine.dismiss} />
-      <Toolbar s={s} unsaved={unsaved} query={query} onQuery={setQuery} onDialog={setDialog} onExport={() => { exportBundle(notice, engine.aside(`Its value for ${engine.label} is not the engine’s.`)) }} />
+      {receipt ? <AppliedReceipt receipt={receipt} label={names.label} onClose={() => { setReceipt(null) }} /> : null}
+      {why === null ? null : <p className={styles.loading} role="status">{why}</p>}
+      <WaitingList waiting={s.waiting} />
+      <Toolbar s={s} unsaved={unsaved} query={query} onQuery={setQuery} onDialog={setDialog} onExport={config === null || state.played === true ? null : doExport} onReview={() => { if (config) setMake(() => () => config.edits(edits)) }} why={why} />
       <div className={styles.layout}>
         <Nav groups={s.groups} current={section} pending={countBySection(edits, s.fields)} onPick={(k) => { setSection(k); setQuery('') }} />
         <main className={styles.main}>
-          <EngineRowContext.Provider value={engine.row}>
-            {query.trim() !== '' ? <Results query={query.trim()} matches={matches} groups={s.groups} edits={edits} problems={shown} onEdit={edit} onOpen={(k) => { setSection(k); setQuery('') }} />
-              : section === 'studio' ? <Studio />
-              : current ? <SectionView key={current.key} section={current} fields={s.fields.filter((f) => f.section === current.key)} edits={edits} problems={shown} onEdit={edit} extra={extraFor(current.key, notice)} /> : null}
-          </EngineRowContext.Provider>
+          {query.trim() !== '' ? <Results query={query.trim()} matches={matches} groups={s.groups} edits={edits} problems={problems} onEdit={edit} onOpen={(k) => { setSection(k); setQuery('') }} />
+            : <Main at={section} s={s} edits={edits} problems={problems} onEdit={edit} notice={notice} />}
         </main>
       </div>
-      <ReviewDialog open={dialog === 'review'} edits={engine.others} engine={engine.change} onClose={(p) => { setProblems(p); setDialog(null) }} onSaved={saved} />
-      <HistoryDialog open={dialog === 'history'} version={s.versions.saved} aside={engine.aside(`Changes of ${engine.label} are not listed here.`)} onClose={() => { setDialog(null) }} onRestore={setRestoring} />
-      <ImportDialog open={dialog === 'import'} onClose={() => { setDialog(null) }} onRead={(changes, skipped) => { const taken = engine.taken(changes); setEdits({ ...edits, ...taken }); setDialog(null); setBanner(imported(taken, skipped.length, engine.aside(`${engine.label} is not taken from a bundle.`))) }} />
-      <ConfirmDialog open={restoring !== null} title={`Restore version ${String(restoring ?? '')}?`} confirmLabel="Restore" message={`Its settings are saved as a new version. Version ${String(restoring ?? '')} itself is never edited, and trades already open keep the settings they entered under.`} onConfirm={restore} onCancel={() => { setRestoring(null) }} />
+      <ChangeDialog make={make} names={names} convert={(typed) => config?.valuesOf(typed) ?? {}} onClose={(p) => { setServerProblems(p); setMake(null) }} onSaved={saved} />
+      <HistoryDialog open={dialog === 'history'} version={s.version} names={names} read={config?.versions ?? null} onClose={() => { setDialog(null) }} onRestore={(v) => { setDialog(null); if (config) setMake(() => () => config.rollback(v)) }} />
+      <ImportDialog open={dialog === 'import'} onClose={() => { setDialog(null) }} onRead={(text) => { setDialog(null); if (config) setMake(() => () => config.bundle(text)) }} />
     </div>
   )
 }
-/** The Configuration Console: every setting by section with its name, what it does, its limits and when it takes effect, one Review & save, history and restore, export and import. */
+/** The Configuration Console: every setting of the manifest by section with its name, what it does, its limits and when it takes effect, one Review & save, history and restore, export and import. */
 export function ConfigPage() {
-  const { feed, reload } = useSettings()
-  const ready = feed.state === 'ready' ? feed : null
+  const { config, state, settings } = useConfig()
+  const reading = config !== null && settings.version === null
   return (
     <div className={styles.page}>
-      <PageHeader title="Configuration Console" subtitle={ready ? `Editing ${ready.value.environment} · every section saves together` : 'Connecting…'}>
-        {ready ? <Chip tone={ready.stale ? 'warn' : 'live'}>{ready.stale ? 'Settings STALE' : 'Settings LIVE'}</Chip> : null}
+      <PageHeader title="Configuration Console" subtitle="Every section saves together as one version">
+        {config !== null && settings.version !== null ? <Chip tone={state.lost === null ? 'live' : 'warn'}>{state.lost === null ? 'Settings LIVE' : 'Settings STALE'}</Chip> : null}
       </PageHeader>
-      {feed.state === 'failed' ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The settings could not be loaded. The page tries again every few seconds. Nothing on this screen is a guess.</div> : null}
-      {feed.state === 'loading' ? <p className={styles.loading} role="status">Loading the settings…</p> : null}
-      {ready ? <Body s={ready.value} reload={reload} /> : null}
+      {reading && state.unread !== null ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The settings could not be read: {state.unread} <button type="button" className={styles.tool} onClick={() => { config.refresh() }}>Try again</button></div> : null}
+      {reading && state.unread === null ? <p className={styles.loading} role="status">Loading the settings…</p> : null}
+      {reading ? null : <Body config={config} state={state} s={settings} />}
     </div>
   )
 }

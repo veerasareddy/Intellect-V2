@@ -35,9 +35,12 @@ const SECRETS: readonly string[] = ['password', 'password_again', 'recovery_code
 const hidden = (value: unknown, keys: readonly string[], word: string): unknown =>
   isObject(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, keys.includes(key) ? word : inner])) : value
 
+/** The same at any depth, for a secret that stands in a part of the body (`reauth.password`). */
+const hiddenDeep = (value: unknown): unknown =>
+  (isObject(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, SECRETS.includes(key) ? 'not stored' : hiddenDeep(inner)])) : value)
 function masked(request: unknown): unknown {
   const outer = hidden(request, PAGE_MADE, 'made by the page')
-  return isObject(outer) && isObject(outer.body) ? { ...outer, body: hidden(outer.body, SECRETS, 'not stored') } : outer
+  return isObject(outer) && isObject(outer.body) ? { ...outer, body: hiddenDeep(outer.body) } : outer
 }
 
 function refuse(why: string): never {
