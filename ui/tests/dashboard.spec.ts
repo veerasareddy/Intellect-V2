@@ -15,8 +15,10 @@ test.describe('the Dashboard on the engine', () => {
   })
   test('says the safety state the engine says, and what is open without protection', async ({ page }) => {
     const safety = page.getByRole('region', { name: 'Is it safe to trade' })
-    await expect(safety.getByRole('status')).toHaveText('NORMAL')
-    await expect(safety).toContainText('No block stands. Automated entries may be made.')
+    await expect(safety.getByRole('status')).toHaveText('DEGRADED')
+    // No feed of SPY and QQQ is in the sample day, so each has the block of its feed (16 §7).
+    const down = (symbol: string) => `${symbol} The market data of ${symbol} is not live: it is DOWN. So no new trade is made on it. Stops and exits go on. This is the rule working. Nothing to do: entries go on when the data is live again. If it lasts, look at the connection in Config, Brokers & Routing FEED_STALE`
+    await expect(safety.getByRole('list', { name: 'What holds up new entries' }).getByRole('listitem')).toHaveText([down('SPY'), down('QQQ')])
     await expect(safety).toContainText('No position is open.')
   })
   test('names what an entry needs, light by light, in the engine’s words (REQ-UI-011)', async ({ page }) => {

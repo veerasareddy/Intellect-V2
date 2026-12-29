@@ -343,6 +343,8 @@ const RECORDINGS: [(&str, Before, Script); 31] = [
         engine.send_all(&SAFETY);
         engine.plays_the_trade();
         engine.send_all(&DASHBOARD);
+        // A trade of Recent trades opens its story.
+        engine.tells_the_story();
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {
