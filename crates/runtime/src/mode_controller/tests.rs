@@ -7,8 +7,10 @@ mod table;
 
 use super::*;
 use crate::config_authority::InForce;
+use intellect_core::enums::FeedQuality;
 use intellect_core::event::{Record, Stream};
 use intellect_core::id::{EventId, InstallId, SeededIds};
+use intellect_core::scope::InstrumentId;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::ManualRoute;
 use serde_json::{Value, from_value, json, to_value};
@@ -31,6 +33,10 @@ const QUIET: Duration = Duration::from_millis(200);
 const LIVE: Environment = Environment::Live;
 const PAPER: Environment = Environment::Paper;
 
+/// SPX, SPY and QQQ, each with this feed.
+fn feeds(feed: FeedQuality) -> [(InstrumentId, FeedQuality); 3] {
+    [InstrumentId::Spx, InstrumentId::Spy, InstrumentId::Qqq].map(|it| (it, feed))
+}
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(DataDir);
 
@@ -72,8 +78,11 @@ impl Temp {
             Registry::shipped().unwrap(),
             false,
         );
+        let modes = modes.unwrap();
+        // Every feed is live, unless a test says otherwise.
+        modes.feeds(feeds(FeedQuality::Live));
         Run {
-            modes: modes.unwrap(),
+            modes,
             journal,
             clock,
             session,
@@ -887,6 +896,8 @@ fn t_api_144_145_each_topic_tells_its_own_changes_once() {
         (&json!("safety"), &json!("snapshot"))
     );
     assert_eq!(first["data"], run.safety());
+    // The feeds that the start of this test sets are a change of its own.
+    let seq = first["seq"].as_u64().unwrap();
 
     accepted(run.dry_run(1, PAPER, true, false), 1);
     let told = message(&mode.messages);
@@ -896,7 +907,7 @@ fn t_api_144_145_each_topic_tells_its_own_changes_once() {
     accepted(run.dry_run(2, PAPER, true, false), 2);
     run.modes.halt(HaltCause::EngineHeartbeatAge);
     let told = message(&safety.messages);
-    assert_eq!((&told["kind"], &told["seq"]), (&json!("delta"), &json!(1)));
+    assert_eq!((&told["kind"], &told["seq"]), (&json!("delta"), &json!(seq + 1)));
     assert_eq!(told["data"], run.safety());
     run.modes.healthy(HaltCause::EngineHeartbeatAge);
     assert_eq!(message(&safety.messages)["data"], run.safety());

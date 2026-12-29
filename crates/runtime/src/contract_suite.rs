@@ -1365,13 +1365,20 @@ fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
     })
 }
 
-/// The safety state while these block the whole platform.
+/// The safety state while these block the whole platform. No feed is live while no day is played,
+/// so the entries on each traded instrument are blocked too (16 §7).
 fn degraded(codes: &[ReasonCode]) -> Value {
     let blocks = codes.iter().map(|code| {
         let message = code.entry().text;
         json!({"scope": "PLATFORM", "reason_code": code.to_string(), "message": message})
     });
-    let blocks: Vec<_> = blocks.collect();
+    let feeds = ["SPX", "SPY", "QQQ"].map(|key| {
+        let message = ReasonCode::FeedStale.entry().text;
+        let message = message.replace("{instrument}", key).replace("{feed}", "DOWN");
+        let code = ReasonCode::FeedStale.to_string();
+        json!({"scope": "INSTRUMENT", "key": key, "reason_code": code, "message": message})
+    });
+    let blocks: Vec<_> = blocks.chain(feeds).collect();
     json!({"state": "DEGRADED", "blocks": blocks, "halt": null})
 }
 

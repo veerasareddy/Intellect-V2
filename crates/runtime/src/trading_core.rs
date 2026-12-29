@@ -879,7 +879,7 @@ impl Core {
             if market.is_day_over && !self.world.market.is_day_over {
                 self.settle_the_day(&market);
             }
-            self.world.market = market;
+            self.world.sees(market);
         }
         for state in &quotes {
             self.show(state, now)?;

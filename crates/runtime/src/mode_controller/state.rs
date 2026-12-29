@@ -1,12 +1,12 @@
 //! What the ModeController holds: what the durable records say, and the changes that wait.
 
-use super::{failing::Failing, gate::automated_book, stopping::Stopping, text, topics};
-use crate::publisher::Publisher;
-use api::types::system::{
-    Halt, HaltCondition, Mode, PerEnvironment, Safety, SafetyBlock, SafetyScope,
+use super::{
+    blocks::Feeds, failing::Failing, gate::automated_book, stopping::Stopping, text, topics,
 };
+use crate::publisher::Publisher;
+use api::types::system::{Halt, HaltCondition, Mode, PerEnvironment};
 use api::types::text::Word;
-use intellect_core::enums::{Environment, SafetyState};
+use intellect_core::enums::Environment;
 use intellect_core::event::{Event, ModeChanged, Record, Stream};
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey};
 use intellect_core::reason::{Reason, ReasonCode};
@@ -207,6 +207,7 @@ pub(super) struct State {
     pub system_changes: u64,
     /// The sessions of today without the time.
     pub sessions: String,
+    pub feeds: Feeds,
 }
 
 impl State {
@@ -239,6 +240,7 @@ impl State {
             shown_system: (PlatformMode::Reconciling, 0),
             system_changes: 0,
             sessions: String::new(),
+            feeds: Feeds::default(),
         }
     }
 
@@ -484,29 +486,6 @@ impl State {
         }
     }
 
-    pub fn safety_state(&self) -> SafetyState {
-        if !self.effective().halts.is_empty() {
-            SafetyState::Halted
-        } else if self.blocks().is_empty() {
-            SafetyState::Normal
-        } else {
-            SafetyState::Degraded
-        }
-    }
-
-    /// Why no new entry is taken on the whole platform.
-    pub fn blocks(&self) -> Vec<Reason> {
-        let code_if = |blocks: bool, code| blocks.then_some(code);
-        let codes = [
-            code_if(self.effective().kill_switch, ReasonCode::KillSwitch),
-            code_if(self.start != Start::Ready, ReasonCode::PlatformNotReady),
-        ];
-        let mode = self.platform_mode().to_string();
-        let reason = |code| Reason::new(code, [("platform_mode", text(&mode))]);
-        let others = codes.into_iter().flatten().map(reason);
-        self.stopping().into_iter().chain(others).collect()
-    }
-
     pub fn mode(&self) -> Mode {
         let modes = self.effective();
         Mode {
@@ -521,18 +500,6 @@ impl State {
             },
             kill_switch: modes.kill_switch,
             automated_book: Word(automated_book(&modes)),
-        }
-    }
-
-    pub fn safety(&self, registry: &Registry) -> Safety {
-        let blocks = self.blocks().into_iter().map(|reason| SafetyBlock {
-            scope: SafetyScope::Platform,
-            reason: reason.into(),
-        });
-        Safety {
-            state: Word(self.safety_state()),
-            blocks: blocks.collect(),
-            halt: self.shown_halt(registry),
         }
     }
 

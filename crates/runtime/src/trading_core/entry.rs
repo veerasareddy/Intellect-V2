@@ -8,7 +8,7 @@ use intellect_core::contract::{ContractId, TickGrid, VenueContractRef};
 use intellect_core::enums::{Book, WealthPlan};
 use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, IdempotencyKey};
-use intellect_core::market_types::{Quote, Unqualified};
+use intellect_core::market_types::{MarketSnapshot, Quote, Unqualified};
 use intellect_core::num::{Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId};
@@ -318,7 +318,7 @@ impl World {
         terms: &Result<Terms, Reason>,
         now: Now,
     ) -> [Gated; 3] {
-        let mode = self.modes.permits(Action::AutomatedEntry);
+        let mode = self.modes.permits_on(Action::AutomatedEntry, &proposal.contract);
         let quote = self.quote(&proposal.contract, now);
         let quoted = quote.as_ref().ok();
         let quoted = quoted.and_then(|quote| price(proposal.entry.basis, quote));
@@ -370,6 +370,12 @@ impl World {
         }
     }
 
+    /// The newest snapshot of the market. The modes take from it what it says of each feed (16 §7).
+    pub(super) fn sees(&mut self, market: Arc<MarketSnapshot>) {
+        let feeds = market.instruments.iter();
+        self.modes.feeds(feeds.map(|it| (it.instrument, it.feed)));
+        self.market = market;
+    }
     /// The newest quote of a contract, when an entry may be sent on it. One from before a gap is
     /// kept for the exits of what is held, and no entry is decided on it: the newest snapshot has to
     /// show the contract, on a feed that is live.
