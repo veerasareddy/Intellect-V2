@@ -48,8 +48,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
       - run: rustup toolchain install
+      # One run took more than 90 minutes on linux-x64 and windows-x64; a job may take 360.
       - shell: bash
-        timeout-minutes: 90
+        timeout-minutes: 330
         run: >
           INTELLECT_MEASURE_FOLDER="$RUNNER_TEMP/measure-hand-overs"
           cargo test --release --package runtime --features contract-suite,measure --test scenarios

@@ -81,26 +81,22 @@ fn says(way: &Way) -> Vec<String> {
 #[test]
 #[ignore = "it measures, and is started by hand on a quiet computer"]
 fn t_perf_001_002_the_time_to_the_hand_over_of_an_entry_and_of_a_sell() {
-    let mut ways = Vec::new();
+    let (mut ways, mut lines) = (Vec::new(), Vec::new());
     // Five is the shipped limit of trades that are open at once, and 100 the highest one.
     for trades in [1, 5, 50, 100] {
         let (mut entered, mut protected) = (Took::new(), Took::new());
         for seed in 1..=RUNS {
             measured(trades, seed, &mut entered, &mut protected);
         }
-        ways.push(Way {
-            trades,
-            what: "entered",
-            took: entered,
-        });
-        ways.push(Way {
-            trades,
-            what: "protected",
-            took: protected,
-        });
+        for (what, took) in [("entered", entered), ("protected", protected)] {
+            let way = Way { trades, what, took };
+            // At once: a load takes long.
+            let said = says(&way);
+            println!("{}", said.join("\n"));
+            lines.extend(said);
+            ways.push(way);
+        }
     }
-    let lines: Vec<String> = ways.iter().flat_map(says).collect();
-    println!("{}", lines.join("\n"));
     #[cfg(feature = "measure")]
     stored::store(&ways, &lines);
 }
