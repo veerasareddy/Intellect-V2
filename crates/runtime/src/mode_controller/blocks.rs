@@ -16,7 +16,6 @@ const TRADED: [InstrumentId; 3] = [InstrumentId::Spx, InstrumentId::Spy, Instrum
 
 /// The feed of each traded instrument, in the order of `TRADED`, as the newest snapshot of the
 /// market says it. Before the trading core has seen one nothing is known, and that is DOWN.
-#[derive(Clone, Copy)]
 pub(super) struct Feeds([FeedQuality; 3]);
 
 impl Default for Feeds {

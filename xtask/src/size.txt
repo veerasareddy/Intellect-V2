@@ -21,7 +21,6 @@ crates/runtime/src/engine.rs::answer 329
 crates/runtime/src/market_loop.rs 719
 crates/runtime/src/measure.rs 900
 crates/runtime/src/mode_controller.rs 575
-crates/runtime/src/mode_controller/state.rs 478
 crates/runtime/src/owner.rs 673
 crates/runtime/src/trades.rs 915
 crates/runtime/src/trading_core.rs 1030
