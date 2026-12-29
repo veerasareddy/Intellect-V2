@@ -20,6 +20,7 @@
 **Freeze renewed on 2026-12-27 (decision D-78):** with ADR-0057, on what the shields, the settings, the Studio, the served pages and the log of the database found, and with ADR-0058, on what the emergency log, the alerts, the settlement of a replayed day and the served trades found. Their words have the marks "(ADR-0057)" and "(ADR-0058)".
 **Freeze renewed on 2026-12-27 (decision D-80):** with ADR-0059: every line of code and every test earns its place, and a machine checks the size of the Rust files and functions.
 **Freeze renewed on 2026-12-27 (decision D-84):** with ADR-0060, on what the rest of M1 needs: the text of the owner's answers D-81 to D-83 (the proving milestone, the calculated totals of a wealth plan, the hang limit of the journal), the simulator in the list of venues, the default channels of Telegram, the two answers D-85 and D-86 (the rest of a buy is cancelled once the trade is flat, and Rapid's soft stop is off), and the places that the last packages brought up. Its words have the mark "(ADR-0060)".
+**Freeze renewed on 2026-12-28 (decision D-87):** with ADR-0061: a venue whose lookup is `HISTORY_ONLY` has no lookup by id, and an UNKNOWN order there is settled only by the order sync and the execution history. Its words have the mark "(ADR-0061)".
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
