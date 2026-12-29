@@ -12,7 +12,8 @@ M2 is built. No screen, setting, limit or default changes, and no gate before an
 approval moves.
 **Changes what an order means:** no. **Changes who decides:** no. **Changes durability:** no. **No requirement, state,
 transition, reason code, event, crate or setting changes.**
-**Amends:** the M1 task list (R8; P45 and the note under the rounds of §5; M1-90, M1-91, M1-92 and M1-96 in §6; §7; §8; §9;
+**Amends:** the M1 task list (R8; P45 and the note under the rounds of §5; M1-16, M1-30, M1-61, M1-90, M1-91, M1-92 and
+M1-96 in §6; §7; §8; §9;
 §11); 27 (its head, §1 under the table and the marker row "Milestone done", §2 rows M2 and M3); §7 I of the M1b task list;
 `CLAUDE.md` §2; the register (the index row, the due date of D-41, D-88 to D-91) and the head of 00. **Keeps unchanged:**
 every exit criterion of 27 §2, all of 27 §3, the wording of REQ-G-011, REQ-RSH-006, REQ-RSH-007 and REQ-MD-024, 18 and its
@@ -40,8 +41,11 @@ open figures, 31 §6, 32, 33, and every row of ADR-0037 §B.
    and the sign-off M1-97 no longer depend on them. Until they are built the frozen text for an open figure stands (18
    §Open figures): no code, test or draft carries a guess in place of a figure. In M1, on the simulator, the stop ladder
    therefore has no wait for its market sell and no further round, a protective sell in SLOW_RETRY gets no slow try and
-   shows "—" as the time of the next try (13 §3a, ADR-0057), and no check of the age of the Greeks is built. Nothing in M1
-   reaches a broker.
+   shows "—" as the time of the next try (13 §3a, ADR-0057), and no check of the age of the Greeks is built. A ladder held
+   after a second refusal has no release in M1, because T-FSM-279 is its only one: it stays held, with CRITICAL
+   `position.exit_not_closed`, until the session closes or the position is flat. Nothing in M1 reaches a broker. The parts
+   of scenarios 83, 86 and 100 that need none of the four figures stay in M1 with the tasks that build them: of 83 all but
+   the slow tries (M1-30), of 86 the day without a series (M1-16), of 100 all but the ladder between two rounds (M1-61).
 2. **The owner's risk settings are due before the first automated entry on a paper account in M2** (D-89), no longer before
    M1-97. They are D-41, CR-66 and CR-67, and beside them, without a figure, the four limits that the comparison with V1
    found: trades per day, a pause after losing trades, a pause after repeated rejections, a limit per direction. **No agent
@@ -97,8 +101,9 @@ open figures, 31 §6, 32, 33, and every row of ADR-0037 §B.
 ## Consequences
 - **The M2 list holds M1-90 to M1-92** with their rows, figures and tests, among the tasks that come before the first order
   on a paper account, and the search of M1-36 is run again with them. M1-93 and M1-94 go with them if unanswered.
-- **The sign-off of M1** waits for no figure: the full run M1-96 runs every scenario of §9 that M1 builds, and scenarios
-  82, 83, 86 and 100 move to the column of later milestones.
+- **The sign-off of M1** waits for no figure: the full run M1-96 runs every scenario of §9 that M1 builds. Scenario 82,
+  the slow tries of 83, the old Greeks of 86 and the ladder between two rounds of 100 move to the column of later
+  milestones; the rest of 83, 86 and 100 stays in M1.
 - **Two lists are open at once:** M2's and M3's. One implementer per module stays (`CLAUDE.md` §4). Both lists touch
   `runtime`; each package changes only the files its tasks name, and when packages of both lists change one file, the
   second to merge joins them, as rule 7 of the M1 list says.
@@ -121,15 +126,20 @@ open figures, 31 §6, 32, 33, and every row of ADR-0037 §B.
 - R8. *Old:* "You confirm them before M1 ends (D-41, CR-66, CR-67)." *New:* "You confirm them before the first automated
   entry on a paper account in M2 (D-41, CR-66, CR-67; D-89, ADR-0062)."
 - §5, P45, column Needs. *Old:* "All before it; P47 with M1-92 only". *New:* "All before it except P46, P47 and P48
-  (ADR-0062)". Under the rounds, a note: P46 is not built in M1 and P47 holds M1-94 alone.
+  (ADR-0062)". Under the rounds, a note: P46 is not built in M1, P47 holds M1-94 alone, and the counts and rounds below
+  are those of the list as approved, P46 included.
 - §6, M1-90, M1-91 and M1-92 begin with "**On the M2 list (D-88, ADR-0062),** built there before any order is sent to a
-  paper account." M1-96, column Needs. *Old:* "Every task except M1-67, M1-93, M1-94 and M1-97". *New:* "Every task except
+  paper account." Their scenarios name only the parts that need their figures: scenario 82 and of 100 the ladder between
+  two rounds (M1-90), of 83 the try every `protection.slow_retry_s` (M1-91), of 86 the old Greeks (M1-92). M1-16, M1-30
+  and M1-61 take the rest of 86, 83 and 100, marked "(ADR-0062)". M1-96, column Needs. *Old:* "Every task except M1-67, M1-93, M1-94 and M1-97". *New:* "Every task except
   M1-67, M1-90 to M1-94 and M1-97 (ADR-0062)".
 - §7, the rows of the three figures of the ladder and protection, of the age of the Greeks and of the risk settings, and the
-  first two sentences under the table, as decisions 1 and 2 say.
-- §8, a new point: the four rules of M1-90 to M1-92 with their scenarios and rows go to the M2 list.
-- §9: T-FSM-258 but for its part "at once", 262 and 304 (Protection), T-FSM-279, 284 and 287 (Stop ladder) and scenarios 82,
-  83, 86 and 100 move to the column of later milestones, marked "(M2, ADR-0062)".
+  first two sentences under the table, as decisions 1 and 2 say, with the scenarios split as above.
+- §8, a new point: the four rules of M1-90 to M1-92 with their parts of the scenarios and their rows go to the M2 list, and
+  a ladder held after a second refusal stays held in M1.
+- §9: T-FSM-258 but for its part "at once", 262 and 304 (Protection), T-FSM-279, 284 and 287 (Stop ladder), scenario 82,
+  the slow tries of 83, the old Greeks of 86 and the ladder between two rounds of 100 move to the column of later
+  milestones, marked "(M2, ADR-0062)"; the rest of 83 goes to M1-30, of 86 to M1-16 and of 100 to M1-61.
 - §11, the risk of the measured figures: they no longer hold up the sign-off.
 **27.**
 - Head, the last two sentences. *Old:* "atomic tasks are written for the next milestone only, in `docs/proposals/`, and
@@ -160,5 +170,5 @@ needs and once for the rest; no run and no task is added.
   milestone, or of M3's list while M3 runs beside M2 (ADR-0062), in that list's order.**"
 - The sentence on the freeze names this renewal (D-91).
 **The register.** The due date of D-41 becomes "before the first automated entry on a paper account in M2 (D-89)". The
-dates "before M1 ends" and "M1 exit" for D-41, CR-66 and CR-67 in the comparison register (§7, §14) read this way; that
-accepted document is not edited.
+dates "before M1 ends" and "M1 exit" for D-41, CR-66 and CR-67 in the comparison register (§7, §14) and in Part C of the
+decision sheet of 2026-12-24 read this way; those accepted documents are not edited.
