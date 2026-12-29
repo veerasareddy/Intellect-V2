@@ -1,4 +1,4 @@
-import type { Edits, Scalar, SettingField } from '@/data/settings'
+import type { Edits, Scalar, SettingField } from '@/data/config/fields'
 import { currentOf, isEdited, setEdit } from '../logic/edits'
 import type { Row, Table } from '../logic/sections'
 import { Control } from './Control'

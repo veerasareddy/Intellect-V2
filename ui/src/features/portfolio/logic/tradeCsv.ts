@@ -1,6 +1,7 @@
 import type { Trade } from '@/contract/types'
 import { toCsv } from '@/shared/csv'
-import { brokerText, contractText } from './tradeWords'
+import { contractText } from '@/shared/figures'
+import { brokerText } from './tradeWords'
 
 const HEADER = ['trade_id', 'contract', 'strategy', 'direction', 'qty', 'entry_price', 'exit_price', 'net', 'currency', 'return_on_premium', 'entered_at', 'closed_at', 'hold_seconds', 'broker', 'exit_reason', 'receipt_status', 'book'] as const
 

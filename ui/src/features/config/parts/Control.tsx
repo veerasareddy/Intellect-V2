@@ -1,4 +1,4 @@
-import type { Scalar, SettingField } from '@/data/settings'
+import type { Scalar, SettingField } from '@/data/config/fields'
 import styles from './Control.module.css'
 interface Props { readonly f: SettingField; readonly value: Scalar; readonly invalid: boolean; readonly compact?: boolean; readonly disabled?: boolean; readonly onChange: (v: Scalar) => void }
 const name = (f: SettingField): string => (f.item_label === null || f.label.includes(f.item_label) ? f.label : `${f.label} (${f.item_label})`)

@@ -1,45 +1,7 @@
-// The Config page: every setting with its value and limits, checking and applying a change as one, the version history, restore, and
-// the export and import bundle. A value the engine did not give is not shown as zero.
+// The alert routing and the broker and message cards of the Config page: the calls that the engine does not serve yet
+// (M1-84 and M1-116 move them).
 import { z } from 'zod'
 import { getJson, postJson, type ApiResult } from './http'
-const scalar = z.union([z.string(), z.boolean()])
-const field = z.object({
-  id: z.string(), template: z.string(), section: z.string(), item: z.string().nullable(), item_label: z.string().nullable(), item_kind: z.string().nullable(), label: z.string(), help: z.string(), row_label: z.string(), kind: z.enum(['toggle', 'number', 'select', 'time', 'text']),
-  unit: z.string(), basic: z.boolean(), value: scalar, default: scalar, default_text: z.string(), min: z.string().nullable(), max: z.string().nullable(), range: z.string(), options: z.array(z.object({ value: z.string(), label: z.string() })).nullable(),
-  activation: z.string(), activation_text: z.string(), req: z.string(),
-})
-const settings = z.object({
-  generated_at: z.string(), environment: z.string(),
-  versions: z.object({ saved: z.number(), effective: z.number(), open_trades: z.array(z.number()), saved_at: z.string() }),
-  restart_pending: z.array(z.object({ id: z.string(), label: z.string(), item_label: z.string().nullable() })),
-  groups: z.array(z.object({ key: z.string(), label: z.string(), sections: z.array(z.object({ key: z.string(), label: z.string(), icon: z.string(), summary: z.string(), total: z.number() })) })),
-  fields: z.array(field),
-})
-const change = z.object({ id: z.string(), label: z.string(), item_label: z.string().nullable(), section: z.string(), from: scalar, to: scalar, activation_text: z.string() })
-const review = z.object({ can_apply: z.boolean(), rows: z.array(change.extend({ error: z.string().nullable() })), effects: z.record(z.string(), z.number()) })
-const applied = z.object({
-  version: z.number(), changed: z.number().optional(), at: z.string().optional(),
-  applied: z.array(z.object({ id: z.string(), label: z.string(), item_label: z.string().nullable(), state: z.enum(['IN_FORCE', 'NEXT_TRADE', 'WHEN_FLAT', 'AFTER_RESTART', 'SAVED_ONLY']), text: z.string() })).optional(),
-})
-export type Applied = z.infer<typeof applied>
-const history = z.object({ versions: z.array(z.object({ version: z.number(), saved_at: z.string(), note: z.string(), changes: z.number(), current: z.boolean(), changed: z.array(change) })) })
-const bundle = z.object({ format: z.string(), config_version: z.number(), exported_at: z.string(), checksum: z.string(), values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })
-const imported = z.object({ changes: z.record(z.string(), scalar), skipped: z.array(z.object({ id: z.string(), why: z.string() })), count: z.number() })
-export type Settings = z.infer<typeof settings>
-export type SettingField = z.infer<typeof field>
-export type Scalar = z.infer<typeof scalar>
-export type Review = z.infer<typeof review>
-export type SettingsHistory = z.infer<typeof history>['versions']
-type Bundle = z.infer<typeof bundle>
-/** What the owner has typed so far, by setting id: text for most settings, yes or no for a switch. */
-export type Edits = Readonly<Record<string, Scalar>>
-export const fetchSettings = () => getJson('/api/settings', settings)
-export const fetchHistory = () => getJson('/api/settings/history', history)
-export const fetchBundle = (): Promise<ApiResult<Bundle>> => getJson('/api/settings/export', bundle)
-export const reviewChanges = (changes: Edits): Promise<ApiResult<Review>> => postJson('/api/settings/validate', { changes }, review)
-export const applyChanges = (changes: Edits, note: string): Promise<ApiResult<Applied>> => postJson('/api/settings/apply', { changes, note }, applied)
-export const restoreVersion = (version: number): Promise<ApiResult<z.infer<typeof applied>>> => postJson('/api/settings/restore', { version }, applied)
-export const readBundle = (value: unknown): Promise<ApiResult<z.infer<typeof imported>>> => postJson('/api/settings/import', { bundle: value }, imported)
 const alertsPanel = z.object({
   routing: z.array(z.object({ key: z.string(), label: z.string(), severity: z.string(), lane: z.string(), channels: z.array(z.object({ id: z.string(), routed: z.boolean(), on: z.boolean() })) })),
   events: z.array(z.object({ key: z.string(), label: z.string() })),

@@ -1,4 +1,5 @@
 // The Portfolio page on the engine's own recording: a played day with one trade.
+import { readFileSync } from 'node:fs'
 import { expect } from '@playwright/test'
 import { playedDay } from './playedDay'
 import { test } from './replay/engine'
@@ -47,4 +48,13 @@ test.describe('portfolio on the engine', () => {
     expect(text).toContain('116.70211,USD')
     expect(text).toContain('FINAL,DRY')
   })
+})
+test('the simulator is not a connected broker', async ({ page, engine }) => {
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/trade-story.json', import.meta.url), 'utf8')) as { exchanges: { line: { op: string } }[] }
+  const venues = [{ id: 'ibkr', state: 'DOWN', accounts: [] }, { id: 'sim', state: 'READY', accounts: [] }]
+  await engine.play({ exchanges: recorded.exchanges.map((exchange) => (exchange.line.op === 'venues.list' ? { ...exchange, answer: { venues } } : exchange)) })
+  await playedDay(page)
+  await page.goto('/#portfolio-risk')
+  await expect(page.getByText('Broker Offline')).toBeVisible()
+  await expect(page.getByText('Broker Connected')).toHaveCount(0)
 })

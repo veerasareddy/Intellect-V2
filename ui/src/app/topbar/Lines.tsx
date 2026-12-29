@@ -1,12 +1,12 @@
 // What the bar says under itself. `Notices` stay in sight with the bar: the lost link, why a control
 // is off and why the last command did nothing. `Lines` is what stands in the way of new entries.
 import type { Halt, Safety } from '@/contract/types'
-import { causeText, haltText } from '@/shared/stopWords'
+import { causeText, haltText, scopeText } from '@/shared/stopWords'
 import { useNow } from '@/shared/useNow'
 import { useState } from 'react'
 import type { Commands } from './useCommands'
 import type { EngineState } from './useEngineState'
-import { openWords, scopeText } from './words'
+import { openWords } from './words'
 import styles from './TopBar.module.css'
 
 /** The engine has no command for it in this build. */

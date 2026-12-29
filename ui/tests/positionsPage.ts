@@ -2,7 +2,7 @@
 // protection yet. They are built on the contract types (`features/positions/testData.ts`). Once a
 // recording holds these moments, only the source named here changes.
 import { expect, type Page } from '@playwright/test'
-import type { Order, Positions } from '../src/contract/types'
+import type { Order, Positions, Venue } from '../src/contract/types'
 import { CONTRACT_VERSION } from '../src/contract/version'
 import { held, order, position, sale, totals } from '../src/features/positions/testData'
 import type { test } from './replay/engine'
@@ -28,11 +28,13 @@ const statistics = {
 export interface Stands {
   readonly positions: Positions
   readonly orders: readonly Order[]
+  /** The brokers the engine reports; the paper IBKR account, ready, when left out. */
+  readonly venues?: readonly Venue[]
 }
 
-const stretch = ({ positions, orders }: Stands) => [
+const stretch = ({ positions, orders, venues = [{ id: 'ibkr', state: 'READY', accounts: [] }] }: Stands) => [
   read('system.status', {}, { data_state: 'READY', owner, sessions: { now: NOW, instruments: ['SPX', 'SPY', 'QQQ'].map(session) } }),
-  read('venues.list', {}, { venues: [{ id: 'ibkr', state: 'READY', accounts: [] }] }),
+  read('venues.list', {}, { venues }),
   read('stats.single', { book: PAPER.automated_book, days: 1 }, statistics),
   ...followed('positions', positions),
   ...followed('orders', { orders }),

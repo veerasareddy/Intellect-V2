@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test as base, type Page } from '@playwright/test'
 import { createReplay, readRecording } from './replay'
 import { withBar } from './withBar'
+import { withDashboard } from './withDashboard'
 
 type Options = Parameters<typeof createReplay>[1] & {
   readonly late?: boolean
@@ -67,7 +68,7 @@ const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../f
 
 async function install(page: Page, recording: string | object, options?: Options) {
   const exchanges = (typeof recording === 'string' ? fixture(recording) : recording) as Parameters<typeof withBar>[0]
-  const replay = createReplay(readRecording(withBar(exchanges)), options)
+  const replay = createReplay(readRecording(withBar(withDashboard(exchanges))), options)
   await page.exposeFunction('replayCall', async (command: string, request: unknown) => {
     const reply = replay.call(command, request)
     await options?.before?.(command)

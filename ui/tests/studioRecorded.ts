@@ -103,10 +103,16 @@ const topic =(rows: readonly DefinitionRow[]): Exchange => ({
   events: [{ v: 1, topic: 'studio', kind: 'snapshot', seq: 0, ts_ns: 1, data: { definitions: rows } } as Exchange['events'][number]],
 })
 
+/** What the Config page reads when it is shown: the manifest, each of its sections and the state of the engine, as the engine recorded them. */
+export function settingsRead(): Exchange[] {
+  const config = recorded('config-apply')
+  const schema = at(config, 'config.schema')
+  const headings = [...new Set((schema.answer as { fields: { section: string }[] }).fields.map((field) => field.section))]
+  return [schema, ...headings.map((section) => at(config, 'config.section', { section })), at(config, 'system.status')]
+}
 /** What the Config page reads in the app, and the Studio's first state. */
 export function screen(rows: readonly DefinitionRow[]): Exchange[] {
-  const config = recorded('config-apply')
-  return [at(config, 'subscribe', { topics: ['config'] }), at(config, 'config.section'), topic(rows), list(rows)]
+  return [at(recorded('config-apply'), 'subscribe', { topics: ['config'] }), ...settingsRead(), topic(rows), list(rows)]
 }
 
 /** Sign-in, with what the session itself follows, and then the screen. */

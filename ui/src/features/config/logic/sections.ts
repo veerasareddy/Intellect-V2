@@ -1,4 +1,4 @@
-import type { SettingField } from '@/data/settings'
+import type { SettingField } from '@/data/config/fields'
 export interface Row {
   readonly template: string
   readonly label: string
@@ -28,7 +28,7 @@ export function layout(fields: readonly SettingField[]): { plain: SettingField[]
     for (const f of list) {
       const cells = new Map(rows.get(f.template)?.cells ?? [])
       if (f.item !== null) cells.set(f.item, f)
-      rows.set(f.template, { template: f.template, label: f.row_label, help: f.help.replace(f.item_label ?? '\u0000', 'it'), basic: f.basic, cells })
+      rows.set(f.template, { template: f.template, label: f.label, help: f.help.replace(f.item_label ?? '\u0000', 'it'), basic: f.basic, cells })
     }
     return { kind, columns: [...items].map(([item, label]) => ({ item, label })), rows: [...rows.values()] }
   })

@@ -37,7 +37,7 @@ The folder is `docs/ui/`. Until 2026-12-23 its name was docs/ui-rebuild; the tag
 |---|---|
 | `docs/ui/README.md` | The rules of the UI code, as built |
 | `docs/ui/PAGES.md` | The page record, and the gaps against the 2026-12-23 specification |
-| `docs/ui/DASHBOARD-MAP.md` | Where every Dashboard feature went (frozen 2026-11-16) |
+| `docs/ui/DASHBOARD-MAP.md` | Where every Dashboard feature went (frozen 2026-11-16, moved to the engine by M1-76) |
 | `docs/ui/CONTRACT-MAP.md` | Every call the UI makes today and the operation of 19 that replaces it |
 
 The layer rule above stays. What changes with the engine (ADR-0025, ADR-0028): `src/data`

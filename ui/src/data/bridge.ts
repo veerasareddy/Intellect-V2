@@ -4,13 +4,14 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { z } from 'zod'
 import type {
-  Accepted, CommandEnvelope, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
-  ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
+  Accepted, CommandEnvelope, ConfigOutcome, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
   StudioChange, DecisionRow, Decisions, InstrumentQuote, Scanners, ScannersChange, Trade, Trades,
 } from '@/contract/types'
+import { CONFIG_CALLS, type ConfigCommands, type ConfigQueries } from './config/calls'
 import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './controlCalls'
+import { DASHBOARD_CALLS, type DashboardQueries, type DashboardTopics } from './dashboardCalls'
 import { after, createLink, type After } from './link'
 import { MARKET_CALLS, type MarketQueries } from './marketCalls'
 import { POSITION_CALLS, type PositionCommands, type PositionQueries, type PositionTopics } from './positionCalls'
@@ -21,11 +22,13 @@ import { STORY_CALLS, type StoryQueries } from './storyCalls'
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
+  ...CONFIG_CALLS,
   ...CONTROL_CALLS,
   ...MARKET_CALLS,
   ...STUDIO_CALLS,
   ...STORY_CALLS,
   ...PORTFOLIO_CALLS,
+  ...DASHBOARD_CALLS,
   ...POSITION_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
@@ -33,9 +36,6 @@ const CALL = {
   'owner.confirm_recovery_code': 'owner_confirm_recovery_code',
   'session.login': 'session_login',
   'session.logout': 'session_logout',
-  'config.section': 'config_section',
-  'config.save_draft': 'config_save_draft',
-  'config.apply': 'config_apply',
   'player.sessions': 'player_sessions',
   'player.control': 'player_control',
   subscribe: 'subscribe',
@@ -45,22 +45,19 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, PositionQueries {
+interface Queries extends ConfigQueries, MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries, PositionQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
-  'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
   'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
-interface Commands extends ControlCommands, StudioCommands, PositionCommands {
+interface Commands extends ConfigCommands, ControlCommands, StudioCommands, PositionCommands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'session.login': { body: SessionLogin; answer: SignedIn }
   'session.logout': { body: SessionLogout; answer: Accepted }
-  'config.save_draft': { body: ConfigSaveDraft; answer: ConfigDraftSaved }
-  'config.apply': { body: ConfigApply; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
 }
-interface Topics extends ControlTopics, PositionTopics {
+interface Topics extends ControlTopics, DashboardTopics, PositionTopics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }

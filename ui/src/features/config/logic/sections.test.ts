@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { SettingField } from '@/data/settings'
 import { layout, split } from './sections'
-const mk = (template: string, item: string | null, basic: boolean, kind: string | null = item === null ? null : 'Instrument'): SettingField => ({ id: item === null ? template : template.replace(/\{\w+\}/, item), template, section: 's', item, item_label: item === null ? null : item.toUpperCase(), item_kind: kind, label: template, row_label: `row ${template}`, help: 'help', kind: 'number', unit: '', basic, value: '1', default: '1', default_text: '1', min: null, max: null, range: '', options: null, activation: 'HOT', activation_text: 'At once', req: '' })
+import { field } from './testField'
+const mk = (template: string, item: string | null, basic: boolean, kind: string | null = item === null ? null : 'Instrument') => field({ id: item === null ? template : template.replace(/\{\w+\}/, item), template, item, item_label: item === null ? null : item.toUpperCase(), item_kind: kind, label: `row ${template}`, basic })
 describe('a section laid out for reading', () => {
   it('keeps the settings that stand alone as cards, and puts those that repeat in one table per kind', () => {
     const l = layout([mk('a', null, true), mk('x.{i}.on', 'spx', true), mk('x.{i}.on', 'spy', true), mk('x.{i}.step', 'spx', false), mk('x.{i}.step', 'spy', false), mk('s.{v}.t', 'ibkr', true, 'Broker')])

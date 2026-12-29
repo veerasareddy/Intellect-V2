@@ -1,41 +1,20 @@
 // UI REST endpoints answered from the V2 mock engine. Reads come from adapter.ts; actions call the
 // V2 engine's own commands, so every rule (preflight, protection, ledger, wealth) is the V2 one.
 import * as A from './adapter'
-import { portfolioWire } from './portfolio'
 import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
 import { handleManual } from './manualCommands'
 import { handleSpreads } from './spreadCommands'
-import { handleSettings } from './settingsCommands'
+import { handleConnect } from './connectCommands'
 import { handleStudio } from './studioCommands'
 import { handleWealth } from './wealthCommands'
-import { EXPIRY } from '@engine/market'
-import healthFull from './fixtures/health_full.json'
-import configInstruments from './fixtures/config_instruments.json'
-import flowHistory from './fixtures/flow_ES_history.json'
 
 export interface MockResponse { status?: number; body: unknown }
 type Body = Record<string, unknown> | undefined
 const ok = (body: unknown): MockResponse => ({ body })
 
-/** Layout fixtures (scrubbed, no account data). Freshen every timestamp so the UI freshness checks pass. */
-function fresh<T>(v: T): T {
-  const now = A.iso()
-  const walk = (x: unknown, k = ''): unknown => {
-    if (Array.isArray(x)) return x.map((y) => walk(y, k))
-    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([kk, y]) => [kk, walk(y, kk)]))
-    if (typeof x === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(x) && /(_at|timestamp|^ts$|updated|generated|last_)/i.test(k)) return now
-    if (typeof x === 'number' && /freshness_sec|age_s|age_sec|_age$/.test(k)) return 0.4
-    return x
-  }
-  return walk(v) as T
-}
-
-
-
 export function handle(method: string, path: string, q: URLSearchParams, raw: unknown): MockResponse | undefined {
   const b = (raw && typeof raw === 'object' ? raw : undefined) as Body
-  const E = A.engine
   const GET = method === 'GET', POST = method !== 'GET'
   // ── session ──
   if (GET && path === '/api/config/meta') return ok({ status: 'ok', data: { active_environment: 'paper', environment: 'paper' } })
@@ -43,55 +22,11 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   if (POST && path === '/api/auth/login') return ok({ token: btoa(JSON.stringify({ sub: 'veera', role: 'owner' })), username: 'veera', display_name: 'Veera', environment: 'paper' })
   // ── system ──
   if (GET && path === '/api/system/app-version') return ok(A.envelope({ version: 'v2.0 · mock engine', git_sha: 'mock', boot_id: 'mock', in_docker: false, seed_date: 'unknown' }))
-  if (GET && path === '/api/health/full') return ok(healthLive())
-  if (GET && path === '/api/health/pipeline') return ok(pipeline())
-  if (GET && path === '/api/health/option-readiness') return ok(A.optionReadiness((q.get('symbol') ?? E.focus).toUpperCase()))
-  if (GET && path.startsWith('/api/flow/')) return ok(path.endsWith('/history') ? fresh(flowHistory) : A.envelope({ symbol: path.split('/')[3], expiry: EXPIRY, call_premium: 1.2e6, put_premium: 0.9e6, net_premium: 0.3e6, cp_ratio: 1.33, delta_1m: 0.02, delta_5m: 0.05, trend: 'bullish', contracts_expected: 82, contracts_live: 82, sample_count: 400, basis: 'mock' }))
-  if (GET && path === '/api/config/instruments') return ok(configInstruments)
   // ── manual orders ──
   // ── spreads ──
   // ── portfolio, wealth, trades ──
-  if (GET && path === '/api/portfolio') return ok(portfolioWire())
   if (GET && path === '/api/positions') return ok(positionsWire())
-  const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
+  const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleConnect(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
-  // ── config (read-only on the mock; the manifest-generated Config replaces it, 28 A12) ──
   return undefined
 }
-
-
-
-/** /api/health/full: captured layout, with every market number replaced by live mock values. */
-function healthLive() {
-  const copy = fresh(JSON.parse(JSON.stringify(healthFull))) as { data: Record<string, unknown> }
-  const d = copy.data
-  d.system = { ...(d.system as object), dry_run: A.safety().dry_run }
-  const live = A.prices()
-  d.prices = Object.fromEntries(live.map((p) => [p.symbol, p.last]))
-  d.prices_meta = Object.fromEntries(live.map((p) => [p.symbol, { source: 'tick', age_sec: +p.freshness_sec.toFixed(2), stale: p.status !== 'live' }]))
-  const es2 = A.ohlc(A.engine.barsView('U:ES', '2m').bars)
-  d.es_2m_closes = es2.map((b) => b.c)
-  d.es_2m_timestamps = es2.map((b) => b.t)
-  const symbols = d.symbols as Record<string, Record<string, unknown>>
-  for (const sym of Object.keys(symbols)) {
-    const lad = A.deltaLadder(sym), info = symbols[sym]!
-    if (!lad.calls.length) continue
-    const atm = (lad.calls as { strike: number; is_atm: boolean }[]).find((r) => r.is_atm)?.strike ?? lad.calls[Math.floor(lad.calls.length / 2)]!.strike
-    const pick = (rows: Record<string, unknown>[]) => rows.find((r) => r.strike === atm)!
-    const c = pick(lad.calls as Record<string, unknown>[]), p = pick(lad.puts as Record<string, unknown>[])
-    const leg = (r: Record<string, unknown>) => ({ strike: atm, delta: r.delta, delta_error: +Math.abs(Math.abs(Number(r.delta)) - 0.5).toFixed(6), requested_tolerance: 0.1, age_sec: 0.4, bid: r.bid, ask: r.ask, status: 'exact' })
-    const ks = (lad.calls as { strike: number }[]).map((r) => r.strike), range = `${Math.min(...ks)}-${Math.max(...ks)}`
-    info.delta50 = { C: leg(c), P: leg(p), _diagnostic: { atm, call_strike: atm, call_delta: c.delta, call_valid: true, put_strike: atm, put_delta: p.delta, put_valid: true, same_strike: true, both_valid: true } }
-    info.expiry = EXPIRY; info.strikes = ks.length; info.strike_range = range; info.greeks_range = range; info.greeks_count = ks.length * 2
-    info.contracts_expected = ks.length * 2; info.contracts_live = ks.length * 2; info.greeks_age_ms = 120
-    info.atm_band = { atm, required: ks, ready: true }
-  }
-  return copy
-}
-
-function pipeline() {
-  const now = A.iso(), ib = A.engine.venueState.ibkr === 'READY'
-  const c = (status: string, details: string) => ({ status, details, last_check: now })
-  return { status: ib ? 'healthy' : 'degraded', components: { ib_connection: c(ib ? 'healthy' : 'unhealthy', ib ? 'Connected (mock)' : 'Disconnected (mock)'), order_status_cache: c('healthy', 'mock'), portfolio_cache: c('healthy', 'mock'), fill_dispatcher: c('healthy', 'mock'), execution_pipeline: c('healthy', 'V2 mock engine') }, trading_safe: ib, failed: ib ? [] : ['ib_connection'] }
-}
-

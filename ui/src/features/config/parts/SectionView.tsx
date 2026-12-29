@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react'
-import type { Edits, SettingField, Settings } from '@/data/settings'
+import type { Edits, SettingField } from '@/data/config/fields'
+import type { Section } from '@/data/config/view'
 import { layout, split } from '../logic/sections'
 import { FieldRow } from './FieldRow'
 import { MatrixTable } from './MatrixTable'
 import styles from './SectionView.module.css'
-type Section = Settings['groups'][number]['sections'][number]
 interface Props { readonly section: Section; readonly fields: readonly SettingField[]; readonly edits: Edits; readonly problems: Readonly<Record<string, string>>; readonly onEdit: (next: Edits) => void; readonly extra?: ReactNode }
 /**
  * One section: what it is for, then its settings with the basic ones first and the rest one click away (REQ-CFG-008). Settings that stand alone are
@@ -20,8 +20,7 @@ export function SectionView({ section, fields, edits, problems, onEdit, extra }:
   return (
     <section className={styles.section} aria-label={section.label}>
       <header className={styles.head}>
-        <span className={styles.icon} aria-hidden="true">{section.icon}</span>
-        <div><h2 className={styles.title}>{section.label}</h2><p className={styles.summary}>{section.summary}</p></div>
+        <h2 className={styles.title}>{section.label}</h2>
       </header>
       {extra}
       {grids.map((g) => ({ g, rows: all ? [...g.basic, ...g.advanced] : g.basic })).filter((x) => x.rows.length > 0).map((x) => <MatrixTable key={x.g.table.kind} table={x.g.table} rows={x.rows} edits={edits} problems={problems} onEdit={onEdit} />)}

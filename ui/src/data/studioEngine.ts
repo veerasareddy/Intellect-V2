@@ -23,7 +23,7 @@ const rowFields = {
   open_trades: count.nullable(), sentence: text, problem: problem.nullable(),
 }
 const row = contractSchema<DefinitionRow>()(z.strictObject(rowFields))
-const definitions = contractSchema<Definitions>()(z.strictObject({ definitions: z.array(row) }))
+export const DEFINITIONS = contractSchema<Definitions>()(z.strictObject({ definitions: z.array(row) }))
 
 // The bodies are what the editor of M1-83 opens. The list shows none of them, but an answer is
 // checked whole.
@@ -74,7 +74,7 @@ const created = contractSchema<StudioCreated>()(z.strictObject({ id: text, comma
 
 const told = { id: text, kind, name: text, version: count }
 const standing = { draft_version: count.nullable(), live_approved: z.boolean().nullable(), open_trades: count.nullable(), reason_code: word }
-const change = contractSchema<StudioChange>()(z.discriminatedUnion('state', [
+export const STUDIO_CHANGE = contractSchema<StudioChange>()(z.discriminatedUnion('state', [
   z.strictObject({ ...told, ...standing, state: z.literal('DRAFT') }),
   z.strictObject({ ...told, ...standing, state: z.literal('ACTIVE') }),
   z.strictObject({ ...told, ...standing, state: z.literal('PAUSED') }),
@@ -110,7 +110,7 @@ export function studioEngine(inside: () => boolean = insideApp, transport?: Tran
   if (!inside()) return null
   const bridge = createBridge(transport)
   return {
-    list: () => bridge.query('studio.definitions', { kind: null, state: null }, definitions),
+    list: () => bridge.query('studio.definitions', { kind: null, state: null }, DEFINITIONS),
     detail: (id) => bridge.query('studio.definition', { id }, detail),
     templates: () => bridge.query('studio.templates', {}, templates),
     impact: (id) => bridge.query('studio.archive_impact', { id }, impact),
@@ -121,6 +121,6 @@ export function studioEngine(inside: () => boolean = insideApp, transport?: Tran
     resume: (id, at) => bridge.command('studio.resume', { id, version: at }, ACCEPTED).send(),
     archive: (id) => bridge.command('studio.archive', { id }, ACCEPTED).send(),
     restore: (id, password) => bridge.command('studio.restore', { id, reauth: { password } }, ACCEPTED).send(),
-    watch: (listener) => bridge.subscribe('studio', { snapshot: definitions, delta: change }, listener),
+    watch: (listener) => bridge.subscribe('studio', { snapshot: DEFINITIONS, delta: STUDIO_CHANGE }, listener),
   }
 }

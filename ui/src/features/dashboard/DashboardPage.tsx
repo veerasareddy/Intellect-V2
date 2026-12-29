@@ -1,70 +1,50 @@
-import type { ReactNode } from 'react'
-import type { HealthSnapshot } from '@/data/health'
-import { useLocks } from '@/shared/locks'
+import { useState, type ReactNode } from 'react'
+import type { ControlEngine } from '@/data/controls'
+import { Drawer } from '@/shared/Drawer'
+import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
-import { HealthTiles } from './command/HealthTiles'
-import { LiveDetails } from './command/LiveDetails'
-import { healthTiles } from './logic/tiles'
-import { todayFigures } from './logic/today'
-import { verdictOf } from './logic/verdict'
-import { runningNow } from './logic/running'
-import { RecentTrades } from './command/RecentTrades'
-import { RunningNow } from './command/RunningNow'
-import { TodayStrip } from './command/TodayStrip'
-import { useCommand, type Command } from './command/useCommand'
-import { VerdictCard } from './command/VerdictCard'
-import { Banner } from './panels/Banner'
-import { Connecting } from './panels/Connecting'
-import { DashboardHeader } from './panels/DashboardHeader'
-import { ReadinessStrip } from './panels/ReadinessStrip'
-import { useDashboard, type Dashboard } from './useDashboard'
+import { bookOf } from './logic/words'
+import { Diagnostics } from './parts/Diagnostics'
+import { OptionHistory } from './parts/OptionHistory'
+import { ReadinessStrip } from './parts/ReadinessStrip'
+import { RecentTrades } from './parts/RecentTrades'
+import { RunningNow } from './parts/RunningNow'
+import { SafetyCard } from './parts/SafetyCard'
+import { TodayStrip } from './parts/TodayStrip'
+import { useEngines, useFigures, type Engines } from './useDashboard'
 import styles from './DashboardPage.module.css'
-interface LoadedProps { readonly snapshot: HealthSnapshot; readonly dashboard: Dashboard; readonly command: Command }
-function CommandCentre({ snapshot, dashboard, command }: LoadedProps) {
-  const { system } = snapshot.data
-  const { holds } = useLocks()
-  const positions = command.positionsStale ? null : command.positions
-  const verdict = verdictOf({ items: dashboard.readiness, running: system.running && !system.shutdown, brokerConnected: system.broker_connected, unprotected: positions === null ? null : positions.summary.positions - positions.summary.covered, holds })
-  const checked = dashboard.feed.ageSec === null ? '' : `checked ${String(Math.round(dashboard.feed.ageSec))}s ago`
+interface BoardProps { readonly engines: Engines; readonly control: ControlEngine; readonly offer: ReactNode }
+function Board({ engines, control, offer }: BoardProps) {
+  const f = useFigures(engines, control)
+  const [diagnostics, setDiagnostics] = useState(false)
+  const book = f.mode === null ? null : bookOf(f.mode)
+  const today = book === null ? null : (f.summary.data?.today[book] ?? null)
   return (
-    <>
-      <VerdictCard verdict={verdict} mode={checked} checked={<ReadinessStrip items={dashboard.readiness} />} />
-      {command.stale ? <p className={styles.stale} role="status">Showing the last figures received. The latest update failed, so they may be out of date.</p> : null}
-      <HealthTiles tiles={healthTiles(snapshot, dashboard.feed, dashboard.readiness, command.positions)} />
-      <TodayStrip figures={todayFigures(command.positions, command.portfolio, command.wealth)} />
+    <div className={styles.body}>
+      {offer}
+      <SafetyCard safety={f.safety} today={today} />
+      {f.lost === null ? null : <p className={styles.stale} role="status">{f.lost} The loss counted today, the trades and what is running may be old.</p>}
+      <ReadinessStrip summary={f.summary} mode={f.mode} />
+      <TodayStrip today={today} loss={book === null || f.risk === null ? null : f.risk[book]} book={book} />
+      <OptionHistory history={f.history} />
       <div className={styles.pair}>
-        <RunningNow running={runningNow(command.definitions)} />
-        <RecentTrades portfolio={command.portfolio} />
+        <RunningNow running={f.running} />
+        <RecentTrades closed={f.closed} />
       </div>
-    </>
+      <button type="button" className={styles.diagnostics} onClick={() => { setDiagnostics(true) }}>Diagnostics ›</button>
+      <Drawer open={diagnostics} title="Diagnostics" onClose={() => { setDiagnostics(false) }}>
+        <Diagnostics engine={engines.dashboard} />
+      </Drawer>
+    </div>
   )
 }
-function Loaded({ snapshot, dashboard, command, offer }: LoadedProps & { readonly offer: ReactNode }) {
-  return (
-    <>
-      {dashboard.live.failing ? <Banner /> : null}
-      <DashboardHeader snapshot={snapshot} feed={dashboard.feed} nowMs={dashboard.nowMs} />
-      <div className={styles.body}>
-        {offer}
-        <CommandCentre snapshot={snapshot} dashboard={dashboard} command={command} />
-        <LiveDetails snapshot={snapshot} dashboard={dashboard} />
-      </div>
-    </>
-  )
-}
-/** The landing page: is it safe to trade, and if not, why not; then the day at a glance, what is running, and everything V1 showed, one press away under Live details. */
-export function DashboardPage({ offer }: { readonly offer?: ReactNode }) {
-  const dashboard = useDashboard()
-  const command = useCommand()
-  const { health } = dashboard.live
+/** The landing page: is it safe to trade, and if not, why not, in the engine's own words; then the day at a glance, the option history, what runs and the last trades. */
+export function DashboardPage({ control, offer }: { readonly control: ControlEngine | null; readonly offer?: ReactNode }) {
+  const engines = useEngines()
   return (
     <div className={styles.page}>
-      {health ? <Loaded snapshot={health} dashboard={dashboard} command={command} offer={offer} /> : (
-        <>
-          <PageHeader title="Dashboard" subtitle="Connecting to live services…" />
-          <Connecting failing={dashboard.live.failing} onRetry={dashboard.live.retry} />
-        </>
-      )}
+      <PageHeader title="Dashboard" subtitle="Is it safe to trade, and if not, why not" />
+      {engines === null || control === null ? <NeedsApp title="Safety and readiness" /> : <Board engines={engines} control={control} offer={offer} />}
     </div>
   )
 }

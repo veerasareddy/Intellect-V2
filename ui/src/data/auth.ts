@@ -74,9 +74,9 @@ const buildReply = z.object({
   }),
 })
 
-export type BuildInfo = z.infer<typeof buildReply>['data']
+type BuildInfo = z.infer<typeof buildReply>['data']
 
-export async function fetchBuildInfo(): Promise<BuildInfo | null> {
+async function fetchBuildInfo(): Promise<BuildInfo | null> {
   const result = await getJson('/api/system/app-version', buildReply, { timeoutMs: PROBE_TIMEOUT_MS })
   return result.ok ? result.data.data : null
 }

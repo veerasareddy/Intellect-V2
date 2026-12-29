@@ -1446,7 +1446,6 @@ mod tests {
             pages::SIGNED_IN.to_owned(),
             pages::press("config"),
             pages::press("section"),
-            pages::press("advanced"),
             pages::CONFIG_SHOWN.to_owned(),
             pages::press("options"),
             pages::OPTIONS_SHOWN.to_owned(),
