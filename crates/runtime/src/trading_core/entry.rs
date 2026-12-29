@@ -318,7 +318,8 @@ impl World {
         terms: &Result<Terms, Reason>,
         now: Now,
     ) -> [Gated; 3] {
-        let mode = self.modes.permits_on(Action::AutomatedEntry, &proposal.contract);
+        let on = &proposal.contract;
+        let mode = self.modes.permits_on(Action::AutomatedEntry, on);
         let quote = self.quote(&proposal.contract, now);
         let quoted = quote.as_ref().ok();
         let quoted = quoted.and_then(|quote| price(proposal.entry.basis, quote));

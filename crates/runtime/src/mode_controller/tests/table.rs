@@ -188,7 +188,8 @@ fn cell(action: Action, column: Column) {
     let run = temp.start();
     run.modes.ready();
     // Outside HALTED a Resume has nothing to end.
-    let refused = |code| match action {
+    let expect = |is_allowed: bool, code| match action {
+        _ if is_allowed => Ok(()),
         Action::Resume => Err(ReasonCode::UnknownId),
         _ => Err(code),
     };
@@ -197,19 +198,20 @@ fn cell(action: Action, column: Column) {
     match column {
         Column::Normal => {
             assert_eq!(run.state(), "NORMAL");
-            let expected = if normal { Ok(()) } else { refused(ReasonCode::UnknownId) };
+            let expected = expect(normal, ReasonCode::UnknownId);
             assert_eq!(found(SPX), expected, "{name} in NORMAL");
         }
         Column::Degraded => {
             run.modes.feeds(spx_is(FeedQuality::Stale));
             assert_eq!(run.state(), "DEGRADED");
-            let expected = if degraded { Ok(()) } else { refused(ReasonCode::FeedStale) };
-            assert_eq!(found(SPX), expected, "{name} on SPX while its feed is STALE");
+            let expected = expect(degraded, ReasonCode::FeedStale);
+            assert_eq!(found(SPX), expected, "{name} on SPX, its feed STALE");
             let everywhere = [Action::GoLive, Action::InstallUpdate, Action::Resume];
-            let outside = if everywhere.contains(&action) { expected } else { Ok(()) };
-            assert_eq!(found(SPY), outside, "{name} on SPY while the feed of SPX is STALE");
+            let is_everywhere = everywhere.contains(&action);
+            let outside = expect(degraded || !is_everywhere, ReasonCode::FeedStale);
+            assert_eq!(found(SPY), outside, "{name} on SPY");
             accepted(run.engage(1), 1);
-            let expected = if degraded { Ok(()) } else { refused(ReasonCode::KillSwitch) };
+            let expected = expect(degraded, ReasonCode::KillSwitch);
             assert_eq!(found(SPY), expected, "{name} while the kill switch is on");
         }
         Column::Halted => {
@@ -218,7 +220,8 @@ fn cell(action: Action, column: Column) {
             assert_eq!(run.state(), "HALTED");
             let halted_by = run.modes.lock().halted();
             let expected = if halted { Ok(()) } else { Err(halted_by) };
-            assert_eq!(run.modes.permits_on(action, &on(SPX)), expected, "{name} in HALTED");
+            let judged = run.modes.permits_on(action, &on(SPX));
+            assert_eq!(judged, expected, "{name} in HALTED");
         }
     }
 }
@@ -292,6 +295,11 @@ fn t_saf_003_a_feed_that_is_not_live_blocks_the_entries_on_its_instrument_and_no
     run.modes.ready();
     let normal = json!({"state": "NORMAL", "blocks": [], "halt": null});
     assert_eq!(run.safety(), normal);
+    let entries = [
+        Action::AutomatedEntry,
+        Action::ManualEntry,
+        Action::AddToEntry,
+    ];
     let reducing = [
         Action::ReduceEntry,
         Action::CancelEntry,
@@ -302,7 +310,10 @@ fn t_saf_003_a_feed_that_is_not_live_blocks_the_entries_on_its_instrument_and_no
     ];
     for feed in [FeedQuality::Stale, FeedQuality::Down] {
         run.modes.feeds(spx_is(feed));
-        let evidence = [("instrument", text("SPX")), ("feed", text(&feed.to_string()))];
+        let evidence = [
+            ("instrument", text("SPX")),
+            ("feed", text(&feed.to_string())),
+        ];
         let reason = Reason::new(ReasonCode::FeedStale, evidence);
         assert!(reason.fits_schema());
         let shown = to_value(ShownReason::from(reason.clone())).unwrap();
@@ -310,7 +321,7 @@ fn t_saf_003_a_feed_that_is_not_live_blocks_the_entries_on_its_instrument_and_no
         block["message"] = shown["message"].clone();
         let blocked = json!({"state": "DEGRADED", "blocks": [block], "halt": null});
         assert_eq!(run.safety(), blocked, "{feed}");
-        for action in [Action::AutomatedEntry, Action::ManualEntry, Action::AddToEntry] {
+        for action in entries {
             let refused = run.modes.permits_on(action, &on(SPX));
             assert_eq!(refused, Err(reason.clone()), "{action:?} {feed}");
             for other in [SPY, QQQ] {
@@ -331,10 +342,12 @@ fn t_saf_003_a_feed_that_is_not_live_blocks_the_entries_on_its_instrument_and_no
     // A snapshot that does not name an instrument has no feed of it.
     run.modes.feeds([(InstrumentId::Spx, FeedQuality::Live)]);
     let safety = run.safety();
-    let keys = safety["blocks"].as_array().unwrap().iter().map(|it| &it["key"]);
+    let blocks = safety["blocks"].as_array().unwrap();
+    let keys = blocks.iter().map(|it| &it["key"]);
     assert_eq!(keys.collect::<Vec<_>>(), [&json!("SPY"), &json!("QQQ")]);
     // VIX is only read, so its feed blocks nothing.
     let vix = (InstrumentId::Vix, FeedQuality::Down);
-    run.modes.feeds(feeds(FeedQuality::Live).into_iter().chain([vix]));
+    let fed = feeds(FeedQuality::Live).into_iter().chain([vix]);
+    run.modes.feeds(fed);
     assert_eq!(run.safety(), normal);
 }

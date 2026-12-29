@@ -1374,7 +1374,8 @@ fn degraded(codes: &[ReasonCode]) -> Value {
     });
     let feeds = ["SPX", "SPY", "QQQ"].map(|key| {
         let message = ReasonCode::FeedStale.entry().text;
-        let message = message.replace("{instrument}", key).replace("{feed}", "DOWN");
+        let message = message.replace("{instrument}", key);
+        let message = message.replace("{feed}", "DOWN");
         let code = ReasonCode::FeedStale.to_string();
         json!({"scope": "INSTRUMENT", "key": key, "reason_code": code, "message": message})
     });

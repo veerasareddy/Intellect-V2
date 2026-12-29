@@ -173,15 +173,16 @@ fn t_saf_004_risk_reduction_goes_in_every_safety_state_and_every_dry_run_setting
                 bench.dry_run(true);
             }
             into(&mut bench);
+            let case = format!("{blocked:?} {dry_run}");
             let entries = bench.modes.permits_on(Action::AutomatedEntry, &on);
-            assert_eq!(entries.err().map(|why| why.code), blocked, "{dry_run}");
-            assert_eq!(bench.cancel(1, entry), Ok(()), "{blocked:?} {dry_run}");
+            assert_eq!(entries.err().map(|why| why.code), blocked, "{case}");
+            assert_eq!(bench.cancel(1, entry), Ok(()), "{case}");
             let flattened = says(&mut bench, 2, flatten(trade_id));
-            assert_eq!(flattened, Ok(vec![]), "{blocked:?} {dry_run}");
+            assert_eq!(flattened, Ok(vec![]), "{case}");
             bench.goes_on(5);
             is_flattened(&bench, trade_id);
             let cancelled = bench.state(entry);
-            assert_eq!(cancelled, Some(OrderState::Cancelled), "{blocked:?} {dry_run}");
+            assert_eq!(cancelled, Some(OrderState::Cancelled), "{case}");
         }
     }
 }

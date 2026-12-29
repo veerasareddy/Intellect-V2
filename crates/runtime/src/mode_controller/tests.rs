@@ -907,7 +907,8 @@ fn t_api_144_145_each_topic_tells_its_own_changes_once() {
     accepted(run.dry_run(2, PAPER, true, false), 2);
     run.modes.halt(HaltCause::EngineHeartbeatAge);
     let told = message(&safety.messages);
-    assert_eq!((&told["kind"], &told["seq"]), (&json!("delta"), &json!(seq + 1)));
+    let next = json!(seq + 1);
+    assert_eq!((&told["kind"], &told["seq"]), (&json!("delta"), &next));
     assert_eq!(told["data"], run.safety());
     run.modes.healthy(HaltCause::EngineHeartbeatAge);
     assert_eq!(message(&safety.messages)["data"], run.safety());
