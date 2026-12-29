@@ -117,20 +117,29 @@ const fn first<T>(id: T) -> (T, DefinitionVersion) {
 
 /// The one strategy with its scanner, and neither is paused.
 pub fn plan() -> Plan {
-    let ids = [
-        DefinitionId::Strategy(STRATEGY.parse().unwrap()),
-        DefinitionId::Scanner(SCANNER.parse().unwrap()),
-    ];
-    let members = ids.map(first).map(|(id, version)| PlanMember {
+    let strategy = DefinitionId::Strategy(STRATEGY.parse().unwrap());
+    plan_of(
+        1,
+        vec![strategy, DefinitionId::Scanner(SCANNER.parse().unwrap())],
+    )
+}
+
+/// The plan that follows the archive of the strategy: its scanner runs on alone.
+pub fn without_the_strategy() -> Plan {
+    plan_of(2, vec![DefinitionId::Scanner(SCANNER.parse().unwrap())])
+}
+
+fn plan_of(plan_epoch: u64, ids: Vec<DefinitionId>) -> Plan {
+    let members = ids.into_iter().map(first).map(|(id, version)| PlanMember {
         id,
         version,
         paused: false,
     });
     let activated = PlanActivated {
-        plan_epoch: 1,
+        plan_epoch,
         config_version: 1,
         plan_hash: PayloadHash::of(b"of no meaning here"),
-        members: members.into(),
+        members: members.collect(),
     };
     Plan::new(Some(activated), Vec::new(), Vec::new())
 }

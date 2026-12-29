@@ -40,6 +40,8 @@ pub enum Answers {
     NoOrders,
     /// No question for the positions arrives.
     NoPositions,
+    /// No question for an order arrives: neither one for that order alone nor one for all of them.
+    NotForAnOrder,
     /// Every answer is there, and it names nothing.
     Nothing,
 }
@@ -110,7 +112,10 @@ impl Broker {
     fn asked(&mut self, query: VenueQuery) {
         match (self.answers, &query) {
             (Answers::NoOrders, VenueQuery::Orders { .. })
-            | (Answers::NoPositions, VenueQuery::Positions { .. }) => return,
+            | (Answers::NoPositions, VenueQuery::Positions { .. })
+            | (Answers::NotForAnOrder, VenueQuery::Order { .. } | VenueQuery::Orders { .. }) => {
+                return;
+            }
             (Answers::Nothing, _) => {
                 let class = RejectClass::Permanent;
                 let code = "none";

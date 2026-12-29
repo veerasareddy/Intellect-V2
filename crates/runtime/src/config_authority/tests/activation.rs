@@ -1,6 +1,7 @@
 //! A value in force and the one that waits for its moment (18 §Activation, 08 §Configuration).
 
 mod account;
+mod waiting;
 
 use super::*;
 use intellect_core::event::UpdateStateChanged;

@@ -5,7 +5,7 @@
 //! The core can end at any record and then begins again from the journal alone.
 
 use crate::line::{Answers, Ids, Line, handed};
-use crate::market::{SCANNER, SPY, STRATEGY, offer, option, plan, spy_at};
+use crate::market::{SCANNER, SPY, STRATEGY, offer, option, plan, spy_at, without_the_strategy};
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
 use intellect_core::config::SettingValue;
@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use std::{env, fs, process};
+use std::{env, fs, process, thread};
 use storage::journal::{Answer, CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
@@ -575,6 +575,24 @@ impl Harness {
             qty: NonZeroU32::new(qty).unwrap(),
             price: OrderPrice::Limit(px(limit)),
         });
+    }
+
+    /// The owner archives the strategy. The core swaps its plan for the one that follows, in which
+    /// the scanner runs on alone (12 §9.5). The records of the archive are those of the definitions,
+    /// which no scenario here has. An engine that takes over runs the plan of the start.
+    pub fn archives(&mut self) {
+        let to_core = self.core.to_core().clone();
+        let plan = Arc::new(without_the_strategy());
+        let core = &mut self.core;
+        thread::scope(|scope| {
+            let taken = scope.spawn(move || to_core.activate(plan));
+            while !taken.is_finished() {
+                core.lap().unwrap();
+                thread::yield_now();
+            }
+            taken.join().unwrap().unwrap();
+        });
+        self.laps();
     }
 
     /// The hard stop of the trade that this order has entered is breached. The shields decide it in
