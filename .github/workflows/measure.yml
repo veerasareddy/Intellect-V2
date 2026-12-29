@@ -42,6 +42,11 @@ jobs:
     runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The keychain of the engine reaches the Secret Service of Linux over D-Bus.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
       - run: rustup toolchain install
       - shell: bash
         timeout-minutes: 90
