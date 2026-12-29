@@ -36,11 +36,13 @@ describe('the owner of the engine', () => {
     await engine.login('three')
     await engine.logout()
     await engine.confirmation('FOUR').send(vi.fn())
+    await engine.recover('FIVE', 'six', 'seven')
     expect(calls.map((call) => [call.command, body(call)])).toEqual([
       ['owner_create', { password: 'one', password_again: 'two' }],
       ['session_login', { password: 'three' }],
       ['session_logout', {}],
       ['owner_confirm_recovery_code', { recovery_code: 'FOUR' }],
+      ['owner_recover', { recovery_code: 'FIVE', password: 'six', password_again: 'seven' }],
     ])
   })
 
@@ -76,11 +78,12 @@ describe('the owner of the engine', () => {
     expect(soon).not.toHaveBeenCalled() // an answer in time is not a late one
   })
 
-  it.each(['create', 'login'] as const)('never gives %s up, because it may still take effect', async (name) => {
+  it.each(['create', 'login', 'recover'] as const)('never gives %s up, because it may still take effect', async (name) => {
     vi.useFakeTimers()
     const { engine } = fake(() => new Promise(() => undefined))
     let got: string | null = null
-    void (name === 'create' ? engine.create('x', 'x') : engine.login('x')).then((answer) => { got = answer.kind })
+    const sent = { create: () => engine.create('x', 'x'), login: () => engine.login('x'), recover: () => engine.recover('x', 'y', 'y') }
+    void sent[name]().then((answer) => { got = answer.kind })
     await vi.advanceTimersByTimeAsync(STATUS_LIMIT_MS * 100)
     expect(got).toBeNull()
   })
@@ -91,6 +94,11 @@ describe('the owner of the engine', () => {
     expect((await fake(() => ({ command_id: 'c', more: 1 })).engine.login('x')).kind).toBe('bridge_error')
   })
 
+  it('takes the word of a Quit that waits, and no other value for it', async () => {
+    const waiting = { data_state: 'CHECKING', quit_waits: true }
+    expect(await fake(() => waiting).engine.status()).toEqual({ kind: 'answer', data: waiting })
+    expect((await fake(() => ({ ...waiting, quit_waits: 'yes' })).engine.status()).kind).toBe('bridge_error')
+  })
   it('asks for the state and the version, and takes no other shape of the state', async () => {
     const { engine, calls } = fake((command) => (command === 'system_status' ? status : { build_version: '1', build_commit: 'c', contract_version: 'v' }))
     expect(await engine.status()).toEqual({ kind: 'answer', data: status })

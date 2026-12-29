@@ -95,7 +95,7 @@ pub use intellect_core::id::RandomIds;
 pub use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs};
 pub use starting::Starting;
 pub use storage::instance::{InstanceError, InstanceLock, RaiseAnswer, wait_for_answer};
-pub use storage::paths::DataDir;
+pub use storage::paths::{DataDir, PathsError};
 
 /// How many requests can wait for the core. A caller waits for room when there is none.
 const REQUESTS: usize = 64;
@@ -1589,11 +1589,11 @@ impl Core {
     /// The engine runs only when the check of the data has ended well, so they are ready.
     fn status(&self, session: Option<PlayedSession>) -> SystemStatus {
         SystemStatus {
-            data_state: DataState::Ready,
             owner: Some(self.owner),
             alerts_waiting: self.notify.waiting(),
             session,
             sessions: Some(self.modes.sessions()),
+            ..SystemStatus::new(DataState::Ready)
         }
     }
 

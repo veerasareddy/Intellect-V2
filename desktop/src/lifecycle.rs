@@ -7,7 +7,7 @@
 
 use crate::bridge::{Backend, Bridge};
 use crate::self_check::{self, Check};
-use crate::{context, dev_server, download, may_follow, restart};
+use crate::{context, dev_server, download, may_follow, restart, start_screen};
 use runtime::engine::{
     Clock, DataDir, Engine, InstanceError, InstanceLock, RaiseAnswer, RandomIds, Starting,
     SystemClock, wait_for_answer,
@@ -85,7 +85,7 @@ pub fn run() -> ExitCode {
                 Some(check) => check.watched(backend),
                 None => backend,
             };
-            let (starting, checks) = (Starting::default(), check.clone());
+            let (starting, checks) = (started.tells(Starting::default()), check.clone());
             let early = seen(Arc::new(starting.clone()));
             let restart = options.restart.unwrap_or(Restart::Normal);
             let bridge = Bridge::starting(Arc::clone(&clock), early, move || {
@@ -162,9 +162,12 @@ fn build(
     private: bool,
     checked: Option<Arc<Check>>,
 ) -> tauri::Result<App> {
+    let ends = bridge.clone();
     bridge
         .attach(tauri::Builder::default())
         .setup(move |app| {
+            let handle = app.handle().clone();
+            ends.ends_with(move || handle.exit(0));
             let dev_server = dev_server(app.config(), tauri::is_dev());
             let title = title(&app.package_info().version);
             for window in &app.config().app.windows {
@@ -322,7 +325,7 @@ fn hold(
     clock: &Arc<dyn Clock>,
     secret_store: impl FnOnce(&DataDir) -> Result<Arc<dyn SecretStore>, String>,
 ) -> Result<Option<Held>, String> {
-    let dir = DataDir::open(given).map_err(|error| error.to_string())?;
+    let dir = DataDir::open(given).map_err(|error| start_screen::folder(&error))?;
     let store = secret_store(&dir)?;
     let lock = if is_restart {
         InstanceLock::wait(&dir, &**clock)
@@ -341,7 +344,7 @@ fn hold(
             RaiseAnswer::None => Err(NO_ANSWER.to_owned()),
             RaiseAnswer::Ended => Err(FIRST_IS_GONE.to_owned()),
         },
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(start_screen::lock(&error)),
     }
 }
 
@@ -377,6 +380,8 @@ struct State {
     quit: bool,
     /// The app has begun to end.
     ending: bool,
+    /// The start that answers until the engine runs; it is told of a Quit that waits.
+    told: Option<Starting>,
 }
 
 impl Started {
@@ -402,6 +407,12 @@ impl Started {
         self.0.1.notify_all();
     }
 
+    /// Keeps `starting`, which says that a Quit waits once there is one (19 §4).
+    fn tells(&self, starting: Starting) -> Starting {
+        self.state().told = Some(starting.clone());
+        starting
+    }
+
     /// Waits for the end of the start.
     fn wait(&self) -> Option<Arc<Engine>> {
         let is_starting = |state: &mut State| state.ended.is_none();
@@ -419,6 +430,9 @@ impl Started {
     fn may_quit(&self) -> bool {
         let mut state = self.state();
         state.quit = true;
+        if let Some(starting) = &state.told {
+            starting.quit_follows();
+        }
         state.ended.is_some()
     }
 
@@ -696,6 +710,30 @@ mod tests {
             Opened::Failed(why) => why,
             _ => panic!("it did not fail"),
         }
+    }
+
+    /// A folder that cannot be made or locked is no engine, and the screen says what to do (25 §7, scenario 106).
+    #[test]
+    fn a_folder_that_cannot_be_used_says_what_to_do_and_changes_nothing() {
+        let temp = Temp::new("folder");
+        let now: Arc<dyn Clock> = after(0);
+        let blocked = temp.0.join("not-a-folder");
+        fs::write(&blocked, "a file").unwrap();
+        let why = failure(open(&blocked.join("IntellectV2"), false, now.clone()));
+        let start = format!(
+            "cannot create the data directory \"{}\": ",
+            blocked.join("IntellectV2").display()
+        );
+        assert!(why.starts_with(&start), "{why}");
+        assert!(why.ends_with(start_screen::ACCESS), "{why}");
+        // The lock file is a folder.
+        let data = temp.0.join("data");
+        fs::create_dir_all(data.join("instance.lock")).unwrap();
+        let why = failure(open(&data, false, now));
+        assert!(why.starts_with("cannot lock \""), "{why}");
+        assert!(why.ends_with(start_screen::ACCESS), "{why}");
+        assert!(data.join("instance.lock").is_dir());
+        assert!(!data.join("raise.request").exists());
     }
 
     /// One test for every start, because the log of a process is that of its first engine.
@@ -1077,6 +1115,23 @@ mod tests {
             assert_eq!(exits.recv_timeout(limit).is_ok(), quits);
             assert!(started.may_quit());
         }
+    }
+
+    /// The page says that the Quit waits (19 §4, ADR-0056).
+    #[test]
+    fn a_quit_while_the_data_is_checked_is_told_to_the_page_until_the_data_is_ready() {
+        let started = Started::default();
+        let starting = started.tells(Starting::default());
+        let status = || {
+            let request = r#"{"op":"system.status","request":{}}"#;
+            serde_json::from_str::<Value>(&starting.dispatch(request).unwrap()).unwrap()
+        };
+        assert_eq!(status(), json!({"data_state": "CHECKING"}));
+        assert!(!started.may_quit());
+        assert_eq!(
+            status(),
+            json!({"data_state": "CHECKING", "quit_waits": true})
+        );
     }
 
     /// Nobody is there who reads the start screen.

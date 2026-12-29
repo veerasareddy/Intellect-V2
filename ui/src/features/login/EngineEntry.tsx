@@ -10,9 +10,9 @@ import frame from './LoginPage.module.css'
 /** The words of 21 §2 for a first run on a computer that had an owner before. */
 const EARLIER = 'Intellect was set up on this computer before. If your records are missing, quit and put the data folder back. If you moved it away on purpose, go on.'
 const MISSING = 'Intellect cannot find its stored sign-in on this computer.'
-const LENGTH = 'A password has 12 to 128 characters. Any characters will do.'
-const WAITING = 'Intellect is still waiting. If your computer asks about Intellect’s stored sign-in, answer that question.'
-const AGAIN = 'You can also quit Intellect and open it again.'
+export const LENGTH = 'A password has 12 to 128 characters. Any characters will do.'
+export const WAITING = 'Intellect is still waiting. If your computer asks about Intellect’s stored sign-in, answer that question.'
+export const AGAIN = 'You can also quit Intellect and open it again.'
 
 interface EngineEntryProps {
   readonly owner: OwnerStatus
@@ -20,9 +20,11 @@ interface EngineEntryProps {
   readonly notice: string | null
   /** How long what was sent has had no answer; `useWaiting`. */
   readonly waited: 0 | 1 | 2
+  /** Opens the way back in with the recovery code (21 §5). */
+  readonly onForgot: () => void
 }
 
-function Notices({ owner, entry, notice, waited }: EngineEntryProps) {
+function Notices({ owner, entry, notice, waited }: Omit<EngineEntryProps, 'onForgot'>) {
   return (
     <>
       {owner.state === 'NONE' && owner.earlier_install && <Notice tone="warn" icon="alert">{EARLIER}</Notice>}
@@ -36,7 +38,7 @@ function Notices({ owner, entry, notice, waited }: EngineEntryProps) {
 }
 
 /** The fields of the card: a new password typed twice on a first run, else the password. */
-export function EngineEntry({ owner, entry, notice, waited }: EngineEntryProps) {
+export function EngineEntry({ owner, entry, notice, waited, onForgot }: EngineEntryProps) {
   const first = owner.state === 'NONE'
   const busy = entry.phase.name !== 'entering'
   // A field that is off loses the cursor, so it is put back as soon as the field can be typed in.
@@ -58,6 +60,7 @@ export function EngineEntry({ owner, entry, notice, waited }: EngineEntryProps) 
         <SubmitButton disabled={busy || entry.wait > 0 || !ready} submitting={entry.phase.name === 'sending'} welcome={entry.phase.name === 'welcome'}
           label={label} busyLabel={first ? 'Creating...' : 'Authenticating...'} />
       </div>
+      {owner.state === 'PRESENT' && <button type="button" className={styles.later} disabled={busy} onClick={onForgot}>Forgot your password?</button>}
     </form>
   )
 }

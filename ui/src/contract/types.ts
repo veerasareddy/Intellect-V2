@@ -18,7 +18,7 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, alerts_waiting?: number, session?: PlayedSession, sessions?: MarketSessions, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, alerts_waiting?: number, session?: PlayedSession, sessions?: MarketSessions, quit_waits?: boolean, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 

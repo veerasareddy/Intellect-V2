@@ -18,6 +18,8 @@ pub struct Starting {
     /// The name of the build that starts.
     pub(super) build: Option<String>,
     is_updating: Arc<AtomicBool>,
+    /// The owner has asked to quit; the quit follows the end of the start (19 §4).
+    quit_asked: Arc<AtomicBool>,
     /// The newest record from before it.
     last_before: Arc<OnceLock<EventId>>,
 }
@@ -34,6 +36,7 @@ impl Starting {
         Self {
             build,
             is_updating: Arc::default(),
+            quit_asked: Arc::default(),
             last_before: Arc::default(),
         }
     }
@@ -54,6 +57,10 @@ impl Starting {
         self.is_updating.store(true, Ordering::SeqCst);
     }
 
+    /// A Quit comes before the data is `READY`. It is kept, and `system.status` says so from now on.
+    pub fn quit_follows(&self) {
+        self.quit_asked.store(true, Ordering::SeqCst);
+    }
     /// Answers a request as `Engine::dispatch` takes it.
     pub fn dispatch(&self, request: &str) -> Result<String, EngineError> {
         let request = serde_json::from_str(request)
@@ -71,11 +78,8 @@ impl Starting {
                     false => DataState::Checking,
                 };
                 written(&SystemStatus {
-                    data_state,
-                    owner: None,
-                    alerts_waiting: None,
-                    session: None,
-                    sessions: None,
+                    quit_waits: self.quit_asked.load(Ordering::SeqCst).then_some(true),
+                    ..SystemStatus::new(data_state)
                 })
             }
             _ => Err(Self::not_ready()),
@@ -149,6 +153,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_quit_that_comes_before_the_end_of_the_start_is_told_from_then_on() {
+        let starting = Starting::default();
+        let seen = starting.clone();
+        let status = || answer(&seen, "system.status", json!({}));
+        assert_eq!(status(), json!({"data_state": "CHECKING"}));
+        starting.quit_follows();
+        assert_eq!(
+            status(),
+            json!({"data_state": "CHECKING", "quit_waits": true})
+        );
+        // Asked twice, it is still one Quit, and an update that begins does not take it back.
+        starting.quit_follows();
+        starting.updates();
+        assert_eq!(
+            status(),
+            json!({"data_state": "UPDATING", "quit_waits": true})
+        );
+    }
     #[test]
     fn a_start_tells_that_it_updates_only_when_the_data_is_that_of_an_older_schema() {
         let temp = Temp::new("tells-the-update");

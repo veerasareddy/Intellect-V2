@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { SystemVersion } from '@/contract/types'
-import { askStart, checkEngine, type EngineCheck, type StartStep } from '@/data/system'
+import { askStart, checkEngine, quitWithoutEngine, type EngineCheck, type StartStep } from '@/data/system'
 import { StartScreen } from './StartScreen'
 
 /** While the data is not ready, the next question follows this long after an answer. */
@@ -10,9 +10,9 @@ const ASK_AGAIN_MS = 500
 type Seen = Exclude<EngineCheck, { kind: 'match' }> | StartStep
 
 /** The app once the engine's data is ready; until then, or otherwise, only the start screen. */
-export function GateView({ result, children }: { result: Seen | null; children: ReactNode }) {
+export function GateView({ result, onQuit, children }: { result: Seen | null; onQuit?: (() => void) | undefined; children: ReactNode }) {
   if (result?.kind === 'ready') return children
-  return <StartScreen check={result} />
+  return <StartScreen check={result} onQuit={onQuit} />
 }
 
 /** Compares the versions once, then asks how far the start is, one question at a time. */
@@ -45,11 +45,13 @@ interface EngineGateProps {
   readonly check?: () => Promise<EngineCheck> | null
   /** It must be the same function at every render. */
   readonly ask?: () => Promise<StartStep>
+  /** Quit where no engine runs. */
+  readonly quit?: () => Promise<void>
   readonly children: ReactNode
 }
 
-export function EngineGate({ check = checkEngine, ask = askStart, children }: EngineGateProps) {
+export function EngineGate({ check = checkEngine, ask = askStart, quit = quitWithoutEngine, children }: EngineGateProps) {
   const [pending] = useState(check)
   const seen = useStart(pending, ask)
-  return pending ? <GateView result={seen}>{children}</GateView> : children
+  return pending ? <GateView result={seen} onQuit={() => { void quit() }}>{children}</GateView> : children
 }
