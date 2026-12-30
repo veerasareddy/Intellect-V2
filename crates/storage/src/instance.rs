@@ -102,11 +102,16 @@ pub fn wait_for_answer(dir: &DataDir, clock: &dyn Clock) -> RaiseAnswer {
 /// The look at the lock file while the app runs (21 §3, ADR-0056): is the file under its name still
 /// the one that this process locked? Somebody can delete or replace it by hand, and then a second
 /// Intellect could start on the same data.
+///
+/// The time at which a file was made does not tell: Windows gives a file that takes the name of a
+/// deleted one within seconds the time of the old one. So the look marks the time of the last
+/// change of the held file with a moment of its own, which a new file does not have, and that of
+/// another Intellect has another one.
 #[derive(Debug)]
 pub struct LockLook {
     path: PathBuf,
-    /// When the file was made, as far as the file system tells it.
-    made: Option<SystemTime>,
+    /// The mark as the file system has stored it. `None` when it could not be set.
+    mark: Option<SystemTime>,
 }
 
 impl LockLook {
@@ -114,23 +119,27 @@ impl LockLook {
     /// that name, as in a folder of a played session: then there is nothing to look at.
     pub fn of(dir: &DataDir) -> Option<Self> {
         let path = dir.instance_lock();
-        let file = File::open(&path).ok()?;
+        let file = File::options().write(true).open(&path).ok()?;
         match file.try_lock() {
             Err(TryLockError::WouldBlock) => {}
             Ok(()) | Err(TryLockError::Error(_)) => return None,
         }
-        let made = file.metadata().and_then(|it| it.created()).ok();
-        Some(Self { path, made })
+        // Long ago, and one for each process that runs.
+        let seconds = 1_000_000_000 + u64::from(std::process::id());
+        let mark = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds));
+        let set = mark.and_then(|mark| file.set_modified(mark).ok());
+        let mark = set.and_then(|()| file.metadata().and_then(|it| it.modified()).ok());
+        Some(Self { path, mark })
     }
 
     /// `false` when there is no file under the name any more, or another one: it can be opened and
-    /// locked, or it was made at another time. A file that cannot be opened counts as gone.
+    /// locked, or it lacks the mark. A file that cannot be opened counts as gone.
     pub fn stands(&self) -> bool {
         let Ok(file) = File::open(&self.path) else {
             return false;
         };
-        let made = file.metadata().and_then(|it| it.created()).ok();
-        let is_other = self.made.zip(made).is_some_and(|(one, other)| one != other);
+        let changed = file.metadata().and_then(|it| it.modified()).ok();
+        let is_other = self.mark.is_some_and(|mark| changed != Some(mark));
         // A lock that this one gets is freed again when the file is closed.
         let is_free = !matches!(file.try_lock(), Err(TryLockError::WouldBlock));
         !is_other && !is_free
@@ -551,8 +560,8 @@ mod tests {
             let _again = InstanceLock::take(&temp.0).unwrap();
         }
     }
-    /// A new file under the name that a second Intellect holds is not this one either: it was made
-    /// at another time.
+    /// A new file under the name that a second Intellect holds is not this one either, also when the
+    /// system gives it the time at which the old one was made.
     #[test]
     fn t_rel_016_a_lock_file_that_a_second_intellect_holds_is_not_this_one() {
         let temp = Temp::new("look-other");
