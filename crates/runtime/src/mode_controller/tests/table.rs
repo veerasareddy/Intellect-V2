@@ -351,3 +351,32 @@ fn t_saf_003_a_feed_that_is_not_live_blocks_the_entries_on_its_instrument_and_no
     run.modes.feeds(fed);
     assert_eq!(run.safety(), normal);
 }
+/// A snapshot that changes no feed publishes nothing, on no topic of the modes. One that changes a
+/// feed tells the safety topic once, and the mode topic not at all.
+#[test]
+fn t_saf_003_only_a_change_of_a_feed_is_published() {
+    let temp = Temp::new("feed-published");
+    let run = temp.start();
+    run.modes.ready();
+    let mode = run.modes.subscribe(&Topic::Mode).unwrap();
+    let safety = run.modes.subscribe(&Topic::Safety).unwrap();
+    message(&mode.messages);
+    let first = message(&safety.messages);
+    let seq = first["seq"].as_u64().unwrap();
+    for _ in 0..3 {
+        run.modes.feeds(feeds(FeedQuality::Live));
+    }
+    assert!(mode.messages.try_recv().is_err());
+    assert!(safety.messages.try_recv().is_err());
+    for _ in 0..3 {
+        run.modes.feeds(spx_is(FeedQuality::Stale));
+    }
+    let told = message(&safety.messages);
+    assert_eq!(
+        (&told["kind"], &told["seq"]),
+        (&json!("delta"), &json!(seq + 1))
+    );
+    assert_eq!(told["data"], run.safety());
+    assert!(safety.messages.try_recv().is_err());
+    assert!(mode.messages.try_recv().is_err());
+}

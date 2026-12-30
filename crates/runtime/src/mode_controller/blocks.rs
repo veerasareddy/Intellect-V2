@@ -16,6 +16,7 @@ const TRADED: [InstrumentId; 3] = [InstrumentId::Spx, InstrumentId::Spy, Instrum
 
 /// The feed of each traded instrument, in the order of `TRADED`, as the newest snapshot of the
 /// market says it. Before the trading core has seen one nothing is known, and that is DOWN.
+#[derive(PartialEq, Eq)]
 pub(super) struct Feeds([FeedQuality; 3]);
 
 impl Default for Feeds {
@@ -33,9 +34,13 @@ impl ModeController {
             let found = newest.iter().find(|(instrument, _)| *instrument == of);
             found.map_or(FeedQuality::Down, |(_, feed)| *feed)
         };
+        let feeds = Feeds(TRADED.map(feed));
         let mut state = self.lock();
-        state.feeds = Feeds(TRADED.map(feed));
-        self.settle(&mut state);
+        // Most snapshots change no feed, and then nothing is published.
+        if state.feeds != feeds {
+            state.feeds = feeds;
+            self.settle(&mut state);
+        }
     }
 
     /// What the table of 16 §7 says now, or the reason for its "Refused". Only the blocks of the
