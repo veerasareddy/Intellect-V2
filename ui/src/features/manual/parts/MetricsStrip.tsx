@@ -1,51 +1,55 @@
-import type { VixLevel } from '@/contract/types'
-import type { Manual } from '@/data/manual'
-import type { Positions } from '@/data/positions'
-import { formatMoney } from '@/shared/money'
-import { pnlTone } from '@/shared/tone'
-import { totalText } from '../logic/totals'
+import type { Venue, VixLevel } from '@/contract/types'
+import { venueName } from '@/shared/figures'
+import { books } from '@/shared/positions/books'
+import { money, toneOf } from '@/shared/positions/words'
+import type { Book } from '../useBook'
 import { RuleGauges } from './RuleGauges'
 import styles from './MetricsStrip.module.css'
-function Metric({ label, value, tone }: { label: string; value: string; tone?: string }) {
+
+function Metric({ label, value, tone }: { label: string; value: string; tone?: string | undefined }) {
   return <div className={styles.metric} data-tone={tone}><span>{label}</span><strong>{value}</strong></div>
 }
-/** Which broker does what, as the old sample data has it. */
-function split(data: Manual): string {
-  const data_ = data.venues.find((v) => v.data), exec = data.venues.find((v) => v.exec)
-  if (!data_ || !exec) return 'No broker supplies this instrument'
-  return data_.id === exec.id ? `${data_.label} supplies prices and takes orders` : `Split: ${data_.label} = prices → ${exec.label} = orders`
-}
-/** Inside the app the prices are the engine's, so the sample data's word on who supplies them is not said. */
-function ordersOnly(data: Manual): string {
-  const exec = data.venues.find((v) => v.exec)
-  return exec ? `${exec.label} takes the orders` : 'No broker takes orders of this instrument'
-}
-function Venues({ data, inApp }: { data: Manual; inApp: boolean }) {
+
+/** The accounts the engine names, broker by broker. */
+function Venues({ venues }: { readonly venues: readonly Venue[] | null }) {
   return (
     <div className={styles.venues}>
       <div className={styles.chips}>
-        {data.venues.map((v) => (
-          <span key={v.id} className={styles.venue} data-linked={v.linked} data-state={v.state}>
-            <b>{v.label}</b>{v.data && !inApp ? <i>DATA</i> : null}{v.exec ? <i>EXEC</i> : null}<em>{v.linked ? (v.net_liq === null ? v.state : formatMoney(v.net_liq, data.currency, { whole: true })) : 'not set up'}</em>
+        {(venues ?? []).map((v) => (
+          <span key={v.id} className={styles.venue} data-linked={v.accounts.length > 0} data-state={v.state ?? undefined}>
+            <b>{venueName(v.id)}</b><em>{v.accounts.length === 0 ? 'not set up' : (v.state ?? '—')}</em>
           </span>
         ))}
       </div>
-      <p className={styles.split}>{inApp ? ordersOnly(data) : split(data)}</p>
+      {venues === null ? <p className={styles.split}>The brokers are not known.</p> : null}
     </div>
   )
 }
-/** The day at a glance beside the ticket: P&L, positions, orders, capital, the VIX regime, the trend decision, and which broker does what. */
-export function MetricsStrip({ data, strip, inApp, vix, vixQuality }: { data: Manual; strip: Positions | null; inApp: boolean; vix: VixLevel | null; vixQuality: string | null }) {
-  const currencies = strip?.positions.map((p) => p.currency) ?? []
-  const pnl = strip?.summary.net_pnl ?? 0
+
+/** The figures of one book: a dry run is never added to what is at a broker. */
+function Totals({ book }: { readonly book: Book }) {
+  if (book.data === null) return <><Metric label="Net P/L" value="—" /><Metric label="Positions" value="—" /><Metric label="Orders" value="—" /></>
+  const old = book.old ? ' (old)' : ''
+  return books(book.data.totals).map(({ label, totals }) => {
+    const of = label === null ? '' : ` · ${label}`
+    return (
+      <span key={label ?? 'one'} className={styles.book}>
+        <Metric label={`Net P/L${of}${old}`} value={money(totals.net_pnl, { sign: true })} tone={book.old ? undefined : toneOf(totals.net_pnl)} />
+        <Metric label={`Positions${of}${old}`} value={String(totals.positions)} />
+        <Metric label={`Orders${of}${old}`} value={String(totals.working_orders)} />
+      </span>
+    )
+  })
+}
+
+/** The day at a glance beside the ticket: P&L, positions, orders, the VIX regime, the trend decision and the brokers. */
+export function MetricsStrip({ book, vix, vixQuality }: { readonly book: Book; readonly vix: VixLevel | null; readonly vixQuality: string | null }) {
   return (
     <div className={styles.strip}>
-      <Metric label="Net P/L" value={strip ? totalText(pnl, currencies, { sign: true }) : '—'} tone={strip ? pnlTone(pnl) : 'none'} />
-      <Metric label="Positions" value={strip ? String(strip.summary.positions) : '—'} />
-      <Metric label="Orders" value={strip ? String(strip.summary.working_orders) : '—'} />
-      <Metric label="Ticket capital" value={formatMoney(data.defaults.capital, data.currency, { whole: true })} />
+      <Totals book={book} />
+      <Metric label="Ticket capital" value="—" />
       <RuleGauges vix={vix} vixQuality={vixQuality} />
-      <Venues data={data} inApp={inApp} />
+      <Venues venues={book.venues} />
     </div>
   )
 }

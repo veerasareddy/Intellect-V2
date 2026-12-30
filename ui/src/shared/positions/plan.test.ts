@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Order, Position } from '@/contract/types'
-import type { PositionsEngine } from '@/data/positionsEngine'
-import { held, order, position, sale, waiting } from '../testData'
-import { askedBy, confirmationOf, priceFormOf, toAsk, type Action, type Seen } from './plan'
+import { held, order, position, sale, waiting } from './testData'
+import { askedBy, confirmationOf, priceFormOf, toAsk, type Action, type Commands, type Seen } from './plan'
 
 const NOT_SAID = 'The broker has not confirmed what you hold. If you already sold there, this sale opens a short position.'
 const AT_ONCE = 'Intellect judges this position by its rules at once. One of them is due now, so it can be sold right away.'
@@ -14,8 +13,8 @@ const seen = (positions: Position[] = [position()], orders: Order[] = [], unassi
 function engine() {
   const sent: unknown[][] = []
   const record = (name: string) => (...args: unknown[]) => { sent.push([name, ...args]); return Promise.resolve({ kind: 'answer', data: { command_id: 'c' } }) }
-  const at = Object.fromEntries(['flatten', 'flattenAll', 'cancel', 'cancelAll', 'takeOver', 'handBack', 'assign', 'limitExit', 'modify'].map((n) => [n, record(n)]))
-  return { at: at as unknown as PositionsEngine, sent }
+  const at = Object.fromEntries(['flatten', 'flattenAll', 'cancel', 'cancelAll', 'takeOver', 'handBack', 'assign', 'limitExit', 'limitExitOverCost', 'modify'].map((n) => [n, record(n)]))
+  return { at: at as unknown as Commands, sent }
 }
 
 async function pressed(action: Action, at: Seen, ticked = false) {
@@ -25,6 +24,24 @@ async function pressed(action: Action, at: Seen, ticked = false) {
   await plan.run(e.at, ticked)
   return { plan, sent: e.sent }
 }
+
+describe('cancel all', () => {
+  it('names the positions that it leaves without a sell order (13 §5c)', async () => {
+    const at = seen([position(), position({ trade_id: 'T-B' })], [order()])
+    const { plan } = await pressed({ kind: 'cancel-all' }, at)
+    expect(plan.message).toContain('Left without a sell order: SPX 5970 Call (#T-A).')
+    expect(plan.message).not.toContain('#T-B')
+    expect((await pressed({ kind: 'cancel-all' }, seen([position()], []))).plan.message).not.toContain('Left without')
+  })
+})
+
+describe('a limit sell above cost', () => {
+  it('asks first and sends the share, not a price the page worked out', async () => {
+    const { plan, sent } = await pressed({ kind: 'sell-above', trade: 'T-A', share: '0.1', words: '10%' }, seen())
+    expect(plan.message).toContain('10% above what it cost')
+    expect(sent).toEqual([['limitExitOverCost', 'T-A', '0.1']])
+  })
+})
 
 describe('a sale at market', () => {
   it('asks first and sends the trade with no confirmation of the broker', async () => {

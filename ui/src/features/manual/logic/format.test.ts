@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { ageText, dollars, pctTone, signedPercent } from './format'
+import { ageText, pctTone, signedPercent } from './format'
 describe('manual format', () => {
-  it('writes dollars with separators and the currency', () => {
-    expect(dollars('2150.00', 'USD')).toBe('$2,150.00')
-  })
   it('signs a percent change and calls zero flat', () => {
     expect(signedPercent(1.234)).toBe('+1.23%')
     expect(signedPercent(-0.5)).toBe('-0.50%')

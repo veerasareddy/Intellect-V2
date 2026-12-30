@@ -5,11 +5,10 @@ import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Position } from '@/contract/types'
-import type { PositionsEngine } from '@/data/positionsEngine'
-import type { Seen } from './logic/plan'
-import { ActionDialogs } from './parts/ActionDialogs'
+import { ActionDialogs } from './ActionDialogs'
+import type { Seen } from './plan'
 import { held, position, waiting } from './testData'
-import { useActions, type Actions } from './useActions'
+import { useActions, type ActionEngine, type Actions } from './useActions'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 // jsdom has no modal dialog.
@@ -24,7 +23,7 @@ const record = (name: string) => (...args: unknown[]) => {
 }
 /** Close all that never gets its answer. */
 const unanswered = () => { sent.push(['flattenAll']); return new Promise(() => undefined) }
-const engine = { flatten: record('flatten'), flattenAll: unanswered, positions: { retry: () => undefined }, orders: { retry: () => undefined } } as unknown as PositionsEngine
+const engine = { flatten: record('flatten'), flattenAll: unanswered, positions: { retry: () => undefined }, orders: { retry: () => undefined } } as unknown as ActionEngine
 
 const seen = (...positions: Position[]): Seen => ({ data: held(positions), orders: [] })
 

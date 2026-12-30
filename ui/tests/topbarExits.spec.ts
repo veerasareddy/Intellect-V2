@@ -3,7 +3,7 @@
 // The exchanges written here are TEST MESSAGES.
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { held, order, position } from '../src/features/positions/testData'
+import { held, order, position } from '../src/shared/positions/testData'
 import { test } from './replay/engine'
 import { followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'

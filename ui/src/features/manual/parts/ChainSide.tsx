@@ -4,7 +4,8 @@ import { FlashPrice } from '@/shared/FlashPrice'
 import type { EntryKey, Right } from '../logic/ticket'
 import styles from './ChainSide.module.css'
 
-export interface Marks { readonly qty: number; readonly working: number }
+/** `held`: the quantity of each position in this contract, as the engine sent it; null where there is none. */
+export interface Marks { readonly held: string | null; readonly working: number }
 interface SideProps {
   /** Null where the chain has no contract on this side of the strike. */
   readonly o: ChainOption | null
@@ -22,7 +23,7 @@ interface SideProps {
 const MOXY = { BULL: { tone: 'bull', words: 'Moxy bullish' }, BEAR: { tone: 'bear', words: 'Moxy bearish' }, NONE: { tone: 'none', words: 'Moxy not known yet' } } as const
 
 function Quote({ price, kind, name, watch, onClick }: { price: string | null; kind: 'bid' | 'ask'; name: string; watch: boolean; onClick: () => void }) {
-  // The ticket takes its own, old sample price until it moves to the engine, so no price is promised.
+  // The ticket takes the price of the chain at that moment, so none is promised here.
   const says = price === null ? `${name}, no ${kind}` : `${name}, ${kind} ${written(price)}: load it`
   return (
     <button type="button" className={styles.quote} aria-label={says} disabled={price === null} onClick={onClick}>
@@ -37,8 +38,8 @@ function Delta({ o, name, onClick }: { o: ChainOption | null; name: string; onCl
 }
 
 function Held({ marks }: { readonly marks: Marks }) {
-  if (marks.qty === 0 && marks.working === 0) return null
-  return <span className={styles.marks}>{marks.qty > 0 ? <b data-kind="held" title={`${String(marks.qty)} held`}>▲{marks.qty}</b> : null}{marks.working > 0 ? <b data-kind="working" title={`${String(marks.working)} working`}>◷{marks.working}</b> : null}</span>
+  if (marks.held === null && marks.working === 0) return null
+  return <span className={styles.marks}>{marks.held === null ? null : <b data-kind="held" title={`${marks.held} held`}>▲{marks.held}</b>}{marks.working > 0 ? <b data-kind="working" title={`${String(marks.working)} working`}>◷{marks.working}</b> : null}</span>
 }
 
 /**
@@ -46,7 +47,7 @@ function Held({ marks }: { readonly marks: Marks }) {
  * ask (buy now); the bid loads it priced at the bid (wait for the market to come to you). Nothing is sent by a click here.
  */
 export function ChainSide({ o, right, name, label, itm, chosen, marks, onLoad, onChart }: SideProps) {
-  const watched = chosen || marks.qty > 0 || marks.working > 0
+  const watched = chosen || marks.held !== null || marks.working > 0
   const delta = <Delta o={o} name={name} onClick={() => { onLoad() }} />
   const bid = <Quote price={o?.bid ?? null} kind="bid" name={name} watch={watched} onClick={() => { onLoad('BID') }} />
   const ask = <Quote price={o?.ask ?? null} kind="ask" name={name} watch={watched} onClick={() => { onLoad('ASK') }} />
