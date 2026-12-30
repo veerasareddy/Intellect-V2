@@ -6,8 +6,8 @@ use intellect_core::enums::{Book, FeedQuality, Shield, WealthPlan};
 use intellect_core::event::{DefinitionId, PlanActivated, PlanMember};
 use intellect_core::id::{DecisionId, IdSource, PayloadHash};
 use intellect_core::market_types::{
-    Chain, FeedEpoch, Greeks, HistoryState, InstrumentState, MarketSnapshot, OptionFigures,
-    OptionState, Quote, QuoteSide, Timed, Unqualified,
+    Chain, FeedEpoch, Greeks, HistoryState, InstrumentState, LastPrice, MarketSnapshot, NoChain,
+    OptionFigures, OptionState, Quote, QuoteSide, Timed, Unqualified,
 };
 use intellect_core::num::Qty;
 use intellect_core::rule::TimeFrame;
@@ -111,6 +111,33 @@ pub fn spy_at(registry: &Registry, bid: &str, ask: &str, at: TsNs) -> MarketSnap
     }
 }
 
+/// The VIX at this value, which came in now, with its feed in this state. It is read and never
+/// traded.
+pub fn vix_at(value: &str, feed: FeedQuality, at: TsNs) -> InstrumentState {
+    let last = LastPrice {
+        price: px(value),
+        size: None,
+        day_volume: None,
+    };
+    InstrumentState {
+        instrument: InstrumentId::Vix,
+        ended: None,
+        session: None,
+        feed,
+        quote: Quote::default(),
+        last: Some(Timed {
+            value: last,
+            source_ts: Some(at),
+            recv_ts: at,
+            epoch: FeedEpoch(1),
+            seq: None,
+        }),
+        charts: Vec::new(),
+        chain: Err(NoChain::AnalyticsOnly),
+        figures: OptionFigures::default(),
+    }
+}
+
 const fn first<T>(id: T) -> (T, DefinitionVersion) {
     (id, DefinitionVersion::FIRST)
 }
@@ -127,6 +154,11 @@ pub fn plan() -> Plan {
 /// The plan that follows the archive of the strategy: its scanner runs on alone.
 pub fn without_the_strategy() -> Plan {
     plan_of(2, vec![DefinitionId::Scanner(SCANNER.parse().unwrap())])
+}
+
+/// The plan that follows the archive of the scanner too: nothing runs.
+pub fn nothing() -> Plan {
+    plan_of(3, Vec::new())
 }
 
 fn plan_of(plan_epoch: u64, ids: Vec<DefinitionId>) -> Plan {

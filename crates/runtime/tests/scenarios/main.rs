@@ -7,6 +7,7 @@
 
 mod archive;
 mod crash;
+mod facts;
 mod harness;
 mod ladder;
 mod line;
