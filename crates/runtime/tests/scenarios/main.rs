@@ -5,7 +5,9 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+mod archive;
 mod crash;
+mod facts;
 mod harness;
 mod ladder;
 mod line;

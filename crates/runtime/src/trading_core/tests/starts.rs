@@ -3,20 +3,25 @@
 
 use super::*;
 use crate::boot::Linked;
+use crate::config_authority::InForce;
+use crate::config_authority::tests::{body_with, foreign};
 use crate::engine::tests::boot::{PASSWORD, resume};
 use crate::engine::tests::{
-    create_owner, gives_it_the_core, modes_of, on_the_definitions, open_session, plan_of,
-    record_an_owner, trading_core_of,
+    create_owner, gives_it_the_core, in_force_of, modes_of, on_the_definitions, open_session,
+    plan_of, record_an_owner, trading_core_of,
 };
 use crate::engine::{Engine, StartError};
 use crate::market_loop::tests::until;
 use crate::memory_store::MemoryStore;
-use bench::{Probe, Temp, owner_command};
+use bench::{Probe, Temp, owner_command, venue_of};
 use intellect_core::event::{OrderCreated, OrderNotSent, ShieldStateChanged};
+use intellect_core::market_types::OptionState;
 use intellect_core::time::{SystemClock, VirtualClock};
 use intellect_core::trading_types::HaltCause;
+use serde_json::Value;
 use std::num::NonZeroU32;
 use storage::journal::CHECKPOINT_THRESHOLD;
+use storage::paths::DataDir;
 use trading::alert_policy::UNPLANNED_STOP;
 
 /// What outlives the process: the data, the time and the venue.
@@ -358,4 +363,139 @@ fn t_stu_043_the_core_has_the_plan_before_the_command_is_answered() {
         let engine = left.starts();
         assert_eq!(plan_of(&engine).activated().cloned(), activated);
     }
+}
+
+/// The three settings of the stop ladder: price steps below the bid, the milliseconds of a rung, and
+/// how many times it goes lower before the market order.
+fn ladder([ticks, interval, reprices]: [i64; 3]) -> BTreeMap<String, SettingValue> {
+    let ids = [
+        "ladder.ticks_below_bid",
+        "ladder.rung_interval_ms",
+        "ladder.reprices",
+    ];
+    let values = ids.into_iter().zip([ticks, interval, reprices]);
+    values
+        .map(|(id, value)| (id.to_owned(), SettingValue::Int(value)))
+        .collect()
+}
+
+/// The record of a version that the owner has applied, with the shipped values and these.
+fn applied(number: u64, values: &BTreeMap<String, SettingValue>) -> Record {
+    let mut body: Value = serde_json::from_str(&body_with(14)).unwrap();
+    for (id, value) in values {
+        let SettingValue::Int(value) = value else {
+            panic!("{id} is no number");
+        };
+        body[id] = (*value).into();
+    }
+    let mut record = foreign(number, &body.to_string(), Vec::new());
+    record.idempotency_key = IdempotencyKey::from_bytes([u8::try_from(number).unwrap(); 32]);
+    record
+}
+
+/// The call at this bid, which comes in now and shows no size.
+fn bid_now(clock: &dyn Clock, bid: &str) -> Arc<OptionState> {
+    let ask = Px::from_micros(px(bid).micros() + 100_000).to_string();
+    let mut state = option((CALL, bid, &ask));
+    for side in [&mut state.quote.bid, &mut state.quote.ask] {
+        side.as_mut().unwrap().recv_ts = clock.ts_ns();
+    }
+    // Without a size the simulated broker fills no sell at it.
+    if let Some(bid) = &mut state.quote.bid {
+        bid.value.size = None;
+    }
+    Arc::new(state)
+}
+
+/// The price of each order that was placed after the first ones, the oldest first.
+fn placed(venue: &Probe, after: usize) -> Vec<OrderPrice> {
+    let inner = venue.lock();
+    let placed = inner
+        .sent
+        .iter()
+        .skip(after)
+        .filter(|it| it.kind == "place");
+    placed.filter_map(|it| it.price).collect()
+}
+
+/// Scenario 108, `EXIT_BY_ITS_RECEIPT`: a stop ladder runs by version 1 of the settings when the
+/// owner applies version 2 with other values of all three ladder fields, and the engine ends in the
+/// middle of the ladder. The next start brings version 1 for the trade, so every rung after it goes
+/// by its values, neither by those in force nor by those that ship: 4 price steps below a bid that
+/// falls by 2 steps at each rung, a rung of 2 seconds, and 5 rungs after the first before the market
+/// order. Version 2 would sell at the market after 2 rungs, and the shipped values after 4.
+#[test]
+fn scenario_108_a_ladder_goes_on_by_the_values_of_its_receipt_after_a_restart() {
+    let own = ladder([4, 2_000, 5]);
+    let shipped = InForce::shipped().now().settings().clone();
+    assert_ne!(
+        (shipped.ladder_ticks_below_bid, shipped.ladder_reprices),
+        (4, 5)
+    );
+    let clock = Setup::clock();
+    let at_the_start = (Temp::new(), Arc::clone(&clock), venue_of(&clock));
+    let journaled = |_: &DataDir, journal: &JournalWriter, _: &ToCore| {
+        let seq = journal.append(applied(1, &own)).unwrap();
+        journal.wait_durable(seq).unwrap();
+    };
+    let tell = (|_: Answer| (), journaled);
+    let mut setup = Setup::on(at_the_start, 7, ToCore::default(), tell);
+    setup.parts.in_force = InForce::shipped_but(own.clone()).unwrap();
+    setup.parts.modes.ready();
+    let mut bench = setup.begin();
+    let config = bench.core.world.in_force.now();
+    assert_eq!(config.version().number, 1);
+    let offer = bench.offer_under(config);
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    let entry = bench.last_order();
+    bench.durable();
+    bench.lap();
+    let qty = bench.order(entry).unwrap().open_qty();
+    bench.at_the_venue(Act::OrderFilled {
+        order: entry,
+        fill: Fill {
+            qty: Qty::new(qty.into()),
+            px: px("3.70"),
+        },
+    });
+    bench.goes_on(3);
+    let before = bench.venue.lock().sent.len();
+    // The hard stop is 20 % below 3.70. Each rung comes after its 2 seconds.
+    for bid in ["2.50", "2.40"] {
+        bench.to_core.quote(bid_now(&*bench.clock, bid));
+        bench.goes_on(21);
+    }
+    let rungs = ["2.30", "2.20"].map(|limit| OrderPrice::Limit(px(limit)));
+    assert_eq!(placed(&bench.venue, before), rungs);
+    let seq = bench
+        .journal
+        .append(applied(2, &ladder([1, 500, 1])))
+        .unwrap();
+    bench.journal.wait_durable(seq).unwrap();
+    let left = Left::by(bench);
+    let engine = left.starts();
+    assert_eq!(in_force_of(&engine).now().version().number, 2);
+    let to_core = trading_core_of(&engine);
+    let mut at = Vec::new();
+    let bids = ["2.30", "2.20", "2.10", "2.00", "1.90", "1.80", "1.70"];
+    for (n, bid) in (3..).zip(bids) {
+        left.waits(|| {
+            to_core.quote(bid_now(&*left.clock, bid));
+            placed(&left.venue, before).len() >= n
+        });
+        at.push(left.clock.mono_ns().0);
+    }
+    // The start decides the stop again, and its round has the six rungs of version 1.
+    let limits = [
+        "2.30", "2.20", "2.10", "2.00", "1.90", "1.80", "1.70", "1.60",
+    ];
+    let mut ladder: Vec<_> = limits.map(|it| OrderPrice::Limit(px(it))).into();
+    ladder.push(OrderPrice::Market);
+    assert_eq!(placed(&left.venue, before), ladder);
+    for rung in at.windows(2) {
+        assert!(rung[1] - rung[0] >= 1_500_000_000, "{at:?}");
+    }
+    engine.shutdown().unwrap();
 }

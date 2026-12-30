@@ -5,13 +5,16 @@
 //! The core can end at any record and then begins again from the journal alone.
 
 use crate::line::{Answers, Ids, Line, handed};
-use crate::market::{SCANNER, SPY, STRATEGY, offer, option, plan, spy_at};
+use crate::market::{
+    SCANNER, SPY, STRATEGY, offer, option, plan, spy_at, vix_at, without_the_strategy,
+};
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
+use api::envelope::Refusal;
 use intellect_core::config::SettingValue;
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
 use intellect_core::definition::DefinitionVersion;
-use intellect_core::enums::{Book, Environment, Shield, Side, WealthPlan};
+use intellect_core::enums::{Book, Environment, FeedQuality, Shield, Side, WealthPlan};
 use intellect_core::event::{
     BrokerFact, Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream,
 };
@@ -27,8 +30,9 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs, VirtualClock};
 use intellect_core::trading_types::{
-    CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderPurpose, OrderState,
-    OrderTerms, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities, VenueState,
+    AccountSummary, CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderPurpose,
+    OrderState, OrderTerms, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities,
+    VenueEvent, VenueReport, VenueState,
 };
 use market::registry::Registry;
 use runtime::trading_core::by_hand::{ByHand, Run};
@@ -38,12 +42,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use std::{env, fs, process};
+use std::{env, fs, process, thread};
 use storage::journal::{Answer, CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
+use storage::read::trading::Moment;
 use trading::account::{Account, Exit, Lent, LimitAt, Policy, Restored, What};
+use trading::alert_policy::{AlertPolicy, Known, OrderFacts, Raise, Wish};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
+use trading::signal::plan::Plan;
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
 pub const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -176,6 +183,9 @@ pub struct Harness {
     has_a_shield: bool,
     /// How long an entry of a strategy waits for its fill, in seconds.
     entry_timeout_s: u32,
+    /// What the VIX is at, and how its feed is, when a strategy proposes. `None`: the market has no
+    /// VIX.
+    pub vix: Option<(&'static str, FeedQuality)>,
     core: ByHand,
     changes: BTreeMap<String, SettingValue>,
     store: Store,
@@ -323,6 +333,7 @@ impl Harness {
             above_since: None,
             has_a_shield: false,
             entry_timeout_s: 300,
+            vix: None,
             core,
             changes,
             store,
@@ -342,7 +353,13 @@ impl Harness {
     /// leave, the bid is `then` (30 §3).
     pub fn propose(&mut self, bid: &str, then: &str) -> Proposed {
         let above = |bid: &str| Px::from_micros(px(bid).micros() + 20_000).to_string();
-        let market = Arc::new(spy_at(&self.registry, bid, &above(bid), self.at()));
+        let mut market = spy_at(&self.registry, bid, &above(bid), self.at());
+        if let Some((value, feed)) = self.vix {
+            market
+                .instruments
+                .push(Arc::new(vix_at(value, feed, self.at())));
+        }
+        let market = Arc::new(market);
         self.core.to_core().market(Arc::clone(&market));
         self.laps();
         let now = MonoNs(self.now);
@@ -368,26 +385,33 @@ impl Harness {
     /// from getting there is ordered again, as the owner would.
     pub fn buy(&mut self, buy: &Buy) -> OrderId {
         for _ in 0..2 {
-            self.is_ready();
-            let intent = intent(buy, self.at());
-            let intent = match self.has_a_shield {
-                true => of_a_strategy(intent, self.entry_timeout_s),
-                false => intent,
-            };
-            let entry = What::Entry {
-                approved: Box::new(ApprovedIntent::for_tests(intent)),
-                reference: VenueContractRef::new(VenueId::Sim, buy.of, NonZeroU32::MIN).unwrap(),
-            };
-            let (created, refused) = self.takes(entry);
-            assert_eq!(refused, None);
-            self.settle();
             // The step that has made it can be lost.
-            let works = |id: &OrderId| self.state(*id) == Some(OrderState::Acked);
-            if let Some(order_id) = created.filter(works) {
+            let created = self.tries(buy);
+            if let Some(order_id) = created.filter(|id| self.state(*id) == Some(OrderState::Acked))
+            {
                 return order_id;
             }
         }
         panic!("the order never works");
+    }
+
+    /// Orders an approved buy once, and waits until the broker has answered. Gives the order, unless
+    /// a crash has lost the step that made it.
+    pub fn tries(&mut self, buy: &Buy) -> Option<OrderId> {
+        self.is_ready();
+        let intent = intent(buy, self.at());
+        let intent = match self.has_a_shield {
+            true => of_a_strategy(intent, self.entry_timeout_s),
+            false => intent,
+        };
+        let entry = What::Entry {
+            approved: Box::new(ApprovedIntent::for_tests(intent)),
+            reference: VenueContractRef::new(VenueId::Sim, buy.of, NonZeroU32::MIN).unwrap(),
+        };
+        let (created, refused) = self.takes(entry);
+        assert_eq!(refused, None);
+        self.settle();
+        created
     }
 
     /// Nobody orders an entry before the broker has said what is there.
@@ -508,6 +532,30 @@ impl Harness {
         self.laps();
     }
 
+    /// The broker writes this beside each code with which it refuses an order.
+    pub fn writes(&mut self, words: &str) {
+        self.line.broker().words = Some(words.to_owned());
+    }
+
+    /// The broker says how much money the account has now: some came in or went out.
+    pub fn has_money(&mut self, dollars: i128) {
+        let report = VenueReport::AccountSummary(AccountSummary {
+            account: simulated(),
+            equity: usd(dollars),
+            buying_power: usd(dollars),
+            cash: Some(usd(dollars)),
+            day_trades_left: None,
+            venue_ts: Some(self.at()),
+        });
+        let event = VenueEvent {
+            ts_ns: self.at(),
+            mono_ns: MonoNs(self.now),
+            report,
+        };
+        self.line.broker().also.push_back(event);
+        self.laps();
+    }
+
     /// How the broker answers from now on.
     pub fn answers(&mut self, answers: Answers) {
         self.line.broker().answers = answers;
@@ -577,6 +625,29 @@ impl Harness {
         });
     }
 
+    /// The owner archives the strategy. The core swaps its plan for the one that follows, in which
+    /// the scanner runs on alone (12 §9.5). The records of the archive are those of the definitions,
+    /// which no scenario here has. An engine that takes over runs the plan of the start.
+    pub fn archives(&mut self) {
+        self.runs(without_the_strategy());
+    }
+
+    /// The core swaps its plan for this one, as after an archive.
+    pub fn runs(&mut self, plan: Plan) {
+        let to_core = self.core.to_core().clone();
+        let plan = Arc::new(plan);
+        let core = &mut self.core;
+        thread::scope(|scope| {
+            let taken = scope.spawn(move || to_core.activate(plan));
+            while !taken.is_finished() {
+                core.lap().unwrap();
+                thread::yield_now();
+            }
+            taken.join().unwrap().unwrap();
+        });
+        self.laps();
+    }
+
     /// The hard stop of the trade that this order has entered is breached. The shields decide it in
     /// M1-32.
     pub fn stops(&mut self, entry: OrderId) {
@@ -611,7 +682,7 @@ impl Harness {
         });
     }
 
-    fn trade_of(&self, entry: OrderId) -> TradeId {
+    pub fn trade_of(&self, entry: OrderId) -> TradeId {
         let mut created = self.records.iter().filter_map(|it| match &it.event {
             Event::OrderCreated(it) if it.order_id == entry => Some(it.trade_id),
             _ => None,
@@ -770,6 +841,40 @@ impl Harness {
             _ => None,
         });
         issued.collect()
+    }
+
+    /// What the pages read, from the tables that the journal keeps.
+    pub fn reads<T>(&mut self, read: impl FnOnce(&Moment<'_>) -> T) -> T {
+        read(&self.store.reader.moment().unwrap())
+    }
+
+    /// Every alert that the records raise, with its text as the owner reads it, the oldest first.
+    pub fn alerts(&self) -> Vec<Raise> {
+        let reader = &self.store.reader;
+        let order = |id| {
+            let found = reader.alerted_order(id).unwrap()?;
+            Some(OrderFacts {
+                trade_id: found.trade_id,
+                is_entry: found.is_entry,
+                side: found.side,
+                qty: found.qty,
+                exposure: found.exposure,
+            })
+        };
+        let say = |reason: &Reason| Refusal::from(reason.clone()).to_string();
+        let at = |at: TsNs| at.0.to_string();
+        let known = Known {
+            order: &order,
+            say: &say,
+            at: &at,
+        };
+        let mut policy = AlertPolicy::default();
+        let wishes = self.records.iter().flat_map(|it| policy.wishes(it, &known));
+        let raised = wishes.filter_map(|wish| match wish {
+            Wish::Raise(raise) => Some(raise),
+            Wish::End { .. } => None,
+        });
+        raised.collect()
     }
 
     /// The status of each of them.
