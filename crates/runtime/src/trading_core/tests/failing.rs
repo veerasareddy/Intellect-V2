@@ -1171,11 +1171,10 @@ fn scenario_99_a_stop_asked_before_the_start_has_finished_says_what_is_not_known
         (true, PlatformMode::Reconciling),
     ] {
         let mut both = Both::new();
-        both.bench.loses_the_venue();
         both.bench.modes.begin_stop(false);
         both.bench.modes.keep_running(is_loaded);
         let list = asks(&mut both, mode);
-        assert_eq!(list["venues_not_ready"], json!(["sim"]), "{mode:?}");
+        assert_eq!(list["venues_not_ready"], json!([]), "{mode:?}: {list}");
     }
     // The latch is named in both, until the Resume has committed its records and released it.
     let mut both = Both::new();

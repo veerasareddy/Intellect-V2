@@ -23,9 +23,10 @@ pub(crate) struct Seen {
     pub in_window: bool,
     /// The trading core has not said what is open, or no longer does. The rest is its last word.
     pub is_silent: bool,
-    /// A Resume does every step of the start again (04 §6), so until its records are committed what
-    /// is open is not known.
-    pub is_replaying: bool,
+    /// The start has not finished (19 §4): a Resume replays its records, and after "Keep running"
+    /// the platform is RECONCILING or BOOTING until the steps of 04 §6 that the stop left out have
+    /// run (08 T-FSM-322, T-FSM-323). Until then what is open is not known.
+    pub is_start_unfinished: bool,
     pub at: OpenAtStop,
     /// Every latched cause since the last Resume.
     pub halts: Vec<(HaltCause, TsNs)>,
@@ -59,7 +60,7 @@ pub(crate) struct Unfinished {
 impl Seen {
     pub fn is_state_known(&self) -> bool {
         !self.is_silent
-            && !self.is_replaying
+            && !self.is_start_unfinished
             && self.at.open.is_all_named
             && self.at.venues_not_ready.is_empty()
     }
@@ -147,7 +148,7 @@ impl Seen {
             && !has_a_halt
             && is_written
             && !self.is_silent
-            && !self.is_replaying;
+            && !self.is_start_unfinished;
         if is_only_news && news.is_empty() {
             return None;
         }
@@ -160,7 +161,7 @@ impl Seen {
         let left = Self {
             in_window: self.in_window,
             is_silent: self.is_silent,
-            is_replaying: self.is_replaying,
+            is_start_unfinished: self.is_start_unfinished,
             at: OpenAtStop {
                 open: AtStop {
                     positions: waits,

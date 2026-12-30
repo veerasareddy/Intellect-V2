@@ -237,7 +237,11 @@ impl PlannedStop {
         let has_owner = has_owner();
         // What an earlier look still waits for can be old by now.
         state.core.question = None;
-        let seen = self.look(state, FIRST_LOOK);
+        let mut seen = self.look(state, FIRST_LOOK);
+        // A LOAD or a Leave replaces the session, so nothing of an unfinished start is lost by it.
+        if !matches!(request.ending, Ending::Quit | Ending::Restart) {
+            seen.is_start_unfinished = false;
+        }
         let mut confirmed = seen.clone();
         // Without an owner nothing can be open.
         if has_owner && seen.needs_confirmation() {
@@ -579,7 +583,10 @@ impl PlannedStop {
         Seen {
             in_window: is_in_window(&self.around.registry, self.around.time.ts_ns()),
             is_silent,
-            is_replaying: modes.platform_mode() == PlatformMode::Replaying,
+            is_start_unfinished: matches!(
+                modes.platform_mode(),
+                PlatformMode::Booting | PlatformMode::Replaying | PlatformMode::Reconciling
+            ),
             at: state.core.last.clone(),
             halts: modes.latched(),
             hangs: commit.or(core),
