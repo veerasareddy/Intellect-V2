@@ -372,6 +372,8 @@ const RECORDINGS: [(&str, Before, Script); 36] = [
         engine.send_all(&SAFETY);
         engine.plays_the_trade();
         engine.send_all(&DASHBOARD);
+        engine.tells_the_story();
+        engine.send(STORY_TOPICS[1]);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {
