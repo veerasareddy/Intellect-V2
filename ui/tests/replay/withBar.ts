@@ -1,4 +1,4 @@
-// TEST MESSAGES for the top bar, which reads the topics `mode`, `safety`, `positions` and `system`
+// TEST MESSAGES for the top bar, which reads the topics `mode`, `safety`, `positions`, `system` and `alerts`
 // on every page: the recordings were made before it. A recording that names one says it itself.
 
 export const PAPER = { environment: 'paper', dry_run: { paper: true, live: true }, manual_route: { paper: 'SIM', live: 'SIM' }, kill_switch: false, automated_book: 'DRY' }
@@ -30,7 +30,7 @@ const isCommand = ({ line }: Exchange): boolean =>
 /** A command opens or closes the pages, so the lines of the bar stand at the start and behind each one. */
 export function withBar(recording: { readonly exchanges: readonly Exchange[] }): object {
   const { exchanges } = recording
-  const bar = [['mode', PAPER], ['safety', NORMAL], ['positions', NOTHING_OPEN], ['system', RUNNING]] as const
+  const bar = [['mode', PAPER], ['safety', NORMAL], ['positions', NOTHING_OPEN], ['system', RUNNING], ['alerts', { alerts: [] }]] as const
   // The Positions page also follows the working orders and asks which broker is connected.
   const venues = { line: { op: 'venues.list', request: {} }, answer: { venues: [] }, events: [] }
   const lines = [

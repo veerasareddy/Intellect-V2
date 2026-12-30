@@ -7,6 +7,7 @@ import { ACCEPTED, contractSchema, createBridge, insideApp, type Transport } fro
 import type { Planned } from './controlCalls'
 import { MODE, modeCopy } from './mode'
 import { positionsCopy } from './positionsEngine'
+import { STOP_LIST } from './stop'
 import { topicCopies, type TopicCopy } from './topics'
 
 const why = { reason_code: z.string(), message: z.string() }
@@ -27,10 +28,10 @@ const safety = contractSchema<Safety>()(z.strictObject({
   state: z.enum(['NORMAL', 'DEGRADED', 'HALTED']), blocks: z.array(block), halt: halt.nullable(),
 }))
 
-// Of the system topic only whether a planned stop runs.
+// Of the system topic only the planned stop, and the list that the owner is asked about.
 const planned = contractSchema<Planned>()(z.object({
   platform_mode: z.enum(['BOOTING', 'REPLAYING', 'RECONCILING', 'READY', 'EXIT_ONLY', 'HALTED', 'SHUTTING_DOWN']),
-  stop: z.object({ restarts: z.boolean() }).nullable(),
+  stop: z.object({ restarts: z.boolean(), asked: STOP_LIST.nullable() }).nullable(),
 }))
 
 /** What is open at a broker. What a Dry Run holds is no exposure, and no broker protects it. */
@@ -98,6 +99,9 @@ export function controlEngine(inside: () => boolean = insideApp, transport?: Tra
     // `token`: of the list of what is open that the owner has confirmed (19 §4).
     shutdown: (token: string | null) => bridge.command('system.shutdown', stopBody(token), ACCEPTED).send(),
     restart: (token: string | null) => bridge.command('system.restart', stopBody(token), ACCEPTED).send(),
+    // After 30 s the owner is asked: "Quit anyway" with the token of the list that was shown, or "Keep running".
+    quitAnyway: (token: string) => bridge.command('system.answer_stop', { answer: 'QUIT_ANYWAY', token }, ACCEPTED).send(),
+    keepRunning: () => bridge.command('system.answer_stop', { answer: 'KEEP_RUNNING' }, ACCEPTED).send(),
   }
 }
 
