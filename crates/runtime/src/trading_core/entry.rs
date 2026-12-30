@@ -4,6 +4,7 @@ use super::trace::{self, stamp};
 use super::{Core, Fault, World, wired};
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
+use crate::mode_controller::blocks::TRADED;
 use intellect_core::contract::{ContractId, TickGrid, VenueContractRef};
 use intellect_core::enums::{Book, WealthPlan};
 use intellect_core::event::{Event, Record, Stream};
@@ -17,6 +18,7 @@ use intellect_core::signal_types::{
     TradeProposal, Verdict,
 };
 use intellect_core::time::MonoNs;
+use market::intelligence;
 use market::quotes::mid;
 use std::mem;
 use std::sync::Arc;
@@ -371,10 +373,34 @@ impl World {
         }
     }
 
-    /// The newest snapshot of the market. The modes take from it what it says of each feed (16 §7).
+    /// The newest snapshot of the market. The modes take from it what it says of each feed and of
+    /// the option history of each traded instrument (16 §7).
     pub(super) fn sees(&mut self, market: Arc<MarketSnapshot>) {
         let feeds = market.instruments.iter();
         self.modes.feeds(feeds.map(|it| (it.instrument, it.feed)));
+        let percent = self
+            .in_force
+            .now()
+            .settings()
+            .md_history_entry_gate_coverage_pct;
+        let gate = intelligence::entry_gate(percent);
+        let below = TRADED.into_iter().filter_map(|of| {
+            let mut states = market.instruments.iter();
+            let chain = states.find(|it| it.instrument == of).map(|it| &it.chain);
+            let contracts = chain.into_iter().flatten().flat_map(|it| &it.contracts);
+            let gated = intelligence::gated(contracts.map(|it| it.history), gate);
+            let share = gated
+                .share
+                .map_or(EvidenceValue::Absent, EvidenceValue::Percent);
+            let evidence = [
+                ("instrument", EvidenceValue::Text(of.to_string())),
+                ("ready_pct", share),
+                ("gate_pct", EvidenceValue::Percent(gate)),
+            ];
+            let reason = Reason::new(ReasonCode::HistoryNotReady, evidence);
+            (!gated.entries_open).then_some((of, reason))
+        });
+        self.modes.histories(below.collect());
         self.market = market;
     }
     /// The newest quote of a contract, when an entry may be sent on it. One from before a gap is

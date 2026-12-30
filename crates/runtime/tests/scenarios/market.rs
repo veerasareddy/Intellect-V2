@@ -13,7 +13,7 @@ use intellect_core::num::Qty;
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::signal_types::{
-    ConfigReceipt, EntryBasis, ScannerRef, Signal, SignalOn, StrategyRef,
+    ConfigReceipt, Decision, EntryBasis, ScannerRef, Signal, SignalOn, StrategyRef,
 };
 use intellect_core::time::{MonoNs, TsNs};
 use market::registry::{Registry, clock_time};
@@ -24,7 +24,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use trading::risk::intent::PlanStep;
 use trading::signal::confirm::ConfirmRules;
-use trading::signal::decision::{Arrival, Strategy, heard};
+use trading::signal::decision::{Arrival, Proposed, Strategy, heard};
 use trading::signal::eval::{Catalogue, GateRules, Preset, RuleGate};
 use trading::signal::plan::Plan;
 use trading::signal::scan::{Memory, OnlyIfRules, TradeWindows};
@@ -135,15 +135,15 @@ pub fn plan() -> Plan {
     Plan::new(Some(activated), Vec::new(), Vec::new())
 }
 
-/// What the strategy proposes on this market at its bid. Its hard stop is at 20 % below its entry.
-pub fn offer(
+/// What the strategy makes of a signal on the option on SPY whose two-minute bar closes at the
+/// moment of this market.
+pub fn judge(
     ids: &mut dyn IdSource,
     market: &MarketSnapshot,
-    decided: MonoNs,
-    config: Arc<EffectiveConfig>,
-) -> Box<Offer> {
+    config: &EffectiveConfig,
+) -> Result<Proposed, Box<Decision>> {
     let at = market.at;
-    let strategy = strategy(&config);
+    let strategy = strategy(config);
     let (id, version) = first(SCANNER.parse().unwrap());
     let signal = Signal {
         scanner: ScannerRef { id, version },
@@ -164,7 +164,16 @@ pub fn offer(
     };
     let mut memory = Memory::since(TsNs(at.0 - 3_600_000_000_000), &[]).unwrap();
     let mut heard = heard(&signal, [&strategy]);
-    let proposed = heard.next().unwrap().judge(arrival, market, &mut memory);
+    heard.next().unwrap().judge(arrival, market, &mut memory)
+}
+/// What the strategy proposes on this market at its bid. Its hard stop is at 20 % below its entry.
+pub fn offer(
+    ids: &mut dyn IdSource,
+    market: &MarketSnapshot,
+    decided: MonoNs,
+    config: Arc<EffectiveConfig>,
+) -> Box<Offer> {
+    let proposed = judge(ids, market, &config);
     Box::new(Offer {
         proposed: proposed.unwrap_or_else(|ended| panic!("{:?}", ended.outcome)),
         decided,

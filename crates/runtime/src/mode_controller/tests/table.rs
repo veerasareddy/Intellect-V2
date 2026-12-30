@@ -1,5 +1,6 @@
 //! The table "Permitted actions" of 16 §7 against `permits`, every cell of it.
 
+use super::blocks::over_capital;
 use super::*;
 use api::envelope::ShownReason;
 use intellect_core::contract::ContractId;
@@ -174,7 +175,8 @@ enum Column {
 
 /// T-SAF-001: the cell of this row and column against `permits_on`, for the action on SPX. DEGRADED
 /// is tried in each scope that can hold it: its instrument, by a feed of SPX that is STALE, and the
-/// platform, by the kill switch. The block of SPX leaves an action on SPY as it is in NORMAL, except
+/// platform, by committed risk above the risk capital (`RISK_COMMITTED_OVER_CAPITAL`) and by the
+/// kill switch. The block of SPX leaves an action on SPY as it is in NORMAL, except
 /// in the rows that every block refuses.
 fn cell(action: Action, column: Column) {
     let table = table();
@@ -210,6 +212,16 @@ fn cell(action: Action, column: Column) {
             let is_everywhere = everywhere.contains(&action);
             let outside = expect(degraded || !is_everywhere, ReasonCode::FeedStale);
             assert_eq!(found(SPY), outside, "{name} on SPY");
+            run.modes.feeds(feeds(FeedQuality::Live));
+            run.modes.over_capital(Some(over_capital()));
+            assert_eq!(run.state(), "DEGRADED");
+            let expected = expect(degraded, ReasonCode::RiskCommittedOverCapital);
+            assert_eq!(
+                found(SPY),
+                expected,
+                "{name} while committed risk is over capital"
+            );
+            run.modes.over_capital(None);
             accepted(run.engage(1), 1);
             let expected = expect(degraded, ReasonCode::KillSwitch);
             assert_eq!(found(SPY), expected, "{name} while the kill switch is on");

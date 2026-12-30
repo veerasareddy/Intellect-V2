@@ -1,7 +1,7 @@
 //! What the ModeController holds: what the durable records say, and the changes that wait.
 
 use super::{
-    blocks::Feeds, failing::Failing, gate::automated_book, stopping::Stopping, text, topics,
+    blocks::Seen, failing::Failing, gate::automated_book, stopping::Stopping, text, topics,
 };
 use crate::publisher::Publisher;
 use api::types::system::{Halt, HaltCondition, Mode, PerEnvironment};
@@ -207,7 +207,7 @@ pub(super) struct State {
     pub system_changes: u64,
     /// The sessions of today without the time.
     pub sessions: String,
-    pub feeds: Feeds,
+    pub seen: Seen,
 }
 
 impl State {
@@ -240,7 +240,7 @@ impl State {
             shown_system: (PlatformMode::Reconciling, 0),
             system_changes: 0,
             sessions: String::new(),
-            feeds: Feeds::default(),
+            seen: Seen::default(),
         }
     }
 

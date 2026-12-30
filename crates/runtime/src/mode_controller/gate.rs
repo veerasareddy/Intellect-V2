@@ -6,7 +6,6 @@ use super::{Action, ModeController, permits};
 use intellect_core::contract::ContractId;
 use intellect_core::enums::{Book, Environment};
 use intellect_core::reason::Reason;
-use intellect_core::scope::InstrumentId;
 use intellect_core::trading_types::ManualRoute;
 use std::sync::MutexGuard;
 
@@ -21,7 +20,6 @@ impl ModeController {
     /// begin of the end of the engine on it permits no entry any more.
     pub(crate) fn gate(&self, action: Action, on: Option<&ContractId>) -> Result<Gate<'_>, Reason> {
         let state = self.settled();
-        let on = on.map(|contract| InstrumentId::from(contract.underlying()));
         permits::judge_on(action, on, &state)?;
         Ok(Gate(state))
     }

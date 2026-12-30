@@ -12,7 +12,7 @@
 //! It is called on the threads of the callers, never through the core, which can wait for the
 //! journal. Nobody waits while the state is locked.
 
-mod blocks;
+pub(crate) mod blocks;
 mod failing;
 mod gate;
 mod latch;

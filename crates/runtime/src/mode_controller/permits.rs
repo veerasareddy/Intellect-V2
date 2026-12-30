@@ -2,9 +2,9 @@
 
 use super::state::{State, halted_by};
 use super::text;
+use intellect_core::contract::ContractId;
 use intellect_core::enums::SafetyState;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::InstrumentId;
 
 /// A row of the table. What a row asks for besides the state, such as a confirmation or a flat
 /// account, its own rule checks.
@@ -55,11 +55,11 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
     judge_on(action, None, state)
 }
 
-/// The same for an action on this instrument. An entry meets the blocks of the platform and those
-/// of its own instrument, Go Live and an update every block (16 §7, "in scope").
+/// The same for an action on this contract. An entry meets the blocks of the platform and those
+/// of its own scope, Go Live and an update every block (16 §7, "in scope").
 pub(super) fn judge_on(
     action: Action,
-    on: Option<InstrumentId>,
+    on: Option<&ContractId>,
     state: &State,
 ) -> Result<(), Reason> {
     let refused = match action {
@@ -104,11 +104,8 @@ pub(super) fn judge_on(
         return Err(state.halted());
     }
     // A block is what makes the platform DEGRADED.
-    let is_everywhere = matches!(action, Action::GoLive | Action::InstallUpdate);
-    let scoped = state.scoped();
-    let scoped = scoped.filter(|(of, _)| is_everywhere || on == Some(*of));
-    let blocks = state.blocks().into_iter();
-    let mut blocks = blocks.chain(scoped.map(|(_, reason)| reason));
+    let scoped = state.scoped_on(action, on);
+    let mut blocks = state.blocks().into_iter().chain(scoped);
     blocks.next().filter(|_| blocks_too).map_or(Ok(()), Err)
 }
 

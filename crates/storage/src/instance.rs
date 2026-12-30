@@ -4,11 +4,11 @@
 use crate::paths::DataDir;
 use intellect_core::time::{Clock, MonoNs};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How long the new process of a Restart waits for the old one (08 T-FSM-325).
 const RESTART: Duration = Duration::from_secs(30);
@@ -96,6 +96,44 @@ pub fn wait_for_answer(dir: &DataDir, clock: &dyn Clock) -> RaiseAnswer {
             };
         }
         thread::sleep(LOOK);
+    }
+}
+
+/// The look at the lock file while the app runs (21 §3, ADR-0056): is the file under its name still
+/// the one that this process locked? Somebody can delete or replace it by hand, and then a second
+/// Intellect could start on the same data.
+#[derive(Debug)]
+pub struct LockLook {
+    path: PathBuf,
+    /// When the file was made, as far as the file system tells it.
+    made: Option<SystemTime>,
+}
+
+impl LockLook {
+    /// Called while this process holds the lock. `None` when nobody holds a lock on the file under
+    /// that name, as in a folder of a played session: then there is nothing to look at.
+    pub fn of(dir: &DataDir) -> Option<Self> {
+        let path = dir.instance_lock();
+        let file = File::open(&path).ok()?;
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            Ok(()) | Err(TryLockError::Error(_)) => return None,
+        }
+        let made = file.metadata().and_then(|it| it.created()).ok();
+        Some(Self { path, made })
+    }
+
+    /// `false` when there is no file under the name any more, or another one: it can be opened and
+    /// locked, or it was made at another time. A file that cannot be opened counts as gone.
+    pub fn stands(&self) -> bool {
+        let Ok(file) = File::open(&self.path) else {
+            return false;
+        };
+        let made = file.metadata().and_then(|it| it.created()).ok();
+        let is_other = self.made.zip(made).is_some_and(|(one, other)| one != other);
+        // A lock that this one gets is freed again when the file is closed.
+        let is_free = !matches!(file.try_lock(), Err(TryLockError::WouldBlock));
+        !is_other && !is_free
     }
 }
 
@@ -491,5 +529,37 @@ mod tests {
 
         fs::remove_dir(temp.0.raise_request()).unwrap();
         InstanceLock::take(&temp.0).unwrap();
+    }
+
+    /// 21 §3 (ADR-0056): the look finds the file that this process holds as long as it is there, and
+    /// none once it is deleted or replaced. A file that is put back is another one.
+    #[test]
+    fn t_rel_016_the_look_at_the_lock_file_finds_it_deleted_or_replaced() {
+        for replaced in [false, true] {
+            let temp = Temp::new(&format!("look-{replaced}"));
+            assert!(LockLook::of(&temp.0).is_none(), "nobody holds it yet");
+            let lock = InstanceLock::take(&temp.0).unwrap();
+            let look = LockLook::of(&temp.0).unwrap();
+            assert!(look.stands() && look.stands());
+            fs::remove_file(temp.0.instance_lock()).unwrap();
+            if replaced {
+                fs::write(temp.0.instance_lock(), "").unwrap();
+            }
+            assert!(!look.stands());
+            // The look took no lock of its own.
+            drop(lock);
+            let _again = InstanceLock::take(&temp.0).unwrap();
+        }
+    }
+    /// A new file under the name that a second Intellect holds is not this one either: it was made
+    /// at another time.
+    #[test]
+    fn t_rel_016_a_lock_file_that_a_second_intellect_holds_is_not_this_one() {
+        let temp = Temp::new("look-other");
+        let _lock = InstanceLock::take(&temp.0).unwrap();
+        let look = LockLook::of(&temp.0).unwrap();
+        fs::remove_file(temp.0.instance_lock()).unwrap();
+        let _second = InstanceLock::take(&temp.0).unwrap();
+        assert!(!look.stands());
     }
 }

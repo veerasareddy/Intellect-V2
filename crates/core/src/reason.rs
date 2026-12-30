@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+mod error;
+pub use error::ReasonError;
+
 /// The registry's entry of one code.
 #[derive(Debug)]
 pub struct Entry {
@@ -945,6 +948,13 @@ registry! {
          trades, and Intellect is in its normal start. Load the session again. If the same reason \
          comes back, it has to be put right first",
         &[text("session"), text("problem")];
+    // `folder` is the data folder of Intellect.
+    InstanceLockLost: "INSTANCE_LOCK_LOST", System,
+        "The lock file in {folder} was deleted or replaced, so a second Intellect could be running \
+         on the same data. No new entry is taken until Intellect is started again; stops and exits \
+         go on. Look whether another Intellect window is open on this data and close it, then quit \
+         Intellect and open it again when it suits",
+        &[text("folder")];
 }
 
 impl fmt::Display for ReasonCode {
@@ -979,22 +989,6 @@ impl fmt::Display for Category {
         })
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReasonError {
-    /// The registry has no such code.
-    UnknownCode,
-}
-
-impl fmt::Display for ReasonError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownCode => f.write_str("the reason registry has no such code"),
-        }
-    }
-}
-
-impl std::error::Error for ReasonError {}
 
 #[cfg(test)]
 mod tests {

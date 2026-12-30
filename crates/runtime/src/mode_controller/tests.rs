@@ -1,5 +1,6 @@
 //! The ModeController on a real journal, without the rest of the engine.
 
+mod blocks;
 mod faults;
 mod one_place;
 mod stopping;

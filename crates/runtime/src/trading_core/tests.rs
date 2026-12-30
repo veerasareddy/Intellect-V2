@@ -3,6 +3,7 @@
 
 mod alerts;
 pub(crate) mod bench;
+mod blocks;
 mod exits;
 mod failing;
 mod link;

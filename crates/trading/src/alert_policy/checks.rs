@@ -1,7 +1,7 @@
 //! What the checks of the engine itself tell the owner: the invariants of 20 that no record says,
 //! and Doctor (25 §9).
 
-use super::{DEGRADED, DOCTOR, FLUSH_LAG, Key, LATENCY, Raise, named, raise};
+use super::{DEGRADED, DOCTOR, FLUSH_LAG, Key, LATENCY, LOCK_LOST, Raise, named, raise};
 use intellect_core::contract::ExposureKey;
 use intellect_core::trading_types::AlertScope;
 
@@ -33,7 +33,7 @@ impl Checked {
 
 /// Whether a check names this state. It is over as soon as the checks do not name it any more.
 pub fn is_checked(key: &str) -> bool {
-    [DEGRADED, FLUSH_LAG, LATENCY, DOCTOR]
+    [DEGRADED, FLUSH_LAG, LATENCY, DOCTOR, LOCK_LOST]
         .iter()
         .any(|of| of.name == key)
 }
