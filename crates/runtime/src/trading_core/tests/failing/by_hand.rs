@@ -156,7 +156,7 @@ fn modifies(both: &mut Both, order: OrderId, price: &str) -> Result<(), Refusal>
 }
 
 /// One contract under the ask, so it rests.
-fn ticket() -> Ticket {
+pub(super) fn ticket() -> Ticket {
     Ticket {
         account: simulated("RUN1"),
         contract: CALL.parse().unwrap(),

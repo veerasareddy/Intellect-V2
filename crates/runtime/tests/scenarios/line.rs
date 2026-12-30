@@ -11,7 +11,7 @@ use intellect_core::market_types::OptionState;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     DurableCommand, NativeId, NativeOrderIdentity, OrderReport, RejectClass, VenueCapabilities,
-    VenueEvent, VenueQuery, VenueReport,
+    VenueCommand, VenueEvent, VenueQuery, VenueReport,
 };
 use runtime::trading_core::Venue;
 use std::collections::BTreeMap;
@@ -52,6 +52,8 @@ pub struct Broker {
     pub held: Option<i64>,
     /// How it answers questions for now.
     pub answers: Answers,
+    /// Each command that has reached it, by its kind and its order, the oldest first.
+    pub got: Vec<(&'static str, OrderId)>,
     /// What has not left, each with the last record that there was before it.
     outgoing: Vec<(u64, Outgoing)>,
     journal: Arc<JournalWriter>,
@@ -92,7 +94,14 @@ impl Broker {
             }
             match what {
                 Outgoing::Connect(last_recorded) => self.sim.connect(last_recorded.as_ref()),
-                Outgoing::Command(command) => self.sim.send(command),
+                Outgoing::Command(command) => {
+                    self.got.push(match command.command() {
+                        VenueCommand::Place { order, .. } => ("place", order.order_id),
+                        VenueCommand::Cancel { order } => ("cancel", order.order_id),
+                        VenueCommand::Replace { order, .. } => ("replace", order.order_id),
+                    });
+                    self.sim.send(command);
+                }
                 Outgoing::Question(query) => self.asked(query),
             }
         }
@@ -144,6 +153,7 @@ impl Line {
             orders: BTreeMap::new(),
             held: None,
             answers: Answers::All,
+            got: Vec::new(),
             outgoing: Vec::new(),
             journal,
         };

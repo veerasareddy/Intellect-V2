@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+mod crash;
 mod harness;
 mod ladder;
 mod line;

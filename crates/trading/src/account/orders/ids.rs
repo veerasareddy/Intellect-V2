@@ -4,7 +4,7 @@
 //! keeps for each id whether it can still work. In doubt it can, and the venue is asked.
 
 use super::known::{Known, least_of};
-use super::{Order, adds_exposure, names_an_end, shows_it_working};
+use super::{FoundBy, Order, adds_exposure, names_an_end, names_in_the_answer, shows_it_working};
 use crate::account::Turn;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::MonoNs;
@@ -67,6 +67,18 @@ impl Known {
 }
 
 impl Order {
+    /// The question of the list that shows the order by its id, as the answer for the order where
+    /// the venue has no lookup by id (ADR-0061).
+    pub(super) fn answer_in_the_list(
+        &mut self,
+        list: Option<QuestionNo>,
+        by: &FoundBy,
+        turn: &Turn,
+    ) -> Option<QuestionNo> {
+        let is_lookup = matches!(by, FoundBy::Identity) && names_in_the_answer(turn);
+        let list = list.filter(|_| is_lookup)?;
+        self.inquiry.takes_answer(list, turn)
+    }
     /// Takes over what a word says about the ids that it names.
     pub(super) fn hears_of_its_ids(
         &mut self,
