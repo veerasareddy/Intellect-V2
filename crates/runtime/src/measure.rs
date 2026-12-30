@@ -695,7 +695,7 @@ fn during(copied: &Copied, commits: &[&[Sample]]) -> Vec<u64> {
 
 /// Where the measurement ran. It holds no name of a user or a host.
 #[derive(Debug, Serialize)]
-struct Environment {
+pub struct Environment {
     /// Of the folder that the program was built in, read when it runs.
     source_commit: String,
     build: &'static str,
@@ -710,7 +710,7 @@ struct Environment {
 }
 
 impl Environment {
-    fn read(folder: &Path) -> Self {
+    pub fn read(folder: &Path) -> Self {
         let source = env!("CARGO_MANIFEST_DIR");
         let describe = [
             "describe",
