@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CONTRACT_VERSION } from '@/contract/version'
 import type { SystemVersion } from '@/contract/types'
 import type { Transport } from './bridge'
-import { checkEngine, engineCheck, startQuestion } from './system'
+import { checkEngine, engineCheck, quitQuestion, startQuestion } from './system'
 
 /** An engine that answers every call with `reply`; what it was asked is kept. */
 function engine(reply: () => unknown) {
@@ -98,6 +98,10 @@ describe('one question about the start', () => {
     expect(await ask(() => ({ data_state: step })).question()).toEqual({ kind: 'waiting', step })
   })
 
+  it.each(['CHECKING', 'UPDATING'] as const)('says that a Quit follows the end of the check at %s, when the engine says so', async (step) => {
+    expect(await ask(() => ({ data_state: step, quit_waits: true })).question()).toEqual({ kind: 'waiting', step, quitWaits: true })
+    expect(await ask(() => ({ data_state: step, quit_waits: false })).question()).toEqual({ kind: 'waiting', step })
+  })
   it('says ready at READY', async () => {
     expect(await ask(() => ({ data_state: 'READY', owner })).question()).toEqual({ kind: 'ready' })
   })
@@ -120,6 +124,24 @@ describe('one question about the start', () => {
   })
 })
 
+describe('Quit where no engine runs', () => {
+  it('is system.shutdown with nothing in it, and wants no answer', async () => {
+    const calls: { command: string; request: unknown }[] = []
+    const transport: Transport = {
+      invoke: (command, args) => {
+        calls.push({ command, request: args.request })
+        return new Promise((resolve) => { resolve(fail({ start_failed: REASON })()) })
+      },
+      channel: () => null,
+      now: () => 0,
+      randomBytes: (length) => new Uint8Array(length),
+    }
+    await expect(quitQuestion(transport)()).resolves.toBeUndefined()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.command).toBe('system_shutdown')
+    expect((calls[0]?.request as { body: unknown }).body).toEqual({})
+  })
+})
 describe('the start check in a browser', () => {
   it('makes no call and has nothing to wait for', () => {
     const calls: string[] = []
