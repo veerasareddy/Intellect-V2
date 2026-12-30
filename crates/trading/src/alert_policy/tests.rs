@@ -17,7 +17,7 @@ use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId, VenueId};
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::MonoNs;
-use intellect_core::trading_types::StopProtection;
+use intellect_core::trading_types::{HaltCause, StopProtection};
 use intellect_core::trading_types::{
     NativeOrderIdentity, OrderContract, OrderTerms, PositionAtStop, ReceiptFigures, ReceiptReturn,
     ReportedContract, ReportedIds, StandingExits, StopExit, TimeInForce, TradeSource,
@@ -351,6 +351,13 @@ fn no_text_has_a_whole_account_and_each_can_be_read() {
         all.push(halted_by(cause));
     }
     all.push(of_a_stranger(&account()));
+    for raise in [
+        lock_lost(),
+        quote_at_stake(&exposure(), "Its bid is too old"),
+    ] {
+        assert!(is_checked(raise.key.name), "{raise:?}");
+        all.push(raise);
+    }
     for checked in [
         Checked::Books,
         Checked::Journal,

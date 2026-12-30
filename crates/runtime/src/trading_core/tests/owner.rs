@@ -147,6 +147,46 @@ fn t_api_040_every_position_is_flattened_in_every_state() {
     }
 }
 
+/// T-SAF-004: a sell within the long that is held and the cancel of an entry go whatever blocks new
+/// entries, and with Dry Run off and on (16 §7). A buy that closes a short spread leg comes with the
+/// spreads (M4).
+#[test]
+fn t_saf_004_risk_reduction_goes_in_every_safety_state_and_every_dry_run_setting() {
+    type Into = fn(&mut Bench);
+    let states: [(Option<ReasonCode>, Into); 4] = [
+        (None, |_| {}),
+        (Some(ReasonCode::FeedStale), |bench| {
+            show_changed(bench, |state| state.feed = FeedQuality::Stale);
+        }),
+        (Some(ReasonCode::KillSwitch), |bench| bench.press(true)),
+        (Some(ReasonCode::HaltedResumeRequired), |bench| {
+            bench.modes.halt(HaltCause::EngineHeartbeatAge);
+        }),
+    ];
+    let on: ContractId = CALL.parse().unwrap();
+    for (blocked, into) in states {
+        for dry_run in [false, true] {
+            let mut bench = Bench::new();
+            let trade_id = held(&mut bench, CALL);
+            let entry = bench.working(OTHER);
+            if dry_run {
+                bench.dry_run(true);
+            }
+            into(&mut bench);
+            let case = format!("{blocked:?} {dry_run}");
+            let entries = bench.modes.permits_on(Action::AutomatedEntry, &on);
+            assert_eq!(entries.err().map(|why| why.code), blocked, "{case}");
+            assert_eq!(bench.cancel(1, entry), Ok(()), "{case}");
+            let flattened = says(&mut bench, 2, flatten(trade_id));
+            assert_eq!(flattened, Ok(vec![]), "{case}");
+            bench.goes_on(5);
+            is_flattened(&bench, trade_id);
+            let cancelled = bench.state(entry);
+            assert_eq!(cancelled, Some(OrderState::Cancelled), "{case}");
+        }
+    }
+}
+
 /// ADR-0056: before the broker has said what is held, a flatten goes only for the position that the
 /// owner has confirmed by its name.
 #[test]

@@ -9,7 +9,7 @@ crates/api/src/types/studio.rs 1149
 crates/api/src/types/studio.rs::declarations 118
 crates/api/src/types/trading.rs 1145
 crates/api/src/types/trading.rs::declarations 110
-crates/core/src/reason.rs 884
+crates/core/src/reason.rs 880
 crates/market/src/registry/files.rs 574
 crates/runtime/src/config_authority.rs 772
 crates/runtime/src/config_authority/stored.rs::bring_over 84
@@ -18,13 +18,12 @@ crates/runtime/src/definitions/back.rs::one_back 100
 crates/runtime/src/definitions/check.rs 709
 crates/runtime/src/engine.rs 1707
 crates/runtime/src/engine.rs::answer 329
-crates/runtime/src/market_loop.rs 719
+crates/runtime/src/market_loop.rs 718
 crates/runtime/src/measure.rs 900
-crates/runtime/src/mode_controller.rs 577
-crates/runtime/src/mode_controller/state.rs 507
+crates/runtime/src/mode_controller.rs 575
 crates/runtime/src/owner.rs 673
 crates/runtime/src/trades.rs 915
-crates/runtime/src/trading_core.rs 1030
+crates/runtime/src/trading_core.rs 1026
 crates/runtime/src/trading_core/entry.rs::pass_the_gates 82
 crates/runtime/src/trading_core/manual.rs 818
 crates/runtime/src/trading_core/manual.rs::judge_ticket 156
@@ -49,7 +48,7 @@ crates/trading/src/account/protection.rs::next_order 81
 crates/trading/src/account/shield.rs 757
 crates/trading/src/account/trade.rs 828
 crates/trading/src/account/trade/replay.rs::read 83
-crates/trading/src/alert_policy.rs 978
+crates/trading/src/alert_policy.rs 952
 crates/trading/src/alert_policy.rs::protection 82
 crates/trading/src/alert_policy.rs::wishes 142
 crates/trading/src/alert_policy/exits.rs::of_one 108

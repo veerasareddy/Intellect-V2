@@ -221,6 +221,12 @@ const DASHBOARD: [&str; 8] = [
     STATUS,
     r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
 ];
+/// What the Options page asks of SPX when it is opened, and the topic it lets go when it is left.
+const OPTIONS_OF_SPX: [&str; 3] = [
+    r#"{"op":"market.intelligence","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"subscribe","topics":["quotes:SPX"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:SPX"]}"#,
+];
 /// What the top bar asks of the safety state when the pages open. It follows the topic from then on.
 const SAFETY: [&str; 2] = [
     r#"{"op":"subscribe","topics":["safety"]}"#,
@@ -343,6 +349,9 @@ const RECORDINGS: [(&str, Before, Script); 31] = [
         engine.send_all(&SAFETY);
         engine.plays_the_trade();
         engine.send_all(&DASHBOARD);
+        // A trade of Recent trades opens its story, and Option history opens Options on SPX.
+        engine.tells_the_story();
+        engine.send_all(&OPTIONS_OF_SPX);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {

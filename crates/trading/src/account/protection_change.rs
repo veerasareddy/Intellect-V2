@@ -109,6 +109,19 @@ enum Next {
     Never,
 }
 
+/// What decides the next try, without ids and times: for the searches of the exit path (M1-36).
+#[cfg(test)]
+impl Tries {
+    pub(super) fn in_short(&self) -> String {
+        let next = match self.next {
+            Next::AtOnce => "at once",
+            Next::NotBefore(_) => "later",
+            Next::Slowly => "slowly",
+            Next::Never => "never",
+        };
+        format!("{} {} {} {next}", self.qty, self.quick, self.is_repaired)
+    }
+}
 impl Tries {
     /// The tries after one more order has failed. Those before it count when they had its terms.
     pub(super) fn after(

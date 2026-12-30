@@ -434,6 +434,7 @@ The entries whose names were reserved, each written by the task that built its r
 | `HALT_CONDITION_UNHEALTHY` | `MODE` | "Intellect stays halted, because what halted it is still wrong. The cause stands beside this. Put it right and press Resume again. If it stays, quit Intellect and open it again. Until then watch your open positions in the app of your broker" | `{conditions: list of text}`, the invariant name of 20 of each cause that is still wrong |
 | `JOURNAL_BUSY` | `SYSTEM` | "This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment" | `{operation: text}` |
 | `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` |
+| `INSTANCE_LOCK_LOST` | `SYSTEM` | "The lock file in {folder} was deleted or replaced, so a second Intellect could be running on the same data. No new entry is taken until Intellect is started again; stops and exits go on. Look whether another Intellect window is open on this data and close it, then quit Intellect and open it again when it suits" | `{folder: text}`, the data folder of Intellect |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
@@ -455,7 +456,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`,
-`SETTING_TAKES_EFFECT`, `INSTANCE_LOCK_LOST`, `SESSION_NOT_LOADED`, `PROPOSAL_TOO_OLD`, `DRAFT_WAITS`,
+`SETTING_TAKES_EFFECT`, `SESSION_NOT_LOADED`, `PROPOSAL_TOO_OLD`, `DRAFT_WAITS`,
 `ALERT_CHANGED`, `UNATTENDED_REQUIREMENTS_UNMET`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.

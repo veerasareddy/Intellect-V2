@@ -11,7 +11,6 @@ use super::hold::among_all;
 use super::ladder::{MINUTE, bid_of, in_short, no_record, rejected};
 use super::ledger::SECOND;
 use super::protection::{EXIT, manual_of};
-use super::random::Rng;
 use super::shield::{Settings, day, shipped};
 use super::sync::connection;
 use super::trade::{fill, history, holds};
@@ -22,6 +21,9 @@ use intellect_core::num::Pct;
 use intellect_core::trading_types::{LadderState, LadderStep, ProtectionState};
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
+mod choose;
+mod search;
+use choose::{Chooser, Rare};
 
 /// What the re-check says when it refuses an order for good. No other rule of a run says it.
 const REFUSED: ReasonCode = ReasonCode::IntentExpired;
@@ -103,7 +105,7 @@ impl Placed {
 }
 
 struct Run {
-    rng: Rng,
+    rng: Chooser,
     rules: Rules,
     desk: Desk,
     at_broker: Vec<Placed>,
@@ -145,7 +147,7 @@ struct Run {
 impl Run {
     fn new(seed: u64, rules: Rules) -> Self {
         let mut run = Self {
-            rng: Rng::of(seed),
+            rng: Chooser::random(seed),
             rules,
             desk: Desk::new(),
             at_broker: Vec::new(),
@@ -243,7 +245,12 @@ impl Run {
     /// Gives whether it was refused.
     fn does(&mut self, what: What) -> bool {
         let before = self.state();
+        let is_a_release = matches!(what, What::Release(_));
         let step = self.desk.step(what);
+        // Only a record that the trading core has seen durable lets its command leave (ADR-0011).
+        if !is_a_release && !step.commands.is_empty() {
+            self.fails("A COMMAND LEAVES before its record is durable");
+        }
         let was_refused = step.refused.is_some();
         self.reads(step, before.as_ref());
         was_refused
@@ -707,6 +714,10 @@ impl Run {
     fn chance(&mut self, percent: u64) -> bool {
         !self.is_calm && self.rng.chance(percent)
     }
+    /// The same for a fault that a search allows only so often.
+    fn fault(&mut self, rare: Rare, percent: u64) -> bool {
+        self.chance(percent) && self.rng.uses(rare)
+    }
 
     fn place_of(&self, order_id: OrderId) -> usize {
         let mut all = self.at_broker.iter();
@@ -718,7 +729,7 @@ impl Run {
             return;
         };
         self.trace.push(format!("arrives {command:?}"));
-        let is_lost = self.chance(10);
+        let is_lost = self.fault(Rare::Lost, 10);
         let had = self.words.len();
         match command {
             VenueCommand::Place { order, terms, .. } => self.is_placed(order, terms),
@@ -727,9 +738,9 @@ impl Run {
                 if self.chance(30) {
                     self.fills(place);
                 }
-                if self.at_broker[place].left() == 0 || self.chance(15) {
+                if self.at_broker[place].left() == 0 || self.fault(Rare::CancelRefused, 15) {
                     self.says_that(place, ReportedStatus::CancelRefused);
-                } else if self.rules.wrong_ends && self.chance(15) {
+                } else if self.rules.wrong_ends && self.fault(Rare::WrongEnd, 15) {
                     self.says_that(place, ReportedStatus::Cancelled);
                 } else {
                     self.at_broker[place].status = ReportedStatus::Cancelled;
@@ -742,7 +753,8 @@ impl Run {
                     self.fills(place);
                 }
                 let it = &self.at_broker[place];
-                if it.left() == 0 || terms.qty.get() <= it.filled || self.chance(15) {
+                let is_too_late = it.left() == 0 || terms.qty.get() <= it.filled;
+                if is_too_late || self.fault(Rare::ChangeRefused, 15) {
                     self.says_that(place, ReportedStatus::ChangeRefused);
                 } else {
                     self.at_broker[place].terms = terms;
@@ -766,7 +778,7 @@ impl Run {
             status: ReportedStatus::Working,
         });
         let place = self.at_broker.len() - 1;
-        if self.desk.closed.is_some() || self.chance(12) {
+        if self.desk.closed.is_some() || self.fault(Rare::Rejected, 12) {
             self.at_broker[place].status = self.rejects();
             return self.says(place);
         }
@@ -778,11 +790,18 @@ impl Run {
     }
 
     fn rejects(&mut self) -> ReportedStatus {
-        rejected(self.rng.one_of(&[
+        let class = self.rng.one_of(&[
             RejectClass::Temporary,
             RejectClass::Unclassified,
             RejectClass::Permanent,
-        ]))
+        ]);
+        // A search that has no code outside the lists rejects for a while instead.
+        let is_listed = class != RejectClass::Unclassified || self.rng.uses(Rare::Unlisted);
+        rejected(if is_listed {
+            class
+        } else {
+            RejectClass::Temporary
+        })
     }
 
     /// The broker ends an order of the engine by itself, or rejects it after all.
@@ -794,11 +813,15 @@ impl Run {
             .collect();
         if !open.is_empty() {
             let place = self.rng.one_of(&open);
-            self.at_broker[place].status = match self.rng.below(10) {
-                0..=2 => ReportedStatus::Expired,
-                3..=5 => self.rejects(),
-                _ => ReportedStatus::Cancelled,
+            let (fault, status) = match self.rng.case(10, &[0, 3, 6]) {
+                0..=2 => (Rare::Expiry, ReportedStatus::Expired),
+                3..=5 => (Rare::Rejected, self.rejects()),
+                _ => (Rare::VenueCancel, ReportedStatus::Cancelled),
             };
+            if !self.rng.uses(fault) {
+                return;
+            }
+            self.at_broker[place].status = status;
             self.trace.push(format!("ends {:?}", self.at_broker[place]));
             self.says(place);
         }
@@ -851,8 +874,12 @@ impl Run {
     fn quotes(&mut self) {
         let step = self.rng.one_of(&[-6, -3, -2, -1, 0, 1, 2, 4]);
         self.bid = (self.bid + step).max(1);
+        self.quotes_the_bid();
+    }
+    /// The bid as it is now, or another word on it: none, an old one, one far below.
+    fn quotes_the_bid(&mut self) {
         let now = START + self.desk.now;
-        let quote = match self.rng.below(10) {
+        let quote = match self.rng.case(10, &[0, 1, 2, 3]) {
             _ if self.is_calm => bid_of(self.bid, None, TsNs(now)),
             0 => Quote::default(),
             1 => bid_of(self.bid, Some(TsNs(now - 16_000 * MS)), TsNs(now)),
@@ -873,8 +900,19 @@ impl Run {
     /// What the owner orders in the app.
     fn orders(&mut self) {
         let trade_id = self.trade;
-        let price = Px::from_micros(i64::from(self.rng.qty(40)) * 10_000 + 400_000);
-        let what = match self.rng.below(12) {
+        let price = Px::from_micros(i64::from(self.rng.price(40)) * 10_000 + 400_000);
+        let case = self.rng.case(12, &[0, 3, 6, 7, 9, 10, 11]);
+        let rare = match case {
+            0..=2 => Rare::Flatten,
+            3..=6 => Rare::Limit,
+            7..=9 => Rare::Policy,
+            10 => Rare::OwnerCancel,
+            _ => Rare::NewPrice,
+        };
+        if !self.rng.uses(rare) {
+            return;
+        }
+        let what = match case {
             0..=2 => super::owner_exit::flatten_of(trade_id),
             3..=5 => What::LimitExit {
                 trade_id,
@@ -1084,60 +1122,19 @@ impl Run {
     fn acts(&mut self) {
         match self.rng.below(100) {
             0..=5 => self.fills(0),
-            6..=13 => {
-                let place = self.rng.below(self.at_broker.len());
-                if self.at_broker[place].order_id.is_some() {
-                    self.fills(place);
-                }
-            }
+            6..=13 => self.fills_one(),
             14..=15 if self.rules.owner => self.owner(),
             16..=17 => self.ends_one(),
-            // The broker repeats itself.
-            18..=20 => {
-                let place = self.rng.below(self.at_broker.len());
-                self.says(place);
-            }
+            18..=20 => self.repeats(),
             21..=38 => self.command_arrives(),
-            39..=54 => {
-                if let Some(word) = self.words.pop_front() {
-                    self.hears(word);
-                }
-            }
-            55..=60 => {
-                if let Some(execution) = self.fills.pop_front() {
-                    self.hears(VenueReport::Execution(execution));
-                }
-            }
-            61..=74 => {
-                if let Some(record) = self.held.pop_front() {
-                    self.leaves(record);
-                }
-            }
+            39..=54 => self.hears_a_word(),
+            55..=60 => self.hears_a_fill(),
+            61..=74 => self.releases(),
             75..=82 => self.quotes(),
-            83..=90 => {
-                let time = [
-                    100 * MS,
-                    500 * MS,
-                    RUNG_INTERVAL,
-                    RUNG_INTERVAL,
-                    ACK_TIMEOUT,
-                ];
-                let time = self.rng.one_of(&time);
-                self.passes(time);
-            }
-            91..=94 => {
-                let other = self.other.filter(|_| self.rng.chance(30));
-                self.exits(other.unwrap_or(self.trade));
-            }
-            95 => {
-                self.desk.can_record = !self.desk.can_record;
-                self.trace
-                    .push(format!("can record: {}", self.desk.can_record));
-            }
-            96 | 97 => {
-                let is_lost = self.desk.connected && self.rng.chance(40);
-                self.connection(is_lost);
-            }
+            83..=90 => self.waits(),
+            91..=94 => self.decides(),
+            95 => self.records(),
+            96 | 97 => self.connects(),
             98 if self.rules.orders && self.rng.chance(15) => self.nears_the_close(),
             98 if self.rng.chance(25) => self.session(),
             98 if self.rules.restarts && self.rng.chance(50) => self.restarts(),
@@ -1145,6 +1142,58 @@ impl Run {
             _ => {}
         }
         self.is_within_the_long();
+    }
+    /// The venue fills one of the engine's orders.
+    fn fills_one(&mut self) {
+        let place = self.rng.below(self.at_broker.len());
+        if self.at_broker[place].order_id.is_some() {
+            self.fills(place);
+        }
+    }
+    /// The broker repeats itself.
+    fn repeats(&mut self) {
+        let place = self.rng.below(self.at_broker.len());
+        self.says(place);
+    }
+    fn hears_a_word(&mut self) {
+        if let Some(word) = self.words.pop_front() {
+            self.hears(word);
+        }
+    }
+    fn hears_a_fill(&mut self) {
+        if let Some(execution) = self.fills.pop_front() {
+            self.hears(VenueReport::Execution(execution));
+        }
+    }
+    fn releases(&mut self) {
+        if let Some(record) = self.held.pop_front() {
+            self.leaves(record);
+        }
+    }
+    fn waits(&mut self) {
+        let time = [
+            100 * MS,
+            500 * MS,
+            RUNG_INTERVAL,
+            RUNG_INTERVAL,
+            ACK_TIMEOUT,
+        ];
+        let time = self.rng.one_of(&time);
+        self.passes(time);
+    }
+    /// A stop exits one of the trades.
+    fn decides(&mut self) {
+        let other = self.other.filter(|_| self.rng.chance(30));
+        self.exits(other.unwrap_or(self.trade));
+    }
+    fn records(&mut self) {
+        self.desk.can_record = !self.desk.can_record;
+        self.trace
+            .push(format!("can record: {}", self.desk.can_record));
+    }
+    fn connects(&mut self) {
+        let is_lost = self.desk.connected && self.rng.chance(40);
+        self.connection(is_lost);
     }
 
     /// The command of this record leaves, or it is taken back: its record is too late, or the
@@ -1159,13 +1208,16 @@ impl Run {
         } else if !self.desk.connected {
             Some(not_ready)
         } else if self.chance(12) {
-            let kind = self.rng.below(7);
-            Some(match kind {
-                0..=3 => no_record(),
-                4 => not_ready,
-                5 => hold,
-                _ => Reason::new(REFUSED, [("late_ms", EvidenceValue::Integer(1))]),
-            })
+            let (fault, reason) = match self.rng.case(7, &[0, 4, 5, 6]) {
+                0..=3 => (Rare::NoRecord, no_record()),
+                4 => (Rare::NotReady, not_ready),
+                5 => (Rare::Hold, hold),
+                _ => (
+                    Rare::Recheck,
+                    Reason::new(REFUSED, [("late_ms", EvidenceValue::Integer(1))]),
+                ),
+            };
+            self.rng.uses(fault).then_some(reason)
         } else {
             None
         };

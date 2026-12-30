@@ -39,7 +39,7 @@ fn a_played_day_has_a_watchdog_that_halts_a_core_which_stands_still() {
     let engine = begun(&temp, &clock);
     let (run, modes) = (run_of(&temp), modes_of(&engine));
     // Each lap of the core asks for the modes.
-    let gate = modes.gate(Action::Flatten).unwrap();
+    let gate = modes.gate(Action::Flatten, None).unwrap();
     until(|| !emergency_records(&run).unwrap().is_empty());
     drop(gate);
     assert_eq!(modes.halt_causes(), [HaltCause::EngineHeartbeatAge]);

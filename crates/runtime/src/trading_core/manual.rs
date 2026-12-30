@@ -522,7 +522,7 @@ impl Core {
         let limit = limit_of(order.price);
         let off_the_grid = limit.and_then(|limit| off_the_grid(limit, &series));
         let quote = world.quote(contract, now).err();
-        let mode = world.modes.permits(Action::ManualEntry).err();
+        let mode = world.modes.permits_on(Action::ManualEntry, contract).err();
         let away = if order.account.environment() == environment {
             world.is_away(is_read)
         } else {
@@ -734,7 +734,7 @@ impl Core {
         });
         let refusal = refusal
             .or(elsewhere)
-            .or_else(|| world.modes.permits(Action::AddToEntry).err())
+            .or_else(|| world.modes.permits_on(Action::AddToEntry, contract).err())
             .or_else(|| world.quote(contract, now).err())
             .or(cannot_record)
             .or_else(|| world.is_away(is_read));
