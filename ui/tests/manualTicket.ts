@@ -39,7 +39,10 @@ export interface Desk {
   readonly newestAtPlace: () => string
 }
 
-const SIMULATOR = (account: string) => ({ venues: [{ id: 'sim', state: 'READY', accounts: [{ account, shown: 'sim:paper:••••' }] }] })
+/** The simulator has an account only while a day is played (19 §4). */
+const SIMULATOR = (world: World) => ({
+  venues: world.session === null ? [] : [{ id: 'sim', state: 'READY', accounts: [{ account: world.account, shown: 'sim:paper:••••' }] }],
+})
 
 function placed(world: World, body: PlaceOrder): { answer: unknown; events: unknown[] } | null {
   if (world.place === 'lost') return null
@@ -64,7 +67,7 @@ function reads(world: World, command: string, request: { topics?: string[]; op?:
     if (data === undefined || request.op === undefined) return undefined
     return { answer: null, events: command === 'subscribe' ? [message(topic, data())] : [] }
   }
-  if (command === 'venues_list') return { answer: SIMULATOR(world.account), events: [] }
+  if (command === 'venues_list') return { answer: SIMULATOR(world), events: [] }
   if (command === 'system_status') {
     const session = world.session === null ? {} : { session: { session: world.session, kind: 'SYNTHETIC' } }
     return { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false }, ...session }, events: [] }

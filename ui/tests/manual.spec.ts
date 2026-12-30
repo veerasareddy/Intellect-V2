@@ -147,8 +147,12 @@ test.describe('the ticket', () => {
     desk.world.account = 'sim:paper:RUN2'
     await expect.poll(() => desk.sent('orders.preflight').at(-1)).toMatchObject({ account: 'sim:paper:RUN2' })
     desk.world.session = null
-    desk.world.account = ''
-    await expect(ticket(page).getByRole('combobox', { name: 'Send this order to' })).toHaveCount(0)
+    await expect(page.getByRole('alert').filter({ hasText: 'There is no account of the simulator now: load a sample session.' })).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'Send this order to' })).toHaveValue('')
+    await expect(buy(page)).toBeDisabled()
+    const before = desk.sent('orders.preflight').length
+    await page.waitForTimeout(3500)
+    expect(desk.sent('orders.preflight')).toHaveLength(before)
   })
 
   test('blocks an entry under the kill switch and leaves the exits free', async ({ page, engine }) => {
