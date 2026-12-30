@@ -1154,6 +1154,42 @@ fn t_fsm_100_a_planned_stop_ends_with_its_mark_in_the_emergency_log() {
     assert!(is_mark(in_the_journal(&setup.temp.0).last().unwrap()));
 }
 
+/// Scenario 99 (26 §2), its last clause: a stop that is asked in BOOTING, RECONCILING, REPLAYING or
+/// HALTED shows a list that says what is not known (19 §4), and the owner's word begins it from there.
+/// That the latch of HALTED holds after the next start is
+/// `t_fsm_100_a_stop_refuses_new_exposure_and_nothing_that_lowers_it` (`mode_controller/tests/stopping.rs`).
+#[test]
+fn scenario_99_a_stop_asked_before_the_start_has_finished_says_what_is_not_known() {
+    let asks = |both: &mut Both, mode: PlatformMode| {
+        assert_eq!(both.bench.modes.platform_mode(), mode);
+        let list = Planned::of(&both.bench).begins(&mut both.bench);
+        assert_eq!(list["state_known"], false, "{mode:?}: {list}");
+        list
+    };
+    for (is_loaded, mode) in [
+        (false, PlatformMode::Booting),
+        (true, PlatformMode::Reconciling),
+    ] {
+        let mut both = Both::new();
+        both.bench.loses_the_venue();
+        both.bench.modes.begin_stop(false);
+        both.bench.modes.keep_running(is_loaded);
+        let list = asks(&mut both, mode);
+        assert_eq!(list["venues_not_ready"], json!(["sim"]), "{mode:?}");
+    }
+    // The latch is named in both, until the Resume has committed its records and released it.
+    let mut both = Both::new();
+    both.fails();
+    let (_, list) = both.in_the_middle_of_a_resume(|both| asks(both, PlatformMode::Replaying));
+    assert_eq!(list["halt"], "journal_append_failures", "{list}");
+    // What 19 §4 calls not known is the start or a venue, so in HALTED the venue is the one that is lost.
+    let mut both = Both::new();
+    both.fails();
+    both.bench.loses_the_venue();
+    let list = asks(&mut both, PlatformMode::Halted);
+    assert_eq!(list["venues_not_ready"], json!(["sim"]), "{list}");
+    assert_eq!(list["halt"], "journal_append_failures", "{list}");
+}
 /// A second call of the same Resume gets the same answer, and a second failure is one like the first.
 #[test]
 fn a_resume_counts_once_and_the_journal_can_fail_again_after_it() {

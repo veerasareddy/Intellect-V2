@@ -29,7 +29,7 @@ use api::envelope::Refusal;
 use api::types::system::AnswerStop;
 use intellect_core::id::{CommandId, IdempotencyKey};
 use intellect_core::time::{Clock, MonoNs, TsNs};
-use intellect_core::trading_types::HaltCause;
+use intellect_core::trading_types::{HaltCause, PlatformMode};
 use market::registry::Registry;
 use std::collections::HashMap;
 use std::io;
@@ -579,6 +579,7 @@ impl PlannedStop {
         Seen {
             in_window: is_in_window(&self.around.registry, self.around.time.ts_ns()),
             is_silent,
+            is_replaying: modes.platform_mode() == PlatformMode::Replaying,
             at: state.core.last.clone(),
             halts: modes.latched(),
             hangs: commit.or(core),
