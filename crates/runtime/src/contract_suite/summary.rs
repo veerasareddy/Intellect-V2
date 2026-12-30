@@ -5,7 +5,7 @@
 use super::trades::{is_empty, is_silent};
 use super::{
     Failure, PASSWORD, Page, Transport, different, is_invalid_shape, is_not_logged_in, is_offered,
-    list, part, same,
+    list, part, same, subscribe,
 };
 use serde_json::{Value, json};
 use std::thread;
@@ -30,31 +30,39 @@ pub fn t_api_013_venues_list<T: Transport>() -> Result<(), Failure> {
     let brokers = json!({"venues": [venue("ibkr"), venue("tastytrade")]});
     is_empty::<T>("t-api-013", "venues.list", brokers.clone())?;
 
-    // While a session is played the simulator is there too, in the state that the core has heard.
+    // While a session is loaded the simulator is there too, and always `READY`.
     let mut page = Page::<T>::open("t-api-013-played")?;
     page.open_session()?;
     let account = json!({"account": "sim:paper:RUN1", "shown": "sim:paper:••••"});
-    let sim = |state: &str| {
-        json!({"venues": [
-            venue("ibkr"), venue("tastytrade"),
-            {"id": "sim", "state": state, "accounts": [account]},
-        ]})
-    };
-    let comes_to = |page: &mut Page<T>, state: &str| {
-        let mut now = page.request("venues.list", json!({}))?;
-        for _ in 0..1_000 {
-            if part(&now, "/venues/2/state") == state {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-            now = page.request("venues.list", json!({}))?;
+    let sim = json!({"venues": [
+        venue("ibkr"), venue("tastytrade"),
+        {"id": "sim", "state": "READY", "accounts": [account]},
+    ]});
+    // The day stands still, and the simulator is `READY` all the same.
+    let mut now = page.request("venues.list", json!({}))?;
+    for _ in 0..1_000 {
+        if part(&now, "/venues/2/id") == "sim" {
+            break;
         }
-        same(&now, sim(state))
-    };
-    // The day stands still, so the simulator has not answered yet.
-    comes_to(&mut page, "SYNCING")?;
+        thread::sleep(Duration::from_millis(10));
+        now = page.request("venues.list", json!({}))?;
+    }
+    same(&now, sim.clone())?;
+    page.done(subscribe(&["events"]))?;
     page.control(1, json!({"action": "PLAY"}))?;
-    comes_to(&mut page, "READY")?;
+    same(&page.request("venues.list", json!({}))?, sim)?;
+    // The way out asks first while the venue has not answered, and its record says when it has.
+    let text =
+        |name: &str, value: &str| json!({"name": name, "value": {"kind": "TEXT", "value": value}});
+    let ready = json!([text("venue", "sim"), text("state", "READY")]);
+    let is_ready = |event: &Value| {
+        part(event, "/event") == "VenueStateChanged" && *part(event, "/facts") == ready
+    };
+    page.find(|event| {
+        let data = part(event, "/data");
+        is_ready(data) || list(part(data, "/events")).is_ok_and(|all| all.iter().any(is_ready))
+    })?;
+    page.done(json!({"op": "unsubscribe", "topics": ["events"]}))?;
     page.control(2, json!({"action": "LEAVE"}))?;
     is_offered(&page.login(3, PASSWORD)?, 3)?;
     same(&page.request("venues.list", json!({}))?, brokers)

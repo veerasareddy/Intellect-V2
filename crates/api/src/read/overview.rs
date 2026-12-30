@@ -10,7 +10,7 @@ use crate::read::trades::{AccountView, percent};
 use crate::types::market::{FeedHealth, HistoryReadiness, InstrumentReadiness};
 use crate::types::system::{
     AccountCapital, AccountLoss, BookLoss, Needed, PerBook, ReadinessItem, RiskCapital,
-    RiskSettings, Venue, Venues,
+    RiskSettings, Venue, VenueState, Venues,
 };
 use crate::types::text::{Masked, Text, Word};
 use intellect_core::config::SettingValue;
@@ -93,7 +93,7 @@ pub fn risk_settings(
 }
 
 /// The answer to `venues.list`: no broker is linked in this build. `view` is that of a core that
-/// plays a session, and its venue is the simulator.
+/// plays a session, and its venue is the simulator, which is always `READY` while it is loaded (19).
 pub fn venues(view: Option<&AccountView>) -> Venues {
     let brokers = [VenueId::Ibkr, VenueId::Tastytrade].map(|id| Venue {
         id: Word(id),
@@ -101,11 +101,11 @@ pub fn venues(view: Option<&AccountView>) -> Venues {
         accounts: Vec::new(),
     });
     let played = view.and_then(|view| {
-        let (id, state) = view.venue?;
+        let id = view.venue?;
         let own = view.accounts.iter().filter(|it| it.venue() == id);
         Some(Venue {
             id: Word(id),
-            state: Some(state.into()),
+            state: Some(VenueState::Ready),
             accounts: own.cloned().map(Into::into).collect(),
         })
     });

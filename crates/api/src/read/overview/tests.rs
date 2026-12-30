@@ -2,7 +2,6 @@ use super::*;
 use crate::read::trades::tests::{account, check, json, paper, usd, usd_text};
 use crate::types::market::InstrumentFeed;
 use crate::types::system::VenueAccount;
-use intellect_core::trading_types::VenueState;
 use serde_json::{Value, json};
 
 const OWNER: LossLimits = LossLimits {
@@ -108,12 +107,12 @@ fn t_api_013_no_broker_is_linked() {
     assert_eq!(json(venues(None)), expected);
 }
 
-/// The state is the one the core has heard. An account of another venue is not one of it.
+/// The simulator is `READY` while a session is loaded. An account of another venue is not one of it.
 #[test]
 fn t_api_013_the_venue_of_a_played_session_has_its_own_accounts() {
     let sim = account("sim:paper:RUN1");
     let view = AccountView {
-        venue: Some((VenueId::Sim, VenueState::Down)),
+        venue: Some(VenueId::Sim),
         accounts: vec![paper(), sim.clone()],
         ..AccountView::default()
     };
@@ -122,7 +121,7 @@ fn t_api_013_the_venue_of_a_played_session_has_its_own_accounts() {
     let accounts = [VenueAccount::from(sim)];
     assert_eq!(
         shown["venues"][2],
-        json!({"id": "sim", "state": "DOWN", "accounts": accounts})
+        json!({"id": "sim", "state": "READY", "accounts": accounts})
     );
 }
 

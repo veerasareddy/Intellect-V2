@@ -21,7 +21,7 @@ use intellect_core::num::{Carried, Money, Multiplier, Px, fraction};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, ExecKey, VenueId};
 use intellect_core::time::TsNs;
-use intellect_core::trading_types::{LadderState, OrderMark, RejectClass, ShieldState, VenueState};
+use intellect_core::trading_types::{LadderState, OrderMark, RejectClass, ShieldState};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use storage::read::trading::{ExecutionRow, OrderRow, RejectRow, ShareRow, TradeRow};
@@ -31,8 +31,8 @@ use storage::read::trading::{ExecutionRow, OrderRow, RejectRow, ShareRow, TradeR
 pub struct AccountView {
     /// The `seq` of the last record that was there. The tables have to know it first.
     pub seq: u64,
-    /// The venue of this core, and where the connection to it stands.
-    pub venue: Option<(VenueId, VenueState)>,
+    /// The venue of this core.
+    pub venue: Option<VenueId>,
     pub positions: BTreeMap<TradeId, LivePosition>,
     /// The executions that no trade owns, each with what is still open of it.
     pub unassigned: Vec<(ExecKey, NonZeroU32)>,
