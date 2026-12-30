@@ -186,6 +186,6 @@
  "answer":{"curves":[]},
  "events":[]},
 {"line":{"op":"venues.list","request":{}},
- "answer":{"venues":[{"id":"ibkr","state":null,"accounts":[]},{"id":"tastytrade","state":null,"accounts":[]}]},
+ "answer":{"venues":[{"id":"ibkr","state":null,"accounts":[]},{"id":"tastytrade","state":null,"accounts":[]},{"id":"sim","state":"READY","accounts":[{"account":"sim:paper:RUN1","shown":"sim:paper:••••"}]}]},
  "events":[]}
 ]}
