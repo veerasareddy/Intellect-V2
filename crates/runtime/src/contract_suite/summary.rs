@@ -4,9 +4,12 @@
 
 use super::trades::{is_empty, is_silent};
 use super::{
-    Failure, Page, Transport, different, is_invalid_shape, is_not_logged_in, list, part, same,
+    Failure, PASSWORD, Page, Transport, different, is_invalid_shape, is_not_logged_in, is_offered,
+    list, part, same,
 };
 use serde_json::{Value, json};
+use std::thread;
+use std::time::Duration;
 
 const RISK: [&str; 11] = [
     "risk.capital_cap",
@@ -24,8 +27,37 @@ const RISK: [&str; 11] = [
 
 pub fn t_api_013_venues_list<T: Transport>() -> Result<(), Failure> {
     let venue = |id: &str| json!({"id": id, "state": null, "accounts": []});
-    let venues = json!({"venues": [venue("ibkr"), venue("tastytrade")]});
-    is_empty::<T>("t-api-013", "venues.list", venues)
+    let brokers = json!({"venues": [venue("ibkr"), venue("tastytrade")]});
+    is_empty::<T>("t-api-013", "venues.list", brokers.clone())?;
+
+    // While a session is played the simulator is there too, in the state that the core has heard.
+    let mut page = Page::<T>::open("t-api-013-played")?;
+    page.open_session()?;
+    let account = json!({"account": "sim:paper:RUN1", "shown": "sim:paper:••••"});
+    let sim = |state: &str| {
+        json!({"venues": [
+            venue("ibkr"), venue("tastytrade"),
+            {"id": "sim", "state": state, "accounts": [account]},
+        ]})
+    };
+    let comes_to = |page: &mut Page<T>, state: &str| {
+        let mut now = page.request("venues.list", json!({}))?;
+        for _ in 0..1_000 {
+            if part(&now, "/venues/2/state") == state {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+            now = page.request("venues.list", json!({}))?;
+        }
+        same(&now, sim(state))
+    };
+    // The day stands still, so the simulator has not answered yet.
+    comes_to(&mut page, "SYNCING")?;
+    page.control(1, json!({"action": "PLAY"}))?;
+    comes_to(&mut page, "READY")?;
+    page.control(2, json!({"action": "LEAVE"}))?;
+    is_offered(&page.login(3, PASSWORD)?, 3)?;
+    same(&page.request("venues.list", json!({}))?, brokers)
 }
 
 pub fn t_api_047_portfolio_growth<T: Transport>() -> Result<(), Failure> {

@@ -1,6 +1,8 @@
 use super::*;
 use crate::read::trades::tests::{account, check, json, paper, usd, usd_text};
 use crate::types::market::InstrumentFeed;
+use crate::types::system::VenueAccount;
+use intellect_core::trading_types::VenueState;
 use serde_json::{Value, json};
 
 const OWNER: LossLimits = LossLimits {
@@ -103,7 +105,25 @@ fn t_api_130_a_capital_that_nobody_knows_says_why() {
 fn t_api_013_no_broker_is_linked() {
     let venue = |id: &str| json!({"id": id, "state": null, "accounts": []});
     let expected = json!({"venues": [venue("ibkr"), venue("tastytrade")]});
-    assert_eq!(json(no_venue_linked()), expected);
+    assert_eq!(json(venues(None)), expected);
+}
+
+/// The state is the one the core has heard. An account of another venue is not one of it.
+#[test]
+fn t_api_013_the_venue_of_a_played_session_has_its_own_accounts() {
+    let sim = account("sim:paper:RUN1");
+    let view = AccountView {
+        venue: Some((VenueId::Sim, VenueState::Down)),
+        accounts: vec![paper(), sim.clone()],
+        ..AccountView::default()
+    };
+    let shown = json(venues(Some(&view)));
+    assert_eq!(shown["venues"].as_array().unwrap().len(), 3);
+    let accounts = [VenueAccount::from(sim)];
+    assert_eq!(
+        shown["venues"][2],
+        json!({"id": "sim", "state": "DOWN", "accounts": accounts})
+    );
 }
 
 fn history(symbol: InstrumentId, ready: Option<&str>, entries_open: bool) -> InstrumentReadiness {

@@ -50,7 +50,6 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::read::events::journal_event;
-use api::read::overview::no_venue_linked;
 use api::read::trades::TradesError;
 use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
@@ -454,10 +453,7 @@ impl Engine {
                 let NoFields {} = read_request(request)?;
                 return written(&self.dashboard()?);
             }
-            Some("venues.list") => {
-                let NoFields {} = read_request(request)?;
-                return written(&no_venue_linked());
-            }
+            Some("venues.list") => return self.of_trades(request, Trades::venues),
             Some("risk.settings") => return self.of_trades(request, Trades::risk_settings),
             Some("stats.single") => return self.of_trades(request, Trades::statistics),
             Some("portfolio.growth") => return self.of_trades(request, Trades::growth),

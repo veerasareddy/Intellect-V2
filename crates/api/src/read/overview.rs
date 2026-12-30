@@ -92,15 +92,25 @@ pub fn risk_settings(
     }
 }
 
-/// The answer to `venues.list` of a build that links no broker.
-pub fn no_venue_linked() -> Venues {
-    let venues = [VenueId::Ibkr, VenueId::Tastytrade].map(|id| Venue {
+/// The answer to `venues.list`: no broker is linked in this build. `view` is that of a core that
+/// plays a session, and its venue is the simulator.
+pub fn venues(view: Option<&AccountView>) -> Venues {
+    let brokers = [VenueId::Ibkr, VenueId::Tastytrade].map(|id| Venue {
         id: Word(id),
         state: None,
         accounts: Vec::new(),
     });
+    let played = view.and_then(|view| {
+        let (id, state) = view.venue?;
+        let own = view.accounts.iter().filter(|it| it.venue() == id);
+        Some(Venue {
+            id: Word(id),
+            state: Some(state.into()),
+            accounts: own.cloned().map(Into::into).collect(),
+        })
+    });
     Venues {
-        venues: venues.into(),
+        venues: brokers.into_iter().chain(played).collect(),
     }
 }
 

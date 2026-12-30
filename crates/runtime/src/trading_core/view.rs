@@ -53,6 +53,7 @@ impl Core {
         self.count_the_money();
         let mut view = AccountView {
             seq: self.taken_seq,
+            venue: Some((self.world.venue, self.world.link.state())),
             losses: self.losses.clone(),
             capitals: self.capitals.clone(),
             ..AccountView::default()
