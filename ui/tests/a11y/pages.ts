@@ -177,6 +177,8 @@ export const PAGES: readonly Moved[] = [
       await ticket(page).getByRole('button', { name: '25%' }).click()
       await expect(ticket(page).locator('button[data-tone]')).toHaveText(/^BUY 1 SPX 5990 Call/)
       await expect(page.getByRole('table', { name: 'Working orders on SPX' })).toBeVisible()
+      // The click on "25%" scrolls the ticket's fields; the picture shows them from the top, under the ticket's name.
+      await ticket(page).evaluate((panel) => { for (const one of panel.querySelectorAll('*')) one.scrollTop = 0 })
     },
   },
   {
