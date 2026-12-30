@@ -194,6 +194,36 @@ jobs:
           status=0; "$app" --data-dir "$data" --self-check first "$results/refused.json" || status=$?
           test "$status" = 1
           grep -q '"held":false' "$results/refused.json"
+      # M1-71: whether the shell can hold back a Quit from the Dock (08 §Platform mode, ADR-0044 CR-105).
+      # The Dock's Quit is the system's quit event to the app, which only an app in a bundle gets, so the
+      # built program is put into a bundle of this step's own. It measures and gates nothing: the app
+      # logs "quit asked by the system" when the shell has caught the event, and the summary of the run
+      # says whether it did. A data directory without an owner lets the engine end the app by itself.
+      - name: quit from the Dock
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          bundle="$RUNNER_TEMP/Measure.app"
+          data="$RUNNER_TEMP/dock-data"
+          mkdir -p "$bundle/Contents/MacOS" "$data"
+          cp target/debug/intellect-v2 "$bundle/Contents/MacOS/intellect-v2"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<plist version="1.0"><dict>' \
+            '<key>CFBundleExecutable</key><string>intellect-v2</string>' \
+            '<key>CFBundleIdentifier</key><string>com.intellect.v2.dock-measure</string>' \
+            '<key>CFBundleName</key><string>Measure</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' \
+            '</dict></plist>' > "$bundle/Contents/Info.plist"
+          open -n "$bundle" --args --data-dir "$data"
+          sleep 30
+          osascript -e 'tell application id "com.intellect.v2.dock-measure" to quit'
+          for _ in $(seq 1 60); do pgrep -f "Measure.app/Contents/MacOS" > /dev/null || break; sleep 1; done
+          if grep -rqs "quit asked by the system" "$data/logs"; then found=yes; else found=no; fi
+          echo "Quit from the Dock reached the shell and was held back by it: $found" | tee -a "$GITHUB_STEP_SUMMARY"
+          find "$data/logs" -type f -print -exec cat {} \; || true
+          pkill -f "Measure.app/Contents/MacOS" || true
       # What the secret store of each system answers (21 §2; M1-65). The test writes to it, so it runs
       # only here. The passwords of the stores are drawn anew and go in through the input. It is the
       # last step, so a store that is not as expected keeps nothing else from its test, and it needs

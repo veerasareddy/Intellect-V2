@@ -92,12 +92,14 @@ fn t_fsm_318_an_engine_ends_with_the_mark_as_its_last_record() {
 
 /// Outside the session window, with nothing open.
 #[test]
-fn t_rel_004_a_quit_asks_nothing_when_nothing_is_open_and_no_market_is_near() {
+fn t_rel_004_a_quit_asks_nothing_when_the_start_has_finished_nothing_is_open_and_no_market_is_near()
+{
     let temp = Temp::new("stop-asks-nothing");
     record_an_owner(&temp.0);
     let clock = clock();
     pass(&clock, TO_A_QUIET_EVENING);
     let engine = start(&temp, 7, clock).unwrap();
+    engine.modes.ready();
     let done = stop(&engine, 1, "system.shutdown", &Value::Null);
     assert_eq!(done, json!({"command_id": id(1)}));
     assert!(engine.waits_for_stop());

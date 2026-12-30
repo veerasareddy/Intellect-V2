@@ -115,9 +115,14 @@ fn t_rel_004_a_quit_asks_when_something_is_open_or_unknown_or_the_market_is_near
         seen.at.open.fees_not_final = 3;
         seen
     };
+    let unfinished = Seen {
+        is_start_unfinished: true,
+        ..Seen::default()
+    };
     for (seen, asks) in [
         (Seen::default(), false),
         (in_window, true),
+        (unfinished, true),
         (holds(position(1, WithEngine, No)), true),
         (holds(position(-1, AwaitsSettlement, No)), true),
         (works(order(1, 1, OrderAtStop::Ends, No)), true),

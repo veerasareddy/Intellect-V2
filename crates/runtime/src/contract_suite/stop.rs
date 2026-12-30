@@ -12,9 +12,10 @@ const RESTART: &str = "system.restart";
 const SHUTDOWN: &str = "system.shutdown";
 const ANSWER: &str = "system.answer_stop";
 
-/// The token of the list, `None` when the engine does not ask. Nothing is open in this build, so
-/// only the time of the day is a reason to ask.
-fn token(found: &Value) -> Result<Option<String>, Failure> {
+/// The token of the list, `None` when the engine does not ask. Nothing is open in this build. A Quit
+/// or a restart on an engine that has played no session comes before the end of the start, so its
+/// list says that the state is not known (19 §4); a LOAD does not wait for the start.
+fn token(found: &Value, is_known: bool) -> Result<Option<String>, Failure> {
     if part(found, "/reason_code").is_null() {
         return Ok(None);
     }
@@ -23,7 +24,7 @@ fn token(found: &Value) -> Result<Option<String>, Failure> {
                    at the broker stays. Check the list of what is open, then confirm, or let \
                    Intellect run on";
     let evidence = json!({
-        "token": token, "in_session_window": true, "state_known": true, "positions": [],
+        "token": token, "in_session_window": true, "state_known": is_known, "positions": [],
         "orders": [], "venues_not_ready": [], "halt": null, "fees_not_final": 0,
     });
     // Its lists can be empty, which the check of the other refusals takes for a fault. That these
@@ -50,12 +51,13 @@ impl<T: Transport> Page<T> {
             }
             body
         };
+        let is_known = operation == "player.control";
         let found = self.request(operation, command(n, body.clone()))?;
-        let Some(first) = token(&found)? else {
+        let Some(first) = token(&found, is_known)? else {
             return same(&found, accepted(n));
         };
         let found = self.request(operation, command(n + 1_000, with("none")))?;
-        let second = token(&found)?.filter(|second| *second != first);
+        let second = token(&found, is_known)?.filter(|second| *second != first);
         let second = second.ok_or_else(|| different("a new token", &found))?;
         let found = self.request(operation, command(n + 2_000, with(&second)))?;
         same(&found, accepted(n + 2_000))

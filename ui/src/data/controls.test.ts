@@ -88,9 +88,26 @@ describe('controlEngine', () => {
     const engine = controlEngine(() => true, at)
     engine?.system.subscribe(() => undefined)
     channels[0]?.(message('system', { platform_mode: 'SHUTTING_DOWN', sessions: {}, stop: { began: 'x', restarts: true, asked: null } }))
-    expect(engine?.system.get().data).toEqual({ platform_mode: 'SHUTTING_DOWN', stop: { restarts: true } })
+    expect(engine?.system.get().data).toEqual({ platform_mode: 'SHUTTING_DOWN', stop: { restarts: true, asked: null } })
   })
 
+  it('sends the owner’s answer to a stop that has gone on too long, and keeps the list that it asks about', () => {
+    const { at, sent, channels } = transport()
+    const engine = controlEngine(() => true, at)
+    if (engine === null) throw new Error('no engine')
+    engine.system.subscribe(() => undefined)
+    const list = { token: 'st_1', in_session_window: true, state_known: true, positions: [], orders: [], venues_not_ready: [], halt: null, fees_not_final: 0 }
+    const stop = { began: 'x', restarts: false, asked: list }
+    channels[0]?.(message('system', { platform_mode: 'SHUTTING_DOWN', sessions: {}, stop }))
+    expect(engine.system.get().data?.stop?.asked).toEqual(list)
+    void engine.quitAnyway('st_1')
+    void engine.keepRunning()
+    expect(sent.map((one) => [one.command, (one.args.request as Request).body])).toContainEqual(['system_answer_stop', { answer: 'QUIT_ANYWAY', token: 'st_1' }])
+    expect(sent.map((one) => [one.command, (one.args.request as Request).body])).toContainEqual(['system_answer_stop', { answer: 'KEEP_RUNNING' }])
+    // A list that this page cannot read whole is no message of the topic.
+    channels[0]?.({ ...message('system', { platform_mode: 'SHUTTING_DOWN', sessions: {}, stop: { ...stop, asked: { ...list, more: 1 } } }), seq: 1, kind: 'delta' })
+    expect(engine.system.get().current).toBe(false)
+  })
   it('takes the two topics as the engine sends them', () => {
     const { at, channels } = transport()
     const engine = controlEngine(() => true, at)

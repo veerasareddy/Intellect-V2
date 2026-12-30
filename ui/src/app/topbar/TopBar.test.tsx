@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PlayerContext, type Player } from '@/app/player/context'
+import type { ShellQuit } from '@/app/stop/shellQuit'
 import type { Accepted, Mode, Safety, StopList } from '@/contract/types'
 import type { Answer } from '@/data/bridge'
 import type { ControlEngine, Open, Planned } from '@/data/controls'
@@ -54,6 +55,8 @@ function fake() {
     resume: vi.fn<ControlEngine['resume']>(() => Promise.resolve(accepted)),
     shutdown: vi.fn<ControlEngine['shutdown']>(() => Promise.resolve(accepted)),
     restart: vi.fn<ControlEngine['restart']>(() => Promise.resolve(accepted)),
+    quitAnyway: vi.fn<ControlEngine['quitAnyway']>(() => Promise.resolve(accepted)),
+    keepRunning: vi.fn<ControlEngine['keepRunning']>(() => Promise.resolve(accepted)),
   }
 }
 type Fake = ReturnType<typeof fake>
@@ -78,14 +81,14 @@ function Probe({ name }: { name: string }) {
 }
 const played = { loaded: { session: 'sample-day' } } as unknown as Player
 
-async function mount(engine: Fake | null, signOut = vi.fn(), day: Player | null = null) {
+async function mount(engine: Fake | null, signOut = vi.fn(), day: Player | null = null, quit?: ShellQuit) {
   HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) { this.setAttribute('open', '') }
   HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) { this.removeAttribute('open') }
   const view = document.body.appendChild(document.createElement('div'))
   const root = createRoot(view)
   ends.push(() => { act(() => { root.unmount() }); view.remove() })
   await act(async () => {
-    root.render(<PlayerContext.Provider value={day}><TopBarFrame engine={engine} username="Owner" signOut={signOut} banner={<Probe name="Banner" />}><Probe name="Page" /></TopBarFrame></PlayerContext.Provider>)
+    root.render(<PlayerContext.Provider value={day}><TopBarFrame engine={engine} username="Owner" signOut={signOut} quit={quit} bell={<span>bell</span>} banner={<Probe name="Banner" />}><Probe name="Page" /></TopBarFrame></PlayerContext.Provider>)
     await Promise.resolve()
   })
   return view
@@ -101,7 +104,7 @@ const say = async (engine: Fake, mode: Mode | null, safety: Safety | null = NORM
 }
 const NOTHING_OPEN: Open = { positions: 0, orders: 0, unmatched: 0 }
 const RUNNING: Planned = { platform_mode: 'READY', stop: null }
-const STOPPING: Planned = { platform_mode: 'SHUTTING_DOWN', stop: { restarts: true } }
+const STOPPING: Planned = { platform_mode: 'SHUTTING_DOWN', stop: { restarts: true, asked: null } }
 const planned = async (engine: Fake, data: Planned) => {
   await act(async () => { engine.system.set({ data, current: true }); await Promise.resolve() })
 }
@@ -522,6 +525,24 @@ describe('the planned stop', () => {
     expect(engine.shutdown).toHaveBeenCalledTimes(1)
   })
 
+  it('asks the engine once, as if Shutdown was pressed, when the shell asks for a Quit, and waits for a link that is back', async () => {
+    vi.useFakeTimers()
+    const engine = fake()
+    engine.shutdown.mockResolvedValueOnce(refused('STOP_NEEDS_CONFIRMATION', 'Something is open.', { ...list }))
+    // As the page's own flag: it is down once the question has been taken up.
+    let is_asked = true
+    const done = vi.fn(() => { is_asked = false })
+    const view = await mount(engine, vi.fn(), null, { get asked() { return is_asked }, done })
+    await say(engine, PAPER)
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(engine.shutdown.mock.calls).toEqual([[null]])
+    expect(words(view)).toContain('Something is open.')
+    expect(words(view)).toContain('bell')
+    // Nothing ends until the owner has gone on with the token of that list.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+    await press(view, 'Shut down anyway')
+    expect(engine.shutdown.mock.calls.at(-1)).toEqual(['st_1'])
+  })
   it('goes on with the token of the list on screen', async () => {
     vi.useFakeTimers()
     const engine = fake()
@@ -545,7 +566,7 @@ describe('the planned stop', () => {
     const engine = fake()
     const view = await mount(engine)
     await say(engine, PAPER)
-    await planned(engine, { platform_mode: 'SHUTTING_DOWN', stop: { restarts: false } })
+    await planned(engine, { platform_mode: 'SHUTTING_DOWN', stop: { restarts: false, asked: null } })
     const stopped = () => {
       expect(words(view)).toContain('Intellect is closing.')
       expect(entry(view)).toBe('Intellect is stopping.')
