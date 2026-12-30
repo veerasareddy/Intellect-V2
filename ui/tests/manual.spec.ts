@@ -111,6 +111,8 @@ test.describe('the ticket', () => {
 
   test('arms with B and sends with Enter, once', async ({ page, engine }) => {
     const desk = await ready(page, engine)
+    // Enter belongs to a control that has the focus; it sends only at the page itself.
+    await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur() })
     await page.keyboard.press('b')
     await expect(ticket(page).getByRole('status').filter({ hasText: 'ARMED' })).toContainText('1 at $18.90')
     await page.keyboard.press('Enter')

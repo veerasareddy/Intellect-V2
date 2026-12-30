@@ -170,6 +170,7 @@ export const PAGES: readonly Moved[] = [
     // under the bid on its green tint.
     faint: [['#64748b', '#0c1423']],
     faintAtSomeSizes: [['#64748b', '#0c1e24']],
+    pictured: (page) => page.getByRole('heading', { name: 'Manual Orders' }),
     open: async (page, engine) => {
       await openTicket(page, engine, { positions: held([position()]), orders: [order()] })
       await chain(page).getByRole('button', { name: CALL_5990 }).click()
