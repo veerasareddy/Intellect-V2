@@ -374,6 +374,9 @@ const RECORDINGS: [(&str, Before, Script); 36] = [
         engine.send_all(&DASHBOARD);
         engine.tells_the_story();
         engine.send(STORY_TOPICS[1]);
+        // The Options page, which the option history opens: its figures and the price of SPX.
+        engine.send(MARKET[8]);
+        engine.send_all(&PRICE_TOPICS[2..4]);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {
