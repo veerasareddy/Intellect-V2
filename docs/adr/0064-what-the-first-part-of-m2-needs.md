@@ -7,7 +7,8 @@ stands, and no code or test relies on it (ADR-0037 §B, D-64).
 got and why it stopped. A live account cannot be linked in M2. Before the first link you can switch on a second code at
 the sign-in: you type its secret into an authenticator app on your phone. In M2 IBKR gives every price and every past bar.
 Nothing is recorded until IBKR's terms are recorded as allowing it, and until the first day on IBKR has been measured the
-recorder leaves nothing out. Five questions stay yours (§Questions for the owner).
+recorder leaves nothing out. You answered four of the five questions, and where the runs of M1b happen, on 2026-12-31;
+the freeze word stays yours (§Questions for the owner).
 **Writes the text of:** CR-48, CR-49, CR-50, CR-51, CR-53, CR-102 (the way past a broker that cannot be reached, for a paper
 account), CR-116 (but for a live account), CR-140 (its point 1), CR-160, CR-162, CR-163, CR-165, CR-169 (but for a live
 account), CR-170 (but for a live account), CR-171 (its point 2), and point 3 of ADR-0045 (the two crates of TOTP).
@@ -221,7 +222,7 @@ names the run that sets what it leaves open (§Runs that set what this record le
 Until a row's text is written and frozen, the frozen specification stands.
 | Row | What waits | For |
 |---|---|---|
-| CR-86, and the live parts of CR-102, CR-116, CR-169 and CR-170 | The switch of the environment; the start-safe state of a live account that joins while the engine runs; the move from paper to live on the IBKR card; the way past an unreachable broker with live records; the rewording of REQ-UI-041 on account types | The first list that links a live account, if the owner agrees (question 4). M2 links none |
+| CR-86, and the live parts of CR-102, CR-116, CR-169 and CR-170 | The switch of the environment; the start-safe state of a live account that joins while the engine runs; the move from paper to live on the IBKR card; the way past an unreachable broker with live records; the rewording of REQ-UI-041 on account types | The first list that links a live account, as the owner agreed on 2026-12-31 (question 4). M2 links none |
 | CR-170, the risk of records left open | How the risk of records kept open past an unreachable broker counts afterwards (REQ-RSK-005, 30 §5) | Record A2, part 2. In part 1 no such record can exist |
 | CR-171 point 1 | The permanent line names the loss of the internet connection | Record E, with CR-40 |
 | CR-140 point 2 | The table "What you need" in 25 | Before a build leaves the owner's hands |
@@ -240,18 +241,37 @@ Until a row's text is written and frozen, the frozen specification stands.
 | The first day of the calendars | Computed in M2-07 | — |
 | The price broker of M2, and `ibapi` or a client of our own | M1b-36 after RUN-21, written by M1b-37 | Both routes unset |
 ## Questions for the owner
-Only the owner can answer these. This record answers none of them.
+Only the owner can answer these. He answered questions 1 to 4 and question 6 in the chat with Kiro, the orchestrator, on
+2026-12-31; his words are quoted as he wrote them. Question 5 is open.
 1. **May IBKR's quotes and bars be stored** for your own research and replay (31 §6, first IBKR row; M1b-32 to M1b-34)?
    The evidence is a pointer to IBKR's terms, their date and a one-line paraphrase in `testdata/conformance/licences.md`.
    With no, the recorder writes nothing, and the ten recorded sessions of M2's exit cannot be met as 27 is written.
+   **Answered by the owner, 2026-12-31:** "yes  iconfirm". This is the owner's statement that IBKR's terms allow it. The
+   row of 31 needs IBKR's own document as its evidence (31 §6): the document is still to be attached. Until its entry is
+   in `licences.md` and the answer is merged into 31, the row stays NOT_VERIFIED and the recorder writes nothing.
 2. **Which market-data subscriptions does the account hold, and are they enabled for the API** (31 §6, second IBKR row)?
    On 2026-12-31 you wrote that the data subscriptions exist, that V1 has used them for about a year, and that you will
    stop V1. That statement is noted. The row needs the document with its date and the names of the packages, and no
    account number.
+   **Answered by the owner, 2026-12-31:** "spx es nq spy qqq all package". ES and NQ are futures, outside the closed scope
+   of ADR-0023; they are not used. Whether the packages include OPRA's options and Cboe's index data for SPX and the VIX,
+   and whether they are enabled for the API, is not assumed: RUN-21A, the check of each entitlement, shows it. The row
+   stays NOT_VERIFIED until that result and the document are recorded (31 §6).
 3. **IBKR as the price broker of M2, and `ibapi` kept or not** (D-06, ADR-0062 decision 3, M1b-36), after RUN-21.
+   **Answered by the owner, 2026-12-31:** "3 yes". IBKR is M2's price source and `ibapi` is kept, provided that RUN-21
+   passes. M1b-37 writes the choice after RUN-21; until then both routes stay unset (§Runs that set what this record
+   leaves open).
 4. **Do the rows that need a live account move to the first list that links one** (CR-86 and the live parts of CR-102,
    CR-116, CR-169 and CR-170; §B), as D-64 moved other rows?
-5. **The freeze word** for this record, after a model that did not write it has approved it.
+   **Answered by the owner, 2026-12-31:** "4 yes". The rows of §B move to the first list that links a live account.
+5. **The freeze word** for this record, after a model that did not write it has approved it. **Open.** Until it is given
+   this record stays Proposed, and `CLAUDE.md` §2 is unchanged.
+6. **Where the runs of M1b happen.** The spike's programs were written for macOS: they call tools of macOS and keep the
+   account numbers in the Mac's keychain.
+   **Answered by the owner, 2026-12-31** (his point 5, which answers this question): "linux but later we need to test in
+   mac and windows". The runs of M1b happen on Linux, on the owner's computer. The spike is therefore made to run on Linux,
+   and its programs are reviewed again before the next run. A later requirement: the broker runs are made on macOS and on
+   Windows before the first release that ships to each. This moves no milestone and changes no task list.
 ## Considered and not taken
 - **A QR code for the TOTP secret.** It is easier to scan, but it needs a third crate or a library of the UI, and both
   need a record. The owner can ask for it at the freeze.
