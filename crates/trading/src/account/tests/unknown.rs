@@ -1204,3 +1204,34 @@ fn an_execution_in_an_unknown_contract_belongs_to_the_order_that_it_names() {
     desk.step(heard(VenueReport::Execution(strange)));
     assert_eq!(desk.sums(order_id), (4, 6, 144));
 }
+/// ADR-0061: a venue whose lookup is HISTORY_ONLY has no lookup by id. Whatever leaves open what an
+/// order is there, the engine never asks for that one order, and the order sync settles it.
+#[test]
+fn a_history_only_venue_is_never_asked_for_one_order() {
+    let mut desk = Desk::new();
+    desk.capabilities.lookup = OrderLookup::HistoryOnly;
+    let (order_id, record) = desk.enter(intent(10));
+    let mut steps = vec![desk.step(What::Release(record))];
+    let ack = report(order_id, ReportedStatus::Working, 0);
+    steps.push(desk.step(with_host_ids(ack, &["H1"])));
+    let hint = OrderReport {
+        order_id: None,
+        ids: marked(1),
+        ..report(order_id, ReportedStatus::Cancelled, 0)
+    };
+    steps.push(desk.step(told(hint)));
+    let cancel = desk.wants_dead(order_id, CancelCause::Owner);
+    steps.push(desk.step(What::Release(record_of(&cancel))));
+    steps.push(desk.wait(ACK_TIMEOUT));
+    let unknown = OrderState::Unknown(UnknownCause::CancelUnanswered);
+    assert_eq!(desk.state(order_id), unknown);
+    let sought = desk.wait(ACK_TIMEOUT);
+    let is_list = |query: &VenueQuery| matches!(query, VenueQuery::Orders { .. });
+    assert!(sought.queries.iter().any(is_list));
+    steps.push(sought);
+    steps.push(desk.restart());
+    steps.push(desk.wait(ACK_TIMEOUT));
+    let by_id = |query: &VenueQuery| matches!(query, VenueQuery::Order { .. });
+    let queries = steps.iter().flat_map(|step| &step.queries);
+    assert_eq!(queries.filter(|query| by_id(query)).count(), 0);
+}

@@ -307,6 +307,8 @@ and G includes writing its program and Fable's review of it before the first run
 | M1b-34 | F | Write each answer of M1b-33 into the licence file and into its row of 31 §6, with its status and its link, one pull request per row as the answers arrive and without waiting for the other rows (B19). Reviewed as rule 12 says | `licences.md`, 31 | M1b-32; each row after its answer in M1b-33 | Every answered row of 31 §6 is VERIFIED or NOT_PERMITTED with its link; a row still open says when it was asked |
 
 ### I. Results
+M1b-35 to M1b-37 run twice: once for the rows that the first part of M2 needs, and once for the rest (ADR-0062). No run and
+no task is added.
 
 | ID | Owner | Task | Files | Needs | Done when |
 |---|---|---|---|---|---|

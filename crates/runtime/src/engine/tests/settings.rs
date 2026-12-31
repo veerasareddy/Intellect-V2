@@ -203,6 +203,44 @@ fn the_plan_names_every_new_version_whichever_way_it_came() {
     assert_eq!((version(&engine), in_the_plan(&engine)), (6, vec![6]));
 }
 
+/// T-CFG-009 (M1-106): the receipt that every decision of a strategy begins with names the version
+/// in force, and every field whose value in that version waits. A decision takes the values in force
+/// and not those of the version: here one that waits for the next start.
+#[test]
+fn t_cfg_009_the_receipts_of_the_plan_name_the_fields_that_wait() {
+    const SESSIONS: &str = "market.option_bar_sessions";
+    let receipts = |engine: &Engine| {
+        on_the_definitions(engine, |own| {
+            let strategies = own.plan().strategies().iter();
+            let receipts =
+                strategies.map(|own| (own.receipt.config.number, own.receipt.waiting.clone()));
+            receipts.collect::<Vec<_>>()
+        })
+    };
+    let in_force = |engine: &Engine| {
+        let sessions = engine.core.ask(|core| {
+            let now = core.authority.in_force().now();
+            now.settings().market_option_bar_sessions
+        });
+        sessions.unwrap()
+    };
+    let temp = Temp::new("receipt-waits");
+    let engine = temp.start();
+    let templates = ["spx_oss_call_2m", "spx_oss_put_2m", "spx_oss_2m"];
+    for (n, template) in (1..).step_by(2).zip(templates) {
+        let create = json!({"template": template});
+        send(&engine, &command(n, "studio.create", create));
+        applied(&engine, n + 1, template).unwrap();
+    }
+    let hash = draft(&engine, 10, json!({KEEP: 15, SESSIONS: 5}));
+    assert_eq!(super::apply(&engine, 11, &hash), done(11));
+    assert_eq!(receipts(&engine), [(2, vec![SESSIONS.to_owned()])]);
+    assert_eq!(in_force(&engine), 10);
+    engine.shutdown().unwrap();
+    let engine = temp.start();
+    assert_eq!(receipts(&engine), [(2, Vec::new())]);
+    assert_eq!(in_force(&engine), 5);
+}
 /// 19 §4: a rollback tells the topic what an apply tells it, once and with its own command.
 #[test]
 fn t_fsm_105_the_topic_says_what_became_of_a_rollback() {

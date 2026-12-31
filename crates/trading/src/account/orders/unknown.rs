@@ -419,7 +419,8 @@ impl Orders {
                 asks_for_all = true;
             }
             if order.is_open() {
-                order.ask(turn);
+                // Without a lookup by id the list is the question for the order (ADR-0061).
+                asks_for_all |= order.ask(turn).is_none() && !order.is_nameless();
             }
         }
         if asks_for_all {

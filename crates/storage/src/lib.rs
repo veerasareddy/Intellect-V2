@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod boot;
+pub mod checks;
 pub mod copy;
 pub mod emergency;
 pub mod instance;

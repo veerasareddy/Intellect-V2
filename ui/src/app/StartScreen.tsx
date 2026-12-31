@@ -10,6 +10,7 @@ const WAITING = { CHECKING: 'Checking your data', UPDATING: 'Updating your data.
 /** Closing the window only hides Intellect, so the advice names the way to quit it. */
 const ADVICE = 'Quit Intellect with its icon in the menu bar or system tray, then open it again. If you see this again, install the app again.'
 
+const QUIT_WAITS = 'You asked Intellect to quit. It quits as soon as it has finished with your data.'
 const known = (value: string | undefined) => (value === undefined || value === '' ? '—' : value)
 
 function StartError({ check }: { check: Failed }) {
@@ -38,18 +39,24 @@ function StartError({ check }: { check: Failed }) {
   )
 }
 
+interface StartScreenProps {
+  readonly check: Shown | null
+  /** Ends the process where no engine runs (ADR-0044, R12). Without it a failed start offers no button. */
+  readonly onQuit?: (() => void) | undefined
+}
 /** Everything the window shows before the app may show: the wait or why it cannot start. */
-export function StartScreen({ check }: { check: Shown | null }) {
+export function StartScreen({ check, onQuit }: StartScreenProps) {
   // One element for every wait, so that a screen reader hears each change and no repetition.
   if (check === null || check.kind === 'waiting') {
-    return <p className={styles.starting} role="status">{check === null ? 'The app is starting…' : WAITING[check.step]}</p>
+    const waiting = check === null ? 'The app is starting…' : WAITING[check.step]
+    return <p className={styles.starting} role="status">{waiting}{check?.quitWaits === true && <><br />{QUIT_WAITS}</>}</p>
   }
   if (check.kind === 'failed') {
     return (
       <div className={styles.screen} role="alert">
         <h1 className={styles.heading}>The app cannot start</h1>
         <p className={styles.reason}>{check.reason}</p>
-        {check.advise ? <p>{ADVICE}</p> : null}
+        {check.advise ? <p>{ADVICE}</p> : onQuit && <button type="button" className={styles.quit} onClick={onQuit}>Quit Intellect</button>}
       </div>
     )
   }

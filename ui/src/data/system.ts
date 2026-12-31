@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import type { DataState, SystemVersion } from '@/contract/types'
 import { CONTRACT_VERSION } from '@/contract/version'
-import { contractSchema, createBridge, insideApp, type Transport } from './bridge'
+import { ACCEPTED, contractSchema, createBridge, insideApp, type Transport } from './bridge'
 import { STATUS } from './owner'
 
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
@@ -23,10 +23,10 @@ export type EngineCheck =
   | Unanswered
   | StartFailed
 
-/** How far the start is (19 §4). Only `ready` lets the app show. */
+/** How far the start is (19 §4). Only `ready` lets the app show. `quitWaits`: a Quit was asked and follows the end of the check. */
 export type StartStep =
   | { readonly kind: 'ready' }
-  | { readonly kind: 'waiting'; readonly step: Exclude<DataState, 'READY'> }
+  | { readonly kind: 'waiting'; readonly step: Exclude<DataState, 'READY'>; readonly quitWaits?: true }
   | Unanswered
   | StartFailed
 
@@ -55,12 +55,24 @@ export function startQuestion(transport?: Transport) {
       if (answer.fromShell) return { kind: 'unanswered', ui: CONTRACT_VERSION, reason: answer.message }
       return { kind: 'failed', reason: 'Intellect could not read from its engine whether it has started.', advise: true }
     }
-    const { data_state } = answer.data
-    return data_state === 'READY' ? { kind: 'ready' } : { kind: 'waiting', step: data_state }
+    const { data_state, quit_waits } = answer.data
+    if (data_state === 'READY') return { kind: 'ready' }
+    return quit_waits === true ? { kind: 'waiting', step: data_state, quitWaits: true } : { kind: 'waiting', step: data_state }
   }
 }
 
 export const askStart = startQuestion()
+
+/**
+ * Quit where no engine runs (ADR-0044, R12): nothing can be asked, so the shell ends the process on this call.
+ * Its answer is the rejection of a failed start, which the page has no use for.
+ */
+export function quitQuestion(transport?: Transport) {
+  const bridge = createBridge(transport)
+  return async (): Promise<void> => { await bridge.command('system.shutdown', {}, ACCEPTED).send() }
+}
+
+export const quitWithoutEngine = quitQuestion()
 
 /**
  * The start check. Inside the app the engine is asked once, and every read gets that one answer.
