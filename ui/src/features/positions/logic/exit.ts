@@ -1,7 +1,7 @@
 // An exit that has not closed its position (13 §5): its step, its cause and what the owner can do.
 import type { Order, Position } from '@/contract/types'
 import { etClock } from '@/shared/etTime'
-import { orderKind, price, RULE } from './words'
+import { orderKind, price, RULE } from '@/shared/positions/words'
 
 type Exit = NonNullable<Position['exit']>
 

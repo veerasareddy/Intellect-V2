@@ -1,25 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import type { PositionRow, WorkingOrder } from '@/data/positions'
+import { order, position } from '@/shared/positions/testData'
 import { followOrder, type Placed } from './follow'
-const placed: Placed = { orderId: 'o1', tradeId: 'S1', ackMs: 12, summary: 'BUY 3 SPX 5950C' }
-const order = (state: string, filled = 0): WorkingOrder => ({ order_id: 'o1', trade_id: 'S1', state, filled_qty: filled, qty: 3 }) as WorkingOrder
-const position = { trade_id: 'S1', qty: 3, avg_cost: 2.1, policy: 'USER_MANAGED', entry_working: false, protection: { state: 'COVERED', required: 3, working: 3, target_px: 2.65 }, shield: null } as PositionRow
+
+const base = order()
+const placed: Placed = { orderId: base.order_id, tradeId: base.trade_id, ackMs: 12, summary: 'BUY SPX 6005 Call' }
+const of = (over: Parameters<typeof order>[0]) => followOrder(placed, [order(over)], [], false)
+const held = position({ trade_id: base.trade_id })
+
 describe('followOrder', () => {
-  it('is SENT until the venue acknowledges, then WORKING', () => {
-    expect(followOrder(placed, [order('SUBMITTING')], []).label).toBe('SENT')
-    expect(followOrder(placed, [order('ACKED')], []).label).toBe('WORKING')
+  it('keeps accepted, sent, working, partly filled and filled apart', () => {
+    expect([of({ state: 'CREATED' }), of({ state: 'SUBMITTING' }), of({ state: 'ACKED' }), of({ state: 'PARTIAL', filled_qty: '1', qty: '3' }), of({ state: 'FILLED' })].map((f) => f.label))
+      .toEqual(['ACCEPTED', 'SENT', 'WORKING', 'PARTIAL 1/3', 'FILLED'])
   })
-  it('says how much of a partial fill is done', () => {
-    expect(followOrder(placed, [order('PARTIAL', 1)], []).label).toBe('PARTIAL 1/3')
+  it('gives the reason of a refusal and of an order that was not sent', () => {
+    expect(of({ state: 'REJECTED', reject: { reason_code: 'X', message: 'No buying power', venue_text: null } })).toMatchObject({ label: 'REFUSED', tone: 'bad', detail: 'No buying power' })
+    expect(of({ state: 'NOT_SENT', not_sent: { reason_code: 'Y', message: 'The link was lost' } })).toMatchObject({ label: 'NOT SENT', detail: 'The link was lost' })
   })
-  it('is FILLED only when a position exists for the trade, and says what protects it', () => {
-    const f = followOrder(placed, [], [position])
-    expect(f).toMatchObject({ label: 'FILLED', tone: 'good' })
-    expect(f.detail).toContain('3 filled at 2.10')
-    expect(f.detail).toContain('Covered')
+  it('says nothing more than accepted while the engine has said nothing of the order', () => {
+    expect(followOrder(placed, [], [], false).label).toBe('ACCEPTED')
+    expect(followOrder({ ...placed, tradeId: 'other' }, [], [held], false).label).toBe('ACCEPTED')
   })
-  it('does not claim a fill when the order is gone and there is no position', () => {
-    expect(followOrder(placed, [], [])).toMatchObject({ label: 'NOT WORKING', tone: 'warn' })
-    expect(followOrder({ ...placed, tradeId: null }, [], [position]).label).toBe('NOT WORKING')
+  it('is filled when the engine holds a position of the trade, and says what protects it', () => {
+    const found = followOrder(placed, [], [held], false)
+    expect(found).toMatchObject({ label: 'FILLED', tone: 'good' })
+    expect(found.detail).toContain('Protection:')
+  })
+  it('says that old news may have changed', () => {
+    expect(followOrder(placed, [order({ state: 'ACKED' })], [], true).detail).toContain('it may have changed')
   })
 })

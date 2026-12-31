@@ -1,7 +1,7 @@
 import type { UnassignedSale } from '@/contract/types'
 import { etClock } from '@/shared/etTime'
 import { useCommandLock } from '@/shared/locks'
-import { contractName, price } from '../logic/words'
+import { contractName, price } from '@/shared/positions/words'
 import styles from './Sales.module.css'
 
 interface SalesProps {

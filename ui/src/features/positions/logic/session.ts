@@ -1,5 +1,5 @@
-// The time left until the close, from the engine's clock and its session times, and which books to show.
-import type { PerBook, PositionTotals, SystemStatus } from '@/contract/types'
+// The time left until the close, from the engine's clock and its session times.
+import type { SystemStatus } from '@/contract/types'
 
 const TRADED = new Set(['SPX', 'SPY', 'QQQ'])
 
@@ -22,15 +22,4 @@ export function timeLeft(sessions: SystemStatus['sessions']): { text: string; op
   const closes = traded.flatMap((one) => (one.state === 'OPEN' && one.close !== null ? [Date.parse(one.close)] : []))
   if (closes.length === 0) return { text: traded.every((one) => one.state === 'CLOSED') ? 'Closed' : '—', open: false }
   return { text: span(Math.max(0, (Math.min(...closes) - Date.parse(sessions.now)) / 1000)), open: true }
-}
-
-interface Book { readonly label: string | null; readonly totals: PositionTotals }
-
-const holds = (t: PositionTotals): boolean => t.positions > 0 || t.working_orders > 0
-
-/** The books to show. A dry run is never added to what is open at a broker: each has its own row. */
-export function books({ real, dry_run }: PerBook<PositionTotals>): readonly Book[] {
-  if (holds(real) && holds(dry_run)) return [{ label: 'At the broker', totals: real }, { label: 'Dry run', totals: dry_run }]
-  if (holds(dry_run)) return [{ label: 'Dry run', totals: dry_run }]
-  return [{ label: null, totals: real }]
 }

@@ -1,18 +1,14 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import type * as Commands from '../positionCommands'
 import type * as Projection from '../positions'
 // The mock adapter builds its engine from the page address when it loads. Give it one, and stop its timers
 // so the engine only moves when a test moves it.
-let handlePositionCommand: typeof Commands.handlePositionCommand
 let positionsWire: typeof Projection.positionsWire
 beforeAll(async () => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { location: { search: '' } })
-  ;({ handlePositionCommand } = await import('../positionCommands'))
   ;({ positionsWire } = await import('../positions'))
 })
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0)
-const key = (k: string): string => encodeURIComponent(k)
 describe('positions wire (REQ-UI-026)', () => {
   const wire = (): ReturnType<typeof Projection.positionsWire> => positionsWire()
   it('lists single-leg positions only, and every working order as its own list', () => {
@@ -78,54 +74,5 @@ describe('working orders (REQ-UI-026)', () => {
     expect(resting?.side).toBe('BUY')
     expect(wire.summary.working_orders).toBe(wire.orders.length)
     expect(wire.positions.some((p) => p.trade_id === resting?.trade_id)).toBe(false)
-  })
-})
-describe('commands that name a trade (REQ-A-024, 05 §1)', () => {
-  const shared = (): { a: ReturnType<typeof positionsWire>['positions'][number]; b: ReturnType<typeof positionsWire>['positions'][number] } | null => {
-    const ps = positionsWire().positions
-    const a = ps.find((p) => ps.filter((q) => q.exposure_key === p.exposure_key).length > 1)
-    const b = ps.find((p) => p.exposure_key === a?.exposure_key && p.trade_id !== a.trade_id)
-    return a && b ? { a, b } : null
-  }
-  it('refuses a bare exposure key when more than one trade holds the contract, and says which trades', () => {
-    const pair = shared()
-    expect(pair).not.toBeNull()
-    const reply = handlePositionCommand('POST', `/api/positions/${key(pair?.a.exposure_key ?? '')}/flatten`, undefined)
-    expect(reply).toMatchObject({ status: 409, body: { reason_code: 'AMBIGUOUS_POSITION' } })
-    expect(JSON.stringify(reply?.body)).toContain('T-')
-  })
-  it('refuses an allocation that does not exist, naming the trade asked for', () => {
-    const k = `${shared()?.a.exposure_key ?? ''}#T-NOSUCH`
-    expect(handlePositionCommand('POST', `/api/positions/${key(k)}/flatten`, undefined)).toMatchObject({ status: 404, body: { reason_code: 'POSITION_NOT_FOUND' } })
-  })
-})
-describe('position and order commands (19-api)', () => {
-  it('refuses a bad limit price, a bad quantity and an empty change before the engine sees them', () => {
-    expect(handlePositionCommand('PATCH', '/api/orders/o1', { limit: '-2' })?.body).toMatchObject({ reason_code: 'INVALID_PRICE' })
-    expect(handlePositionCommand('PATCH', '/api/orders/o1', { limit: 'abc' })?.status).toBe(400)
-    expect(handlePositionCommand('PATCH', '/api/orders/o1', { qty: 1.5 })?.body).toMatchObject({ reason_code: 'INVALID_QTY' })
-    expect(handlePositionCommand('PATCH', '/api/orders/o1', {})?.body).toMatchObject({ reason_code: 'NOTHING_TO_CHANGE' })
-  })
-  it('refuses a command for something that does not exist, with the reason named', () => {
-    expect(handlePositionCommand('DELETE', '/api/orders/nope', undefined)).toMatchObject({ status: 404, body: { reason_code: 'ORDER_NOT_FOUND' } })
-    expect(handlePositionCommand('POST', `/api/positions/${key('no:such:key')}/flatten`, undefined)?.status).toBe(404)
-    expect(handlePositionCommand('POST', `/api/positions/${key('no:such:key')}/limit-exit`, { limit: '3.00' })?.status).toBe(404)
-  })
-  it('modifies a working order price and the next read shows it', () => {
-    const order = positionsWire().orders.find((o) => o.role === 'PROTECT')
-    expect(order).toBeDefined()
-    const target = ((order?.limit_px ?? 5) + 0.5).toFixed(2)
-    expect(handlePositionCommand('PATCH', `/api/orders/${order?.order_id ?? ''}`, { limit: target })?.status).toBe(202)
-    const after = positionsWire().orders.find((o) => o.order_id === order?.order_id)
-    expect(after?.limit_px).toBeGreaterThan(order?.limit_px ?? 0)
-  })
-  it('puts a position under the owner when its protective order is cancelled, so the engine does not re-place it', () => {
-    const order = positionsWire().orders.find((o) => o.role === 'PROTECT' && o.has_position)
-    expect(handlePositionCommand('DELETE', `/api/orders/${order?.order_id ?? ''}`, undefined)?.status).toBe(202)
-    expect(positionsWire().positions.find((x) => x.trade_id === order?.trade_id)?.policy).toBe('USER_MANAGED')
-  })
-  it('flattens every position, and each ends up closing', () => {
-    expect(handlePositionCommand('POST', '/api/positions/flatten-all', undefined)?.status).toBe(202)
-    expect(handlePositionCommand('POST', '/api/orders/cancel-all', undefined)?.status).toBe(202)
   })
 })

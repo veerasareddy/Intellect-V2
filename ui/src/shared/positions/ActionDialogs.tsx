@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useCommandLock } from '@/shared/locks'
 import { PriceDialog } from '@/shared/PriceDialog'
-import { priceFormOf, subjectOf, type Plan, type Seen } from '../logic/plan'
-import type { Actions } from '../useActions'
+import { priceFormOf, subjectOf, type Plan, type Seen } from './plan'
+import type { Actions } from './useActions'
 import styles from '@/shared/ConfirmDialog.module.css'
 import own from './ActionDialogs.module.css'
 

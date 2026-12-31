@@ -8,11 +8,18 @@
 td[data-side='BUY'] { color: var(--tone-good); }
 td[data-side='SELL'] { color: var(--tone-bad); }
 td small { color: #64748b; }
+td[data-tone='good'] { color: var(--tone-good); }
+td[data-tone='bad'] { color: var(--tone-bad); }
+.age { font-size: 9px; color: #64748b; }
+.age[data-tone='warn'] { color: #fde68a; }
+.age[data-tone='bad'] { color: var(--tone-bad); }
 .status { padding: 2px 7px; border-radius: 4px; font: 700 10px var(--font-mono); color: #94a3b8; background: rgba(100, 116, 139, 0.15); }
 .status[data-tone='good'] { color: #86efac; background: rgba(34, 197, 94, 0.14); }
 .status[data-tone='warn'], .status[data-tone='info'] { color: #fde68a; background: rgba(234, 179, 8, 0.14); }
 .status[data-tone='bad'] { color: #fca5a5; background: rgba(239, 68, 68, 0.14); }
-.actions { display: flex; justify-content: flex-end; gap: 6px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+/* On a narrow window the names and figures take a second line, so that no button leaves the screen. */
+@media (max-width: 1600px) { .table th, .table td { white-space: normal; padding: 7px 4px; } }
 .actions button { padding: 3px 9px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; font: 700 10px var(--font-ui); color: #cbd5e1; cursor: pointer; }
 .actions button:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
 .actions button:disabled { opacity: 0.4; cursor: not-allowed; }

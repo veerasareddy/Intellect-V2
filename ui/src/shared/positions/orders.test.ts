@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Order } from '@/contract/types'
-import { order, usd } from '../testData'
+import { order, usd } from './testData'
 import { canCancel, isRefused, isWorking, listed, noModify, orderNotes } from './orders'
 
 const at = (state: Order['state'], over: object = {}) => ({ ...order(), state, ...over })

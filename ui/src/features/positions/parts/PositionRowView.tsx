@@ -2,11 +2,11 @@ import type { Order, Position } from '@/contract/types'
 import { quoteCame } from '@/data/positionsEngine'
 import { useCommandLock } from '@/shared/locks'
 import { TradeLink } from '@/shared/TradeLink'
-import { useNow } from '@/shared/useNow'
+import { useQuoteAge } from '@/shared/useQuoteAge'
 import { exitWords } from '../logic/exit'
 import {
   beforeClose, BOOK, contractName, money, percent, price, protectionBadge, protectionPlace, quoteAge, realMoney, routeText, RULE, toneOf, unconfirmed,
-} from '../logic/words'
+} from '@/shared/positions/words'
 import { PnlBar } from './PnlBar'
 import styles from './PositionRowView.module.css'
 
@@ -52,15 +52,8 @@ function Management({ p, busy, onPolicy }: { p: Position; busy: boolean } & Pick
   )
 }
 
-/** How old the quote is now: its age when it came, and the time since. */
-function useAge(quote: Position['quote']): number | null {
-  const now = useNow(1000).getTime()
-  const came = quoteCame(quote)
-  return quote.age_ms === null || came === undefined ? quote.age_ms : quote.age_ms + Math.max(0, now - came)
-}
-
 function Cells({ p, old }: { p: Position; old: boolean }) {
-  const age = quoteAge(useAge(p.quote))
+  const age = quoteAge(useQuoteAge(p.quote.age_ms, quoteCame(p.quote)))
   const badge = protectionBadge(p, old)
   const tone = toneOf(p.pnl)
   return (

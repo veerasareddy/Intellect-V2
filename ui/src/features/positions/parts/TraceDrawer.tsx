@@ -6,7 +6,7 @@ import { Drawer } from '@/shared/Drawer'
 import { etClockMs } from '@/shared/etTime'
 import { useAsked } from '@/shared/useAsked'
 import { usePageActive } from '@/shared/usePageActive'
-import { money, price, quoteText } from '../logic/words'
+import { money, price, quoteText } from '@/shared/positions/words'
 import styles from './TraceDrawer.module.css'
 
 type Value = JournalEvent['facts'][number]['value']

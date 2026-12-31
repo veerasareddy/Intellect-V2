@@ -1,9 +1,23 @@
 // What the owner is asked before a command and what that command then sends: the words and the
 // command are written from the same figures, so what is confirmed is what goes out.
 import type { Order, Position, Positions, UnassignedSale } from '@/contract/types'
-import type { Answer } from '@/data/bridge'
-import type { PositionsEngine } from '@/data/positionsEngine'
+import type { Sent } from '@/shared/useSending'
 import { contractName, price, realMoney, quoteText, isEnginesSell, isOwnersLimit, RULE, unconfirmed } from './words'
+import { isWorking } from './orders'
+
+/** The commands of the owner on what is held, as a confirmation gives them. The data layer's engine is one. */
+export interface Commands {
+  readonly modify: (orderId: string, limit: string, qty: string | null) => Promise<Sent>
+  readonly cancel: (orderId: string) => Promise<Sent>
+  readonly cancelAll: () => Promise<Sent>
+  readonly limitExit: (tradeId: string, limit: string) => Promise<Sent>
+  readonly limitExitOverCost: (tradeId: string, share: string) => Promise<Sent>
+  readonly flatten: (tradeId: string, unconfirmed: boolean) => Promise<Sent>
+  readonly flattenAll: (unconfirmed: readonly string[]) => Promise<Sent>
+  readonly takeOver: (tradeId: string, targetOn: boolean) => Promise<Sent>
+  readonly handBack: (tradeId: string, to: 'SYSTEM_MANAGED' | 'PROTECTION_ONLY') => Promise<Sent>
+  readonly assign: (execKey: string, tradeId: string) => Promise<Sent>
+}
 
 export type Action =
   | { readonly kind: 'sell'; readonly trade: string }
@@ -17,8 +31,8 @@ export type Action =
   | { readonly kind: 'takeover'; readonly trade: string }
   | { readonly kind: 'handback'; readonly trade: string; readonly to: 'SYSTEM_MANAGED' | 'PROTECTION_ONLY' }
   | { readonly kind: 'assign'; readonly sale: string; readonly trade: string }
-
-export type Sent = Answer<{ readonly command_id: string; readonly left_out?: readonly { readonly trade_id: string; readonly message: string }[] }>
+  /** A limit sell that earns this share over what the position cost ("0.1" is 10 %). */
+  | { readonly kind: 'sell-above'; readonly trade: string; readonly share: string; readonly words: string }
 
 /** What the page holds when it asks: the positions, the orders and the commands. */
 export interface Seen {
@@ -35,7 +49,7 @@ export interface Plan {
   readonly box?: string
   /** How the result is named. */
   readonly label: string
-  readonly run: (engine: PositionsEngine, ticked: boolean) => Promise<Sent>
+  readonly run: (engine: Commands, ticked: boolean) => Promise<Sent>
 }
 
 /** The words of 13 §5c. */
@@ -107,9 +121,12 @@ function cancelAll(seen: Seen): Plan {
   // An exit with no working order goes on after the cancel, so the confirmation names it.
   const goesOn = seen.data.positions.filter((p) => p.exit?.step === 'HELD' || p.exit?.step === 'ROUND_PAUSE')
   const also = goesOn.length === 0 ? '' : ` It cancels orders, not exits: the exit of ${goesOn.map(named).join(', ')} has no working order and goes on.`
+  const selling = new Set(seen.orders.filter((o) => isWorking(o) && (o.role === 'PROTECT' || o.role === 'EXIT')).map((o) => o.trade_id))
+  const bare = seen.data.positions.filter((p) => selling.has(p.trade_id))
+  const left = bare.length === 0 ? '' : ` Left without a sell order: ${bare.map(named).join(', ')}.`
   return {
     title: 'Cancel every working order?', confirmLabel: 'Cancel all orders', danger: true, label: 'Cancel all orders',
-    message: `Cancel every working order. This includes protective orders: a position whose protection is cancelled moves to "You manage", and Intellect will not place it again.${also}`,
+    message: `Cancel every working order. This includes protective orders: a position whose protection is cancelled moves to "You manage", and Intellect will not place it again.${left}${also}`,
     run: (engine) => engine.cancelAll(),
   }
 }
@@ -151,6 +168,14 @@ function assign(sale: UnassignedSale, trade: string): Plan {
   }
 }
 
+function sellAbove(p: Position, share: string, words: string): Plan {
+  const text = `Place a limit sell of ${named(p)} ${words} above what it cost.${laterStop(p)}`
+  return {
+    title: `Sell ${words} above cost?`, confirmLabel: 'Place limit sell', danger: false, label: `Limit sell of ${named(p)}`,
+    message: real(realMoney(p.route, p.book), text), run: (engine) => engine.limitExitOverCost(p.trade_id, share),
+  }
+}
+
 const of = <T,>(found: T | null | undefined, plan: (one: T) => Plan): Plan | null => (found === null || found === undefined ? null : plan(found))
 
 /** The confirmation of an action, or null where it has none (a price form) or what it is about is gone. */
@@ -164,6 +189,7 @@ export function confirmationOf(action: Action, seen: Seen): Plan | null {
     case 'takeover': return of(find(seen, action.trade), takeOver)
     case 'handback': return of(find(seen, action.trade), (p) => handBack(p, action.to))
     case 'assign': return of(seen.data.unassigned.find((s) => s.exec_key === action.sale), (s) => assign(s, action.trade))
+    case 'sell-above': return of(find(seen, action.trade), (p) => sellAbove(p, action.share, action.words))
     case 'limit': case 'modify': return null
   }
 }
@@ -178,7 +204,7 @@ interface PriceForm {
   readonly atMost?: { readonly price: number; readonly qty: number; readonly why: string }
   readonly submitLabel: string
   readonly label: string
-  readonly run: (engine: PositionsEngine, price: string, qty: string | null) => Promise<Sent>
+  readonly run: (engine: Commands, price: string, qty: string | null) => Promise<Sent>
 }
 
 /** A stop that is decided after the owner's limit exit replaces it (19 §4). Intellect's stops run only where it manages. */

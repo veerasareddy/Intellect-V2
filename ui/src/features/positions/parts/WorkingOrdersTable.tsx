@@ -3,8 +3,8 @@ import { etClock } from '@/shared/etTime'
 import { useCommandLock } from '@/shared/locks'
 import { orderStatus } from '@/shared/orderStatus'
 import { TradeLink } from '@/shared/TradeLink'
-import { canCancel, isRefused, isWorking, listed, noModify, orderNotes } from '../logic/orders'
-import { contractName, orderKind, percent, price, routeText } from '../logic/words'
+import { canCancel, isRefused, isWorking, listed, noModify, orderNotes } from '@/shared/positions/orders'
+import { contractName, orderKind, percent, price, routeText } from '@/shared/positions/words'
 import styles from './WorkingOrdersTable.module.css'
 
 const HEAD = ['Trade', 'Contract', 'Action', 'Type', 'Qty', 'Entry', 'Limit', 'Target', 'Bid', 'Ask', 'Status', 'Route', 'Change'] as const

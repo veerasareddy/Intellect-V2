@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Position } from '@/contract/types'
-import { order, position, usd, waiting } from '../testData'
+import { order, position, usd, waiting } from './testData'
 import {
   beforeClose, contractName, isEnginesSell, isOwnersLimit, money, orderKind, percent, price, protectionBadge, protectionPlace, quoteAge, realMoney, routeText,
   toneOf, unconfirmed,
