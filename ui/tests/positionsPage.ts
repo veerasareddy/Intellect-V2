@@ -14,7 +14,7 @@ type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
 const NOW = '2027-03-10T10:00:00-05:00'
 const session = (id: string) => ({ id, state: 'OPEN', reason: null, open: '2027-03-10T09:30:00-05:00', close: '2027-03-10T16:00:00-05:00', next_open: null })
-const owner = { state: 'PRESENT', earlier_install: false }
+const owner = { state: 'PRESENT', earlier_install: false, setup_due: false }
 const read = (op: string, request: object, answer: object) => ({ line: { op, request }, answer, events: [] })
 const ID = { command_id: 'recorded-id', idempotency_key: 'recorded-key' }
 /** A command the page is expected to send, what it answers, and the messages that follow it. */

@@ -16,7 +16,7 @@ import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from
 type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
-const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false, setup_due: false } }, events: [] })
 const create = {
   line: { op: 'owner.create', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x', password_again: 'x' } } },
   answer: { command_id: 'x', recovery_code: 'K7MQ2XPTVB4HNC9RJ3FWD6YZ' },

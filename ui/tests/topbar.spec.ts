@@ -15,7 +15,7 @@ const accepted = { command_id: 'recorded-id' }
 
 const start = [
   { line: { op: 'system.version', request: {} }, answer: { build_version: 'x', build_commit: 'x', contract_version: '' }, events: [] },
-  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] },
+  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }, events: [] },
 ]
 
 async function open(page: Page, engine: { play: (recording: object) => Promise<{ misses: string[] }> }, extra: object[]) {

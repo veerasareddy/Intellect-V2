@@ -25,7 +25,7 @@ const instrumentSession = z.strictObject({
  */
 export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
-  owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
+  owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean(), setup_due: z.boolean() })),
   alerts_waiting: z.exactOptional(z.number()),
   session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
   sessions: z.exactOptional(z.strictObject({ now: z.string(), instruments: z.array(instrumentSession) })),

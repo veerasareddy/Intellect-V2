@@ -14,7 +14,7 @@ const version = { line: { op: 'system.version', request: {} }, answer: { build_v
 const subscribe = { line: { op: 'subscribe', topics: ['config'] }, answer: null, events: [event('snapshot', 0, { version: 1, waiting: [] })] }
 // The sign-in that stands before every page inside the app.
 const SIGN_IN = [
-  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] },
+  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }, events: [] },
   { line: { op: 'session.login', request: envelope({ password: 'not stored' }) }, answer: { command_id: 'x' }, events: [] },
 ]
 const KEEP = 'Backups kept'

@@ -86,7 +86,7 @@ describe('one question about the start', () => {
     }
     return { calls, question: startQuestion(transport) }
   }
-  const owner = { state: 'NONE', earlier_install: false }
+  const owner = { state: 'NONE', earlier_install: false, setup_due: false }
 
   it('is system.status', async () => {
     const { calls, question } = ask(() => ({ data_state: 'CHECKING' }))

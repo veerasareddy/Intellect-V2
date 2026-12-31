@@ -10,7 +10,7 @@ import { EngineLogin } from './EngineLogin'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const ends: (() => void)[] = []
 afterEach(() => { ends.splice(0).forEach((end) => { end() }) })
-const present: SystemStatus = { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }
+const present: SystemStatus = { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }
 const accepted: Answer<Accepted> = { kind: 'answer', data: { command_id: 'c' } }
 const WORDS = 'That recovery code is not right.'
 const wrong: Answer<Accepted> = { kind: 'refused', refusal: { reason_code: 'SIGN_IN_REFUSED', message: WORDS, evidence: {} } }
@@ -54,8 +54,8 @@ const FORGOT = 'Forgot your password?'
 describe('the way back in on the sign-in card', () => {
   it.each([
     ['no owner', { data_state: 'READY' } satisfies SystemStatus, false],
-    ['a first run', { data_state: 'READY', owner: { state: 'NONE', earlier_install: false } } satisfies SystemStatus, false],
-    ['a stored sign-in that is gone', { data_state: 'READY', owner: { state: 'SECRET_MISSING', earlier_install: false } } satisfies SystemStatus, false],
+    ['a first run', { data_state: 'READY', owner: { state: 'NONE', earlier_install: false, setup_due: false } } satisfies SystemStatus, false],
+    ['a stored sign-in that is gone', { data_state: 'READY', owner: { state: 'SECRET_MISSING', earlier_install: false, setup_due: false } } satisfies SystemStatus, false],
     ['an owner', present, true],
   ])('is offered for %s: %s', async (_name, data, offered) => {
     const { container } = await mount(data)

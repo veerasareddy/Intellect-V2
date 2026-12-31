@@ -70,7 +70,7 @@ function reads(world: World, command: string, request: { topics?: string[]; op?:
   if (command === 'venues_list') return { answer: SIMULATOR(world), events: [] }
   if (command === 'system_status') {
     const session = world.session === null ? {} : { session: { session: world.session, kind: 'SYNTHETIC' } }
-    return { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false }, ...session }, events: [] }
+    return { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false }, ...session }, events: [] }
   }
   return undefined
 }
