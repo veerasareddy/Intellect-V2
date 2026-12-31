@@ -289,6 +289,7 @@ Only the owner can answer these. This record answers none of them.
 | 21 §5 | The secret, how it is shown, and the clock tolerance (D points 2 and 3) |
 | 31 §2 | When a cell lapses (point 15) |
 | 17 §3 | `venue.disconnected` also names an account that does not match (point 3) |
+| 18, row `venue.{venue}.environment` | Bounds, IBKR: "paper or live; in M2 only paper, a draft with live fails (ADR-0064 A1 point 4b)" |
 | `deny.toml` | Written by M2-01: BSD-3-Clause for `time-tz` alone |
 
 **REQ-UI-041, the changed sentences.** *Old:* "asking only what that broker needs (IBKR: a port choice that defaults to
