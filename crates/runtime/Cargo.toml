@@ -21,6 +21,10 @@ required-features = ["contract-suite"]
 name = "scenarios"
 required-features = ["contract-suite"]
 
+# It measures commits beside the hourly check, on a file of a year.
+[[test]]
+name = "beside_check"
+required-features = ["measure"]
 [dependencies]
 adapters = { path = "../adapters" }
 api = { path = "../api" }
