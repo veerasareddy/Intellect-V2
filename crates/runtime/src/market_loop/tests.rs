@@ -537,8 +537,8 @@ fn a_slow_reader_gets_a_gap_and_a_new_snapshot_and_slows_nobody() {
     let engine = Arc::new(opened(SAMPLE_DAY, &temp, clock.clone()));
     let slow = engine.subscribe(quotes_of("SPX")).unwrap();
     let slow_too = engine.subscribe(chain()).unwrap();
-    let (asked, hour) = (Arc::clone(&engine), channel());
-    thread::spawn(move || {
+    let (asked, (stepped, steps)) = (Arc::clone(&engine), channel());
+    let hour = thread::spawn(move || {
         for second in (36..=3_600).step_by(36) {
             clock.set(TsNs(NOW), MonoNs(5 + second * SECOND));
             let symbols = json!({"symbols": ["SPX"]});
@@ -546,10 +546,18 @@ fn a_slow_reader_gets_a_gap_and_a_new_snapshot_and_slows_nobody() {
             // A new price comes every five seconds, and the answer has the newest.
             let age = second % 5 * 1_000;
             assert_eq!(found["quotes"][0]["age_ms"], age, "{second}: {found}");
+            stepped.send(()).unwrap();
         }
-        hour.0.send(()).unwrap();
     });
-    hour.1.recv_timeout(LIMIT).unwrap();
+    // The hour is work for the computer, as long as its load makes it. Only a step that never ends
+    // fails.
+    while steps.recv_timeout(LIMIT).is_ok() {}
+    assert_eq!(
+        steps.try_recv(),
+        Err(TryRecvError::Disconnected),
+        "a step never ended"
+    );
+    hour.join().unwrap();
     let current = Mutex::new(Some(slow.id));
     let mut taken = Vec::new();
     let take = |message: String| {

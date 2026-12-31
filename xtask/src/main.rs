@@ -24,10 +24,14 @@ const USAGE: &str = "\
 usage: cargo xtask <subcommand>
 
 subcommands:
-  check         the size of files and functions, format, clippy, the generated
+  check [lints | tests | tests-all-features]
+                the size of files and functions, format, clippy, the generated
                 contract, tests, cargo-deny, the golden files, one
                 implementation per concept, the manifest of the settings, the
-                architecture test, and spec-check when Node is present
+                architecture test, and spec-check when Node is present; a part
+                runs only its share, so that the parts can run at once: each
+                test part compares the contract and runs the tests without the
+                features or with all of them, and `lints` runs all the rest
   gen-config    writes the manifest of the settings and their reference page
   gen-contract  writes the generated files of the UI contract
   mutants [<part>/<parts>]
@@ -53,6 +57,16 @@ const NODE_NOT_FOUND: &str =
 const SPEC_CHECK_NOT_RUN: &str =
     "xtask: the spec check was NOT run: node was not found on the PATH";
 
+const COMPARE_CONTRACT: &[&str] = &[
+    "run",
+    "--package",
+    "api",
+    "--bin",
+    "gen-contract",
+    "--",
+    "check",
+];
+
 /// Clippy and the tests run twice: as every build of the app is, without a feature, and with all of
 /// them, because code behind a feature is not even compiled without it.
 const CHECK: [&[&str]; 7] = [
@@ -74,19 +88,56 @@ const CHECK: [&[&str]; 7] = [
         "-D",
         "warnings",
     ],
-    &[
-        "run",
-        "--package",
-        "api",
-        "--bin",
-        "gen-contract",
-        "--",
-        "check",
-    ],
+    COMPARE_CONTRACT,
     &["test", "--workspace"],
     &["test", "--workspace", "--all-features"],
     &["deny", "check"],
 ];
+
+/// The whole check, or one share of it. The tests take most of its time, so CI runs the shares at
+/// once, each on a machine of its own. Together they run every step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Whole,
+    Lints,
+    Tests,
+    TestsAllFeatures,
+}
+
+const PARTS: [(&str, Part); 3] = [
+    ("lints", Part::Lints),
+    ("tests", Part::Tests),
+    ("tests-all-features", Part::TestsAllFeatures),
+];
+
+impl Part {
+    fn named(name: &OsStr) -> Result<Self, String> {
+        let found = PARTS.iter().find(|(known, _)| name == *known);
+        found.map(|(_, part)| *part).ok_or_else(|| USAGE.to_owned())
+    }
+
+    /// A test part compares the contract first as well. It takes a minute, and only the generator
+    /// names every stale file.
+    fn runs(self, step: &[&str]) -> bool {
+        let test = step.first() == Some(&"test");
+        let all_features = step.contains(&"--all-features");
+        match self {
+            Self::Whole => true,
+            Self::Lints => !test,
+            Self::Tests => step == COMPARE_CONTRACT || (test && !all_features),
+            Self::TestsAllFeatures => step == COMPARE_CONTRACT || (test && all_features),
+        }
+    }
+
+    /// The size, the laws and the spec check need no build, so they go with the lints.
+    fn judges_the_tree(self) -> bool {
+        matches!(self, Self::Whole | Self::Lints)
+    }
+
+    fn steps(self) -> Vec<&'static [&'static str]> {
+        CHECK.into_iter().filter(|step| self.runs(step)).collect()
+    }
+}
 
 const GEN_CONTRACT: &[&str] = &[
     "run",
@@ -116,6 +167,9 @@ fn main() -> ExitCode {
         [name, installer] if name == "smoke" => {
             smoke::run(Path::new(installer)).map(|()| ExitCode::SUCCESS)
         }
+        [name, part] if name == "check" => Part::named(part)
+            .and_then(check_part)
+            .map(|()| ExitCode::SUCCESS),
         [name, part] if name == "mutants" => {
             mutants::run(&part.to_string_lossy()).map(|()| ExitCode::SUCCESS)
         }
@@ -157,10 +211,14 @@ fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
 }
 
 fn check() -> Result<(), String> {
+    check_part(Part::Whole)
+}
+
+fn check_part(part: Part) -> Result<(), String> {
     // Cargo names itself and the folder at run time; a path compiled in would go stale in a copied
     // checkout.
     let (cargo, manifest_dir) = (env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"));
-    if let Some(note) = check_from(cargo, manifest_dir, laws, OsStr::new("node"))? {
+    if let Some(note) = check_from(cargo, manifest_dir, part, laws, OsStr::new("node"))? {
         eprintln!("{note}");
     }
     Ok(())
@@ -176,13 +234,20 @@ fn laws(cargo: &OsStr, root: &Path) -> Result<(), String> {
 fn check_from(
     cargo: Option<OsString>,
     manifest_dir: Option<OsString>,
+    part: Part,
     architecture: fn(&OsStr, &Path) -> Result<(), String>,
     node: &OsStr,
 ) -> Result<Option<&'static str>, String> {
     let cargo = cargo.ok_or(NOT_FROM_CARGO)?;
     let root = workspace_root(manifest_dir)?;
-    size::check(&root)?;
-    run_steps(&CHECK, |step| run_step(&cargo, &root, step))?;
+    let whole_tree = part.judges_the_tree();
+    if whole_tree {
+        size::check(&root)?;
+    }
+    run_steps(&part.steps(), |step| run_step(&cargo, &root, step))?;
+    if !whole_tree {
+        return Ok(None);
+    }
     architecture(&cargo, &root)?;
     match run_checker(node, &root) {
         Some(result) => result.map(|()| None),
@@ -333,8 +398,8 @@ mod tests {
         // `true` and `false` stand in for cargo, and the steps run in the folder of the test.
         let (node, tree) = (OsStr::new("true"), without_code());
         let check = |cargo: &str| {
-            let folder = Some(tree.0.join("xtask").into());
-            check_from(Some(cargo.into()), folder, ARCHITECTURE_HOLDS, node)
+            let (cargo, folder) = (Some(cargo.into()), Some(tree.0.join("xtask").into()));
+            check_from(cargo, folder, Part::Whole, ARCHITECTURE_HOLDS, node)
         };
         assert_eq!(check("true"), Ok(None));
         assert!(check("false").unwrap_err().contains("`cargo fmt --check`"));
@@ -342,9 +407,19 @@ mod tests {
         std::fs::write(tree.0.join("crates/long.rs"), "use a;\n".repeat(501)).unwrap();
         let message = check("no-such-program").unwrap_err();
         assert!(message.contains("crates/long.rs: has 501"), "{message}");
+        // A test part leaves the size, the architecture and the checker to the lints.
+        let folder = || Some(tree.0.join("xtask").into());
+        let broken = |_: &OsStr, _: &Path| Err("architecture".to_owned());
+        let test_part = |cargo: &str| {
+            let (cargo, node) = (Some(cargo.into()), OsStr::new("false"));
+            check_from(cargo, folder(), Part::TestsAllFeatures, broken, node)
+        };
+        assert_eq!(test_part("true"), Ok(None));
+        let message = test_part("false").unwrap_err();
+        assert!(message.contains("`cargo run --package api"), "{message}");
         // No such folder: if a real cargo is ever started here, it must not run this test again.
         let folder = Some("no-such-folder/xtask".into());
-        let refused = check_from(None, folder, ARCHITECTURE_HOLDS, node);
+        let refused = check_from(None, folder, Part::Whole, ARCHITECTURE_HOLDS, node);
         assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
     }
 
@@ -384,6 +459,36 @@ mod tests {
         let compared = position("run --package api --bin gen-contract -- check").unwrap();
         assert!(compared < position("test --workspace").unwrap());
         assert!(CHECK.iter().all(|args| !args.contains(&"write")));
+        // So does each part that tests.
+        for (name, part) in PARTS {
+            let steps = part.steps();
+            let first_test = steps.iter().position(|step| step.first() == Some(&"test"));
+            if let Some(first_test) = first_test {
+                assert_eq!(steps.first(), Some(&COMPARE_CONTRACT), "{name}");
+                assert!(first_test > 0, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_parts_together_run_every_step_of_the_check_in_its_order() {
+        assert_eq!(Part::Whole.steps(), CHECK);
+        for step in CHECK {
+            let parts = PARTS.iter().filter(|(_, part)| part.runs(step));
+            assert!(parts.count() >= 1, "{}", step.join(" "));
+        }
+        for (name, part) in PARTS {
+            let (steps, mut rest) = (part.steps(), CHECK.iter());
+            let in_order = steps.iter().all(|step| rest.any(|left| left == step));
+            assert!(in_order, "{name}");
+            assert_eq!(Part::named(OsStr::new(name)), Ok(part), "{name}");
+        }
+        let names = PARTS.map(|(name, _)| name).join(" | ");
+        assert!(USAGE.contains(&format!("\n  check [{names}]\n")));
+        // The size, the laws and the spec check run in exactly one part.
+        let judges = PARTS.iter().filter(|(_, part)| part.judges_the_tree());
+        assert_eq!(judges.map(|(name, _)| *name).collect::<Vec<_>>(), ["lints"]);
+        assert_eq!(Part::named(OsStr::new("test")), Err(USAGE.to_owned()));
     }
 
     #[test]
@@ -423,8 +528,8 @@ mod tests {
         let tree = without_code();
         let check = |node: &str| {
             let folder = Some(tree.0.join("xtask").into());
-            let node = OsStr::new(node);
-            check_from(Some("true".into()), folder, ARCHITECTURE_HOLDS, node)
+            let (cargo, node) = (Some("true".into()), OsStr::new(node));
+            check_from(cargo, folder, Part::Whole, ARCHITECTURE_HOLDS, node)
         };
         let spec_check = |node: &str| spec_check_from(Some("./xtask".into()), OsStr::new(node));
 
@@ -458,7 +563,7 @@ mod tests {
             let check = |cargo: &str| {
                 let (cargo, folder) = (Some(cargo.into()), Some(tree.0.join("xtask").into()));
                 let broken = |_: &OsStr, _: &Path| Err("architecture".to_owned());
-                check_from(cargo, folder, broken, OsStr::new(node)).unwrap_err()
+                check_from(cargo, folder, Part::Whole, broken, OsStr::new(node)).unwrap_err()
             };
             let message = check("false");
             assert!(message.contains("`cargo fmt --check`"), "{node}: {message}");
