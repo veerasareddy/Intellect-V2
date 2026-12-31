@@ -53,6 +53,7 @@ use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::HaltCause;
 use market::bars::BarLimits;
+use market::intelligence::entry_gate;
 use market::quotes::FeedLimits;
 use market::registry::Registry;
 use options::Options;
@@ -86,10 +87,6 @@ impl Limits {
     fn now(in_force: &InForce) -> Self {
         let config = in_force.now();
         let settings = config.settings();
-        // The setting is in percent. A share that has no six decimals is rounded up: the gate never
-        // asks for less than the owner did.
-        let percent = settings.md_history_entry_gate_coverage_pct.micros();
-        let share = percent / 100 + i64::from(percent % 100 > 0);
         Self {
             bars: BarLimits {
                 feed: FeedLimits {
@@ -98,7 +95,7 @@ impl Limits {
                 },
                 quote_max_age: settings.md_exec_quote_max_age_ms,
             },
-            entry_gate: Pct::from_micros(share),
+            entry_gate: entry_gate(settings.md_history_entry_gate_coverage_pct),
             option_bar_sessions: settings.market_option_bar_sessions,
         }
     }

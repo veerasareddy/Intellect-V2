@@ -72,7 +72,7 @@ fn scenario_91_a_core_that_stands_still_is_halted_and_finds_the_latch_before_any
     let offer = both.bench.offer(OTHER);
     let decided = both.bench.hands_over(offer).unwrap();
     let before = both.bench.sent().len();
-    let gate = modes.gate(Action::AutomatedEntry).unwrap();
+    let gate = modes.gate(Action::AutomatedEntry, None).unwrap();
     for _ in 1..STILL {
         rounds.next();
     }

@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use storage::instance::InstanceLock;
+use storage::instance::{InstanceLock, LockLook};
 use storage::journal::{JournalError, JournalWriter};
 use storage::paths::{BUILD, COMMIT, DataDir, build_name};
 use storage::read::{Broken, Fault, Reader};
@@ -428,6 +428,7 @@ impl Shared<'_> {
             is_played: !self.is_own,
             registry: Arc::clone(&self.registry),
             data: self.dir.path().to_owned(),
+            lock: LockLook::of(self.dir),
         });
         let thread = health.start(jobs).map_err(StartError::Thread)?;
         Ok((to_health, thread))

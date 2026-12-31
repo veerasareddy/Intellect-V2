@@ -3,6 +3,7 @@
 
 use super::state::{Modes, State};
 use super::{Action, ModeController, permits};
+use intellect_core::contract::ContractId;
 use intellect_core::enums::{Book, Environment};
 use intellect_core::reason::Reason;
 use intellect_core::trading_types::ManualRoute;
@@ -15,11 +16,11 @@ use std::sync::MutexGuard;
 pub(crate) struct Gate<'a>(MutexGuard<'a, State>);
 
 impl ModeController {
-    /// Opens when the table of 16 §7 permits this now. From the begin of the end of the engine on it
-    /// permits no entry any more.
-    pub(crate) fn gate(&self, action: Action) -> Result<Gate<'_>, Reason> {
+    /// Opens when the table of 16 §7 permits this now, on this contract when it is named. From the
+    /// begin of the end of the engine on it permits no entry any more.
+    pub(crate) fn gate(&self, action: Action, on: Option<&ContractId>) -> Result<Gate<'_>, Reason> {
         let state = self.settled();
-        permits::judge(action, &state)?;
+        permits::judge_on(action, on, &state)?;
         Ok(Gate(state))
     }
 

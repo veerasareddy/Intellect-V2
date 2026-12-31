@@ -8,6 +8,7 @@ use adapters::sim::{Call, Fault as Broken};
 use intellect_core::config::SettingValue;
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::event::DefinitionId;
+use intellect_core::num::CurrencyCode;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::trading_types::{RejectClass, ReplaceMode, TradeSource};
 

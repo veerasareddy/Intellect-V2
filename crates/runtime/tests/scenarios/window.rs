@@ -1,5 +1,8 @@
 //! Scenario 84, `LIQUIDATION_WINDOW`, and the part of scenario 109 that is about it (M1-34), on a
 //! day that ends early. Its rows that need no broker stand in `trading/src/account/tests/window.rs`.
+//! Scenario 40, `EXPIRY_EARLY_CLOSE_DAY` without spreads, and the edge of the session of scenario
+//! 109 on the same day (M1-48). The window of the stop confirmation that moves with this calendar is
+//! proved in `src/sessions.rs`.
 //!
 //! The calendars are those that ship: on 2026-12-24 the options on SPX end at 12:00 in Chicago and
 //! those on SPY and QQQ at 13:00 in New York, which is the same moment.
@@ -7,6 +10,8 @@
 use crate::harness::{Buy, Harness, SECOND};
 use intellect_core::enums::Side;
 use intellect_core::id::OrderId;
+use intellect_core::reason::ReasonCode;
+use intellect_core::signal_types::{Gate, Outcome, Verdict};
 use intellect_core::trading_types::OrderState;
 use std::time::Duration;
 use trading::account::Policy;
@@ -161,4 +166,49 @@ fn scenario_109_the_owner_takes_over_and_gives_back_inside_the_window() {
     run.settle();
     assert_eq!(run.state(entry), Some(OrderState::Cancelled));
     sells_the_rest(&mut run, entry, 4);
+}
+
+/// Scenario 40, without spreads: on the day that ends at 13:00 in New York, a long on SPY is sold
+/// by the window that opens 15 minutes before that end. Once it is sold, nothing more is sent, also
+/// not at the window and the end of a normal day, 15:45 and 16:00.
+#[test]
+fn scenario_40_the_window_moves_with_the_early_close_and_nothing_fires_at_the_normal_time() {
+    let (mut run, entry) = on(SPY);
+    run.fill(entry, 10, "4.00");
+    run.settle();
+    until(&mut run, OPENS - 1);
+    run.bids("3.50");
+    assert_eq!(run.exit(entry), "—");
+    until(&mut run, OPENS);
+    assert_ne!(run.exit(entry), "—");
+    sells_the_rest(&mut run, entry, 10);
+    let known = run.purposes(Side::Sell);
+    until(&mut run, OPENS + 3 * 3_600 - 1);
+    run.wait(20 * MINUTE);
+    assert_eq!(run.purposes(Side::Sell), known);
+    assert_eq!(run.resting(Side::Buy), []);
+    assert_eq!(run.resting(Side::Sell), []);
+}
+
+/// Scenario 109, the edge of the session on the same day: the bar that closes at 13:00 in New York,
+/// with the session of SPY, gives a signal that ends SUPPRESSED `SESSION_CLOSED`. The bar before it
+/// passes the gate of the session.
+#[test]
+fn scenario_109_the_bar_that_closes_with_an_early_session_is_suppressed() {
+    let mut run = Harness::until_the_window(SPY, 109);
+    until(&mut run, OPENS + 13 * 60);
+    // The contract of the strategy expires on another day, so a later gate ends it. The session
+    // lets it through.
+    let first = run.judges().err().unwrap().gates.first().cloned().unwrap();
+    assert_eq!(
+        (first.gate, first.verdict),
+        (Gate::SessionWindow, Verdict::Pass)
+    );
+    until(&mut run, OPENS + 15 * 60);
+    let ended = run.judges().err().unwrap();
+    let Outcome::Suppressed(reason) = &ended.outcome else {
+        panic!("{:?}", ended.outcome);
+    };
+    assert_eq!(reason.code, ReasonCode::SessionClosed);
+    assert_eq!(ended.gates.last().unwrap().gate, Gate::SessionWindow);
 }

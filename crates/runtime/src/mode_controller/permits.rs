@@ -2,6 +2,7 @@
 
 use super::state::{State, halted_by};
 use super::text;
+use intellect_core::contract::ContractId;
 use intellect_core::enums::SafetyState;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 
@@ -51,6 +52,16 @@ enum Refused {
 }
 
 pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
+    judge_on(action, None, state)
+}
+
+/// The same for an action on this contract. An entry meets the blocks of the platform and those
+/// of its own scope, Go Live and an update every block (16 §7, "in scope").
+pub(super) fn judge_on(
+    action: Action,
+    on: Option<&ContractId>,
+    state: &State,
+) -> Result<(), Reason> {
     let refused = match action {
         Action::AutomatedEntry
         | Action::ManualEntry
@@ -93,7 +104,8 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         return Err(state.halted());
     }
     // A block is what makes the platform DEGRADED.
-    let mut blocks = state.blocks().into_iter();
+    let scoped = state.scoped_on(action, on);
+    let mut blocks = state.blocks().into_iter().chain(scoped);
     blocks.next().filter(|_| blocks_too).map_or(Ok(()), Err)
 }
 

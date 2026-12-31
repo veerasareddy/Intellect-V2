@@ -458,6 +458,19 @@ fn t_api_030_no_market_order_opens_a_position() {
     bench.goes_on(3);
     assert!(bench.sent().is_empty());
 }
+/// T-SAF-003: the block of a feed that is STALE or DOWN refuses the owner's entry on its instrument
+/// with its reason (16 §7), and nothing leaves.
+#[test]
+fn t_saf_003_no_entry_of_the_owner_is_placed_on_an_instrument_whose_feed_is_not_live() {
+    for feed in [FeedQuality::Stale, FeedQuality::Down] {
+        let mut bench = Bench::new();
+        show_changed(&mut bench, |state| state.feed = feed);
+        let refused = place(&mut bench, 1, &ticket(), Consent::Quick).unwrap_err();
+        assert_eq!(refused.code, ReasonCode::FeedStale, "{feed}");
+        bench.goes_on(3);
+        assert!(bench.sent().is_empty(), "{feed}");
+    }
+}
 
 #[test]
 fn t_api_032_the_owner_cancels_an_entry_that_works() {
