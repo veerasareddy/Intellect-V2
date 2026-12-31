@@ -3,6 +3,7 @@
 import { expect, type Page } from '@playwright/test'
 import { held, order, position } from '../src/shared/positions/testData'
 import { chain, ticket } from './manualPage'
+import { ENTRY } from './positionsPage'
 import { CALL_5990, CONTRACT, openTicket, SIM, type World } from './manualTicket'
 import { test } from './replay/engine'
 import { PAPER } from './replay/withBar'
@@ -195,6 +196,14 @@ test.describe('the strip of the instrument', () => {
     await expect.poll(() => desk.sent('orders.cancel_all')).toHaveLength(1)
   })
 
+  // 19 §4 and 16 §7 (ADR-0060): the strip says who placed an entry, and the change of an automated one keeps its size and limit.
+  test('names who placed an entry, and keeps an automated one to its size', async ({ page, engine }) => {
+    await openTicket(page, engine, { orders: [{ ...ENTRY, origin: 'STRATEGY' }] })
+    const strip = page.getByRole('table', { name: 'Working orders on SPX' })
+    await expect(strip.getByRole('row').filter({ hasText: 'T-N' })).toContainText('entry · placed by Intellect')
+    await strip.getByRole('button', { name: 'Change order on T-N' }).click()
+    await expect(page.getByRole('dialog', { name: /Change order on #T-N/ })).toContainText('The engine sized this entry.')
+  })
   test('closes every position with Shift+F only after the question', async ({ page, engine }) => {
     const desk = await openTicket(page, engine, HELD)
     await expect(page.getByRole('table', { name: 'Open positions on SPX' })).toBeVisible()

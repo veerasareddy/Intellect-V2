@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { Position } from '@/contract/types'
 import { order, position, usd, waiting } from './testData'
 import {
-  beforeClose, contractName, isEnginesSell, isOwnersLimit, money, orderKind, percent, price, protectionBadge, protectionPlace, quoteAge, realMoney, routeText,
-  toneOf, unconfirmed,
+  beforeClose, contractName, isEnginesSell, isOwnersLimit, money, orderKind, percent, placedBy, price, protectionBadge, protectionPlace, quoteAge, realMoney,
+  routeText, toneOf, unconfirmed,
 } from './words'
 
 type Held = Position['protection']
@@ -106,5 +106,9 @@ describe('figures and names', () => {
   it('tells the engine’s own sells from the owner’s limit order', () => {
     expect([isEnginesSell(order()), isEnginesSell(order({ role: 'PROTECT', reason: 'OWNER_LIMIT_EXIT' })), isOwnersLimit(order({ reason: 'OWNER_LIMIT_EXIT' }))]).toEqual([true, false, true])
     expect(orderKind({ ...order(), role: 'UNKNOWN' } as never)).toBe('purpose unknown')
+  })
+  it('says who placed an order by the origin of its trade (19 §4, ADR-0060)', () => {
+    const by = (['STRATEGY', 'MANUAL', 'EXTERNAL'] as const).map((origin) => placedBy(order({ origin })))
+    expect(by).toEqual(['placed by Intellect', 'placed by you', 'placed outside Intellect'])
   })
 })

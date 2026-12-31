@@ -457,6 +457,12 @@
       "ui_widget": "number",
       "unit": "levels"
     },
+    "trade.cancel_entry_remainder_on_flat": {
+      "help": "When this is on and a trade has sold everything it bought while part of its buy order still waits, Intellect cancels the rest of that buy order, so you are not in the trade again after the move you wanted. Contracts that fill before the broker confirms the cancel still count and get their own sell. When it is off, the rest of the buy order works on, and each new fill opens the trade again with its own target and stop.",
+      "label": "Cancel the rest of a buy once the trade is sold",
+      "level": "advanced",
+      "ui_widget": "toggle"
+    },
     "venue.{venue}.account_summary_max_age_s": {
       "factor": "1",
       "help": "When the broker has not reported the money in an account for this long, Intellect takes no new trade on that account until it does; stops and exits keep working. With a longer time a trade can be sized on money that is no longer there.",

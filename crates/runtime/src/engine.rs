@@ -3515,7 +3515,7 @@ pub(crate) mod tests {
         // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"27fc214a1e4365b54710fb4e0b9eeaf7781a88858a66d84c7f4e05289feecab4";
+            let hash = b"16515bbf165cd23ed999b12f323eb0a57a3be46ce7a31a76a2d15cd796a581e0";
             let root = find(content, hash) / 4096 + 1;
             for _ in 0..2 {
                 remove_newest(content, root);
@@ -3679,7 +3679,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "f97af1d95bf8e05a81e45486873bc5631d357be014e9404ae9a9e3f1e1acc14a";
+        let key = "762adb98eeeb4b86cc5c64faf40423e97c0545ff7c1d22a1127295d17e9d63d3";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

@@ -42,6 +42,9 @@ pub(super) struct Seen {
     over_capital: Option<Reason>,
     /// The contracts with exposure or a pending entry whose quote is not execution-qualified.
     unqualified: Vec<(ExposureKey, Reason)>,
+    /// The longs without full cover above the critical limit of
+    /// `unprotected_exposure_seconds_over_budget` (20, 13 §6).
+    uncovered: Vec<(ExposureKey, Reason)>,
     /// Why the lock file is no longer the one that this process holds. Until the next start.
     lock_lost: Option<Reason>,
 }
@@ -58,7 +61,8 @@ impl Scope {
         match self {
             Self::Instrument(of) => *of == InstrumentId::from(contract.underlying()),
             // The quote gate refuses an entry on that contract by the quote of its own moment, and
-            // this look can be a second older (ADR-0044).
+            // this look can be a second older (ADR-0044). The account refuses one on a long without
+            // full cover by its own net.
             Self::Exposure(_) => false,
         }
     }
@@ -102,6 +106,10 @@ impl ModeController {
         self.sees(|seen| changes(&mut seen.unqualified, held));
     }
 
+    /// The longs without full cover for too long. The account refuses the entry on each.
+    pub(crate) fn uncovered(&self, longs: Vec<(ExposureKey, Reason)>) {
+        self.sees(|seen| changes(&mut seen.uncovered, longs));
+    }
     /// The same as the health thread reads it for its alert.
     pub(crate) fn unqualified_quotes(&self) -> Vec<(ExposureKey, Reason)> {
         self.lock().seen.unqualified.clone()
@@ -164,7 +172,7 @@ impl State {
 
     /// Why no new entry is taken in a scope narrower than the platform: on each instrument whose
     /// feed is STALE or DOWN or whose option history is below the gate, and on each contract at
-    /// stake whose quote is not qualified.
+    /// stake whose quote is not qualified or whose long has had no full cover for too long.
     pub fn scoped(&self) -> Vec<(Scope, Reason)> {
         let stale = [FeedQuality::Stale, FeedQuality::Down];
         let feeds = TRADED.into_iter().zip(self.seen.feeds.0);
@@ -179,9 +187,10 @@ impl State {
         let histories = self.seen.histories.iter().cloned();
         let instruments = feeds.chain(histories);
         let instruments = instruments.map(|(of, reason)| (Scope::Instrument(of), reason));
-        let quotes = self.seen.unqualified.iter().cloned();
-        let quotes = quotes.map(|(key, reason)| (Scope::Exposure(key), reason));
-        instruments.chain(quotes).collect()
+        let exposures = self.seen.unqualified.iter().chain(&self.seen.uncovered);
+        let exposures =
+            exposures.map(|(key, reason)| (Scope::Exposure(key.clone()), reason.clone()));
+        instruments.chain(exposures).collect()
     }
 
     /// The blocks of the scope of an action on this contract. Go Live and an update meet every one

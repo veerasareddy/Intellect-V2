@@ -28,8 +28,7 @@ pub(super) fn wired<T>(
         official_close: &|_, _| None,
         session: &|underlying, now| world.session(underlying, now),
         capabilities: &world.capabilities,
-        // `trade.cancel_entry_remainder_on_flat` is not in the manifest yet.
-        cancels_remainder: &|_| false,
+        cancels_remainder: &|version| world.values.cancels_remainder(version),
         ladder: &|version| world.values.ladder(version),
         shield: &|version, shield| world.values.shield(version, shield),
         market_time: &|underlying, from, to| world.market_time(underlying, from, to),

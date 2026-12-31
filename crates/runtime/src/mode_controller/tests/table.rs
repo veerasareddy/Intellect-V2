@@ -39,6 +39,14 @@ pub(super) const ROWS: &[(&str, Action)] = &[
         "The cancel of the owner's buy that closes a short",
         Action::CancelClosingBuy,
     ),
+    (
+        "The owner takes a position over, USER_MANAGED",
+        Action::TakeOver,
+    ),
+    (
+        "Every other policy of a position, a hand-back included",
+        Action::OtherPolicy,
+    ),
     ("Config apply", Action::ConfigApply),
     ("Studio: apply and resume", Action::StudioStart),
     (
@@ -274,6 +282,8 @@ cells! {
     CancelSellAboveLong cancel_of_a_sell_above_the_long,
     Flatten flatten_and_limit_exit,
     CancelClosingBuy cancel_of_the_owners_buy_that_closes_a_short,
+    TakeOver the_owner_takes_a_position_over,
+    OtherPolicy every_other_policy_assignment_and_owners_word,
     ConfigApply config_apply,
     StudioStart studio_apply_and_resume,
     StudioOther every_other_studio_command,

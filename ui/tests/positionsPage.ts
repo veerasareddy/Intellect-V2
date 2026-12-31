@@ -77,7 +77,7 @@ export async function openRecorded(page: Page, engine: Engine, name: string) {
   const { exchanges } = JSON.parse(recorded) as { exchanges: { events: { topic: string; data: Stands['positions'] & Pick<Stands, 'orders'> }[] }[] }
   const first = (topic: string) => exchanges.flatMap((one) => one.events).find((one) => one.topic === topic)?.data
   const strategy = first('positions')?.positions.find((one) => one.origin === 'STRATEGY')?.trade_id ?? 'not recorded'
-  const manual = first('orders')?.orders.find((one) => one.trade_id !== strategy)?.trade_id ?? 'not recorded'
+  const manual = first('orders')?.orders.find((one) => one.origin === 'MANUAL')?.trade_id ?? 'not recorded'
   const replay = await engine.play(name)
   await signIn(page)
   return { replay, strategy, manual }
@@ -87,7 +87,7 @@ const LIVE = { manual_route: 'ACCOUNT', destination: 'IBKR ••••4567', re
 
 /** An entry has no reason at all, so the key is left out. */
 export const ENTRY = JSON.parse(JSON.stringify({
-  ...order({ order_id: 'o-2', trade_id: 'T-N', side: 'BUY', limit_px: '4.50', over_entry_pct: null, entry_px: null }), role: 'ENTRY', reason: undefined,
+  ...order({ order_id: 'o-2', trade_id: 'T-N', origin: 'MANUAL', side: 'BUY', limit_px: '4.50', over_entry_pct: null, entry_px: null }), role: 'ENTRY', reason: undefined,
 })) as Order
 
 /** A full page: a covered position, one with a stuck exit, a short, a refused order, an entry with no position and a sale in no trade. */

@@ -139,7 +139,7 @@ test('a refusal stays, naming its trade, when another sale is accepted, until it
 test('an entry without a position is cancelled, and the refusal of its change is shown', async ({ page, engine }) => {
   const { manual } = await openRecorded(page, engine, 'positions-entry')
   const entry = panel(page).getByRole('row').filter({ hasText: `#${manual}` })
-  await expect(entry).toContainText('no position yet')
+  await expect(entry).toContainText('no position yet · placed by you')
   await entry.getByRole('button', { name: 'Modify' }).click()
   const form = dialog(page, /Change order on/)
   await form.getByLabel('New limit price').fill('4.40')
@@ -161,6 +161,13 @@ test('an entry without a position can be changed', async ({ page, engine }) => {
   await expect(page.getByText(ACCEPTED)).toBeVisible()
 })
 
+// 19 §4 and 16 §7 (ADR-0060): the order says who placed it, so an automated entry is known before it holds anything.
+test('an automated entry without a position says so, and its change offers no larger size or price', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([]), orders: [{ ...ENTRY, origin: 'STRATEGY' }] })
+  await expect(panel(page).getByRole('row').filter({ hasText: '#T-N' })).toContainText('no position yet · placed by Intellect')
+  await panel(page).getByRole('button', { name: 'Modify' }).click()
+  await expect(dialog(page, /Change order on #T-N/)).toContainText('The engine sized this entry.')
+})
 test('taking over and handing back are each confirmed, and a limit exit is sent only with a good price', async ({ page, engine }) => {
   const { strategy } = await openRecorded(page, engine, 'positions-manage')
   const who = page.getByRole('combobox', { name: `Management of ${strategy}` })

@@ -50,8 +50,8 @@ use storage::read::trading::Moment;
 use trading::account::{Account, Exit, Lent, LimitAt, Policy, Restored, What};
 use trading::alert_policy::{AlertPolicy, Known, OrderFacts, Raise, Wish};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
-use trading::signal::plan::Plan;
 use trading::signal::decision::Proposed as Passed;
+use trading::signal::plan::Plan;
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
 pub const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -212,6 +212,14 @@ impl Harness {
         Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), BTreeMap::new())
     }
 
+    /// The rest of an entry works on once its trade is flat (`trade.cancel_entry_remainder_on_flat`
+    /// off), as scenarios 2 and 27 of 26 §2 tell it.
+    pub fn keeping_the_rest(seed: u64, crash: Option<Crash>) -> Self {
+        let id = "trade.cancel_entry_remainder_on_flat".to_owned();
+        let changes = [(id, SettingValue::Flag(false))].into();
+        let mode = ReplaceMode::CancelThenPlace;
+        Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), changes)
+    }
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
         Self::in_place_with_crash(seed, None)
@@ -358,14 +366,15 @@ impl Harness {
     /// core sees the feed as the market thread says it now.
     pub fn propose(&mut self, bid: &str, then: &str) -> Proposed {
         let above = |bid: &str| Px::from_micros(px(bid).micros() + 20_000).to_string();
-        let vix = self.vix.map(|(value, feed)| Arc::new(vix_at(value, feed, self.at())));
         let mut market = spy_at(&self.registry, bid, &above(bid), self.at());
-        let mut told = self.spy(bid, &above(bid));
-        for snapshot in [&mut market, &mut told] {
-            snapshot.instruments.extend(vix.clone());
+        let mut seen = self.spy(bid, &above(bid));
+        if let Some((value, feed)) = self.vix {
+            let vix = Arc::new(vix_at(value, feed, self.at()));
+            market.instruments.push(Arc::clone(&vix));
+            seen.instruments.push(vix);
         }
         let market = Arc::new(market);
-        self.core.to_core().market(Arc::new(told));
+        self.core.to_core().market(Arc::new(seen));
         self.laps();
         let now = MonoNs(self.now);
         let offer = offer(&mut self.ids, &market, now, self.core.config());

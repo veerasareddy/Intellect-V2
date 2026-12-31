@@ -226,17 +226,16 @@ function limitForm(p: Position): PriceForm {
 /** The words of 28 for an entry that the engine sized. */
 const SIZED = 'The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order.'
 
-/** What an entry may be changed to. An order does not say who placed it: without a position it is not known. */
-function entryTerms(o: Order, p: Position | null): { note: string; atMost?: PriceForm['atMost'] } {
-  if (p === null) return { note: ' If Intellect placed this entry itself, it takes no larger quantity and no higher limit.' }
-  if (p.origin !== 'STRATEGY') return { note: '' }
+/** What an entry may be changed to: one that Intellect placed takes no larger quantity and no higher limit (16 §7). */
+function entryTerms(o: Order): { note: string; atMost?: PriceForm['atMost'] } {
+  if (o.origin !== 'STRATEGY') return { note: '' }
   const most = { price: Number(o.limit_px), qty: Number(o.qty), why: SIZED }
   return { note: ` ${SIZED}`, atMost: most }
 }
 
 function modifyForm(o: Order, p: Position | null): PriceForm {
   // Only an entry has a quantity to change: of a sell only the price can be changed.
-  const entry = o.role === 'ENTRY' ? entryTerms(o, p) : null
+  const entry = o.role === 'ENTRY' ? entryTerms(o) : null
   const note = entry === null ? (isOwnersLimit(o) ? laterStop(p) : '') : entry.note
   const size = entry === null ? {} : { initialQty: o.qty, ...(entry.atMost === undefined ? {} : { atMost: entry.atMost }) }
   const context = `${contractName({ contract: o.contract, other_contract: null })} · ${quoteText(o.quote)}${note}`

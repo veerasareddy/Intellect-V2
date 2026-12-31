@@ -43,11 +43,14 @@ const OF_THE_SIMULATOR: [&str; 2] = ["sim.latency_ms", "sim.slippage_ticks"];
 
 /// The stop ladder, the shields and the window before the close read them (M1-31, M1-32, M1-34). The
 /// tests in `trading` show what each of them does. How long the check of an order is good for shows
-/// `t_api_029_a_check_shows_every_figure_and_changes_nothing`, and when a write counts as failed
-/// `t_cfg_002_the_limit_of_a_hung_write_is_the_one_that_is_in_force`.
-const OF_A_TRADE: [&str; 22] = [
+/// `t_api_029_a_check_shows_every_figure_and_changes_nothing`, when a write counts as failed
+/// `t_cfg_002_the_limit_of_a_hung_write_is_the_one_that_is_in_force`, and what becomes of the rest
+/// of an entry once its trade is flat the scenario test
+/// `t_fsm_137_once_the_trade_is_flat_the_rest_of_its_entry_is_cancelled`.
+const OF_A_TRADE: [&str; 23] = [
     "journal.hang_limit_ms",
     "manual.preflight_token_ttl_s",
+    "trade.cancel_entry_remainder_on_flat",
     "expiry.liquidation_offset_min",
     "shield.{shield}.hard_stop_pct",
     "shield.{shield}.time_stop_minutes",

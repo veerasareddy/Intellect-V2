@@ -103,7 +103,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "e3608f03382bb79d778122f5e0ef21175cd3ba65f6680166c0c0f6b712d702c7";
+    let expected = "8e09b630dac7f474bb1318bebbf1b85866eb1e17053e5dd17b65b0fbf929fb67";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -153,7 +153,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("shield.rapid.max_hold_action", r#""market_sell""#),
         added("shield.rapid.max_hold_custom_pct", r#""0.00""#),
         added("shield.rapid.max_hold_minutes", "10"),
-        added("shield.rapid.soft_stop_enabled", "true"),
+        added("shield.rapid.soft_stop_enabled", "false"),
         added("shield.rapid.soft_stop_modify_pct", r#""0.20""#),
         added("shield.rapid.soft_stop_pct", r#""0.25""#),
         added("shield.rapid.stale_sell_enabled", "false"),
@@ -166,6 +166,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("sim.slippage_ticks", "1"),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
+        added("trade.cancel_entry_remainder_on_flat", "true"),
         added("venue.ibkr.account_summary_max_age_s", "200"),
         added("venue.tastytrade.account_summary_max_age_s", "30"),
     ];

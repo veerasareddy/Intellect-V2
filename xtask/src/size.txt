@@ -3,11 +3,11 @@ crates/api/src/ops/mod.rs 807
 crates/api/src/read/events.rs::facts_of 87
 crates/api/src/read/events.rs::of_order 86
 crates/api/src/read/trades.rs 671
-crates/api/src/read/trades/held.rs 569
+crates/api/src/read/trades/held.rs 567
 crates/api/src/types/market.rs 618
 crates/api/src/types/studio.rs 1149
 crates/api/src/types/studio.rs::declarations 118
-crates/api/src/types/trading.rs 1145
+crates/api/src/types/trading.rs 1140
 crates/api/src/types/trading.rs::declarations 110
 crates/core/src/reason.rs 880
 crates/market/src/registry/files.rs 574

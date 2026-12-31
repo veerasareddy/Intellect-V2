@@ -535,7 +535,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             up_to("1.00"),
             json!(["0.06", "0.08"]),
         ),
-        ("soft_stop_enabled", "bool", none(), json!([true, true])),
+        ("soft_stop_enabled", "bool", none(), json!([false, true])),
         (
             "soft_stop_pct",
             "pct",
@@ -716,6 +716,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         ),
         of_venue("ibkr", 200),
         of_venue("tastytrade", 30),
+        field(
+            "trade.cancel_entry_remainder_on_flat",
+            rails,
+            "bool",
+            [Value::Null, Value::Null, json!(true)],
+            ["", "global", "NEXT_TRADE"],
+        ),
         // Neither has a greatest value.
         field(
             "sim.slippage_ticks",

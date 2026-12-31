@@ -100,6 +100,7 @@ const BUILD: Build<'_> = Build {
         "backups.keep",
         "owner.session_hours",
         "manual.preflight_token_ttl_s",
+        "trade.cancel_entry_remainder_on_flat",
     ],
     remarks: &[
         ("scanner.{scanner}.cooldown_seconds", "; kept per contract"),

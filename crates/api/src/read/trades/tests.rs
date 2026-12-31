@@ -158,6 +158,7 @@ pub(crate) fn order(last: u8, trade: u8, role: OrderRole, mark: Option<OrderMark
         book: Book::Paper,
         account: paper(),
         contract: CALL.parse().unwrap(),
+        origin: TradeOrigin::Manual,
         role,
         mark,
         side: Side::Buy,
@@ -794,6 +795,23 @@ fn an_order_says_what_it_can_still_cost_only_while_nobody_knows_its_end() {
     }
 }
 
+/// 19 §4 (ADR-0060): an order says who placed it, by the origin of its trade, also while its trade
+/// holds nothing yet.
+#[test]
+fn t_api_150_an_order_says_the_origin_of_its_trade() {
+    for (origin, word) in [
+        (TradeOrigin::Strategy, "STRATEGY"),
+        (TradeOrigin::Manual, "MANUAL"),
+        (TradeOrigin::External, "EXTERNAL"),
+    ] {
+        let mut rows = rows(Vec::new());
+        let mut entry = order(11, 1, OrderRole::Entry, None);
+        entry.origin = origin;
+        rows.recent = vec![entry];
+        let orders = json(seen(&rows, &Fake(Some(403))).orders().unwrap());
+        check(&orders, &[("/orders/0/origin", json!(word))]);
+    }
+}
 #[test]
 fn an_order_says_how_far_its_limit_is_over_the_entry() {
     let mut rows = rows(vec![row(1, 4)]);
