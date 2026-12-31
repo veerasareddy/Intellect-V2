@@ -122,22 +122,25 @@ jobs:
           fi
           echo "asked: ${ASKED:-nobody knows}; the parts: $RESULT"
           test "$RESULT" = success
-  rust:
-    name: rust (${{ matrix.system }})
+  # `cargo xtask check` takes up to three hours in one job, nearly all of it in its two passes of the
+  # tests. So each system runs it in three parts at once, on machines of their own: `lints` runs all
+  # but the tests, and each test part compares the contract and runs one pass. The steps after the
+  # check need the build of the app, which only the lints make.
+  rust-parts-linux-x64:
+    name: rust ${{ matrix.part }} (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
-          - { system: windows-x64, image: windows-2025 }
+        { system: [linux-x64], image: [ubuntu-26.04], part: [lints, tests, tests-all-features] }
     runs-on: ${{ matrix.image }}
-    env: { CARGO_DENY_VERSION: 0.22.3 }
-    steps:
+    # Incremental builds only make the cache larger: a machine of CI builds each commit once.
+    env: &rust-env { CARGO_DENY_VERSION: 0.22.3, CARGO_INCREMENTAL: 0 }
+    steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
-      # Without node, `cargo xtask check` only notes that the spec check did not run, and passes.
+      # Without node, `cargo xtask check` only notes that the spec check did not run, and passes, and
+      # the tests that play a process with node pass without doing so. So every part has it.
       - run: node --version
       - run: npm ci
         working-directory: ui
@@ -148,24 +151,46 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb
       # With no name given, it installs what `rust-toolchain.toml` pins and prints the version.
       - run: rustup toolchain install
+      # What an earlier run of the same part and lock file downloaded and compiled. Cargo still
+      # rebuilds whatever changed since, so the cache cannot skip a test.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ matrix.system }}-${{ matrix.image }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - id: cargo-deny
+        if: matrix.part == 'lints'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny*
           key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ matrix.image }}
-      - if: steps.cargo-deny.outputs.cache-hit != 'true'
+      - if: matrix.part == 'lints' && steps.cargo-deny.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-deny@${{ env.CARGO_DENY_VERSION }}
-      - run: cargo deny --version
+      - if: matrix.part == 'lints'
+        run: cargo deny --version
+      # The temporary folder of Windows is on the system disk, and the checkout on another. The tests
+      # write their databases into the temporary folder, so it moves to the disk of the checkout.
+      - if: runner.os == 'Windows' && matrix.part != 'lints'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
-        run: xvfb-run -a cargo xtask check
+        run: xvfb-run -a cargo xtask check ${{ matrix.part }}
       - if: runner.os != 'Linux'
-        run: cargo xtask check
+        run: cargo xtask check ${{ matrix.part }}
       # The smoke test of the built app is its own self-check, on a fresh data directory (25 §4,
       # ADR-0036). The feature compiles the built UI in; without it the window wants the dev server.
-      - run: npm run build
+      - if: matrix.part == 'lints'
+        run: npm run build
         working-directory: ui
-      - run: cargo build -p desktop --features tauri/custom-protocol
+      - if: matrix.part == 'lints'
+        run: cargo build -p desktop --features tauri/custom-protocol
       - name: self-check
+        if: matrix.part == 'lints'
         shell: bash
         timeout-minutes: 10
         run: |
@@ -199,7 +224,7 @@ jobs:
       # last step, so a store that is not as expected keeps nothing else from its test, and it needs
       # nothing of the steps before it.
       - name: secret store
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'lints' }}
         shell: bash
         timeout-minutes: 20
         run: |
@@ -234,6 +259,47 @@ jobs:
                 "[objectpath \"/org/freedesktop/secrets/collection/login\"]"
               store locked' ;;
           esac
+  # One name for the parts of a system, the one that a pull request has to pass. A part that failed,
+  # was stopped or was skipped is no success.
+  rust-linux-x64:
+    name: rust (linux-x64)
+    needs: rust-parts-linux-x64
+    if: always()
+    runs-on: ubuntu-26.04
+    steps: &all-parts
+      - env: { RESULT: '${{ join(needs.*.result) }}' }
+        run: |
+          echo "the parts: $RESULT"
+          test "$RESULT" = success
+  rust-parts-macos-arm64:
+    name: rust ${{ matrix.part }} (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix: { system: [macos-arm64], image: [macos-26], part: [lints, tests, tests-all-features] }
+    runs-on: ${{ matrix.image }}
+    env: *rust-env
+    steps: *rust-steps
+  rust-macos-arm64:
+    name: rust (macos-arm64)
+    needs: rust-parts-macos-arm64
+    if: always()
+    runs-on: ubuntu-26.04
+    steps: *all-parts
+  rust-parts-windows-x64:
+    name: rust ${{ matrix.part }} (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        { system: [windows-x64], image: [windows-2025], part: [lints, tests, tests-all-features] }
+    runs-on: ${{ matrix.image }}
+    env: *rust-env
+    steps: *rust-steps
+  rust-windows-x64:
+    name: rust (windows-x64)
+    needs: rust-parts-windows-x64
+    if: always()
+    runs-on: ubuntu-26.04
+    steps: *all-parts
   # Builds the installers of each system, then installs, checks and removes each one (25 §4).
   installer:
     name: installer (${{ matrix.system }})
@@ -255,7 +321,7 @@ jobs:
         with: { node-version: 22 }
       - run: npm ci
         working-directory: ui
-      # To build: the packages of the job `rust`. The `.AppImage` takes its libraries from them.
+      # To build: the packages of the jobs `rust`. The `.AppImage` takes its libraries from them.
       # `debootstrap` makes the clean Ubuntu of the smoke test.
       - if: runner.os == 'Linux'
         run: |

@@ -862,9 +862,10 @@ mod tests {
         let name = "t_sec_001_the_store_of_this_system_gives_each_state_an_answer_of_its_own";
         assert!(step.contains(&format!(" {name}\n")));
         assert!(test.contains(&format!("fn {name}()")));
-        // Also after a test that failed, or a red run would say nothing about the store.
+        // Also after a test that failed, or a red run would say nothing about the store. Of the parts
+        // of the check, the lints build the app, and the store is measured there.
         assert_eq!(step.matches("        if: ").count(), 1);
-        assert!(step.contains("        if: ${{ !cancelled() }}\n"));
+        assert!(step.contains("        if: ${{ !cancelled() && matrix.part == 'lints' }}\n"));
         assert!(step.contains("INTELLECT_STORE_TEST=$1 "));
         assert!(test.contains("const STATE: &str = \"INTELLECT_STORE_TEST\";"));
         for state in ["store open", "store locked", "store none"] {
