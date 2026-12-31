@@ -22,6 +22,7 @@ pub mod definitions;
 pub mod engine;
 mod failure;
 mod health;
+mod integrity;
 mod invariants;
 pub mod log;
 mod market_loop;

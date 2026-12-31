@@ -4,6 +4,7 @@
 use super::alerts::Told;
 use super::*;
 use crate::engine::EngineError;
+use crate::owner::session::SharedSession;
 use crate::owner_commands::OwnerCommands;
 use crate::trading_core::manual::{Consent, Order as Ticket};
 use crate::trading_core::owner::{LeftOut, Settlement, Word};
@@ -794,6 +795,110 @@ fn t_a_017_a_key_that_cannot_be_read_stops_everything_but_the_exits() {
     assert_eq!(exit.map(Exit::mark), Some(OrderMark::OwnerFlatten));
 }
 
+/// The commands of a page whose modes cannot look any key up, as after a start: their database has
+/// no table of records. The core, the account and the venue are those of the bench. The commands
+/// come first, so they end before their folder.
+fn unread(bench: &Bench) -> (OwnerCommands, bench::Temp) {
+    let elsewhere = bench::Temp::new();
+    let journal = JournalWriter::start(&elsewhere.0, storage::journal::CHECKPOINT_THRESHOLD);
+    let session = SharedSession::new(bench.clock.clone(), InForce::shipped());
+    let modes = ModeController::start(
+        Reader::open(&elsewhere.0).unwrap(),
+        Arc::new(journal.unwrap()),
+        bench.clock.clone(),
+        Box::new(SeededIds::new(9)),
+        session,
+        Registry::shipped().unwrap(),
+        false,
+    );
+    let held_back = sql_for_tests::hold(&elsewhere.0).unwrap();
+    held_back
+        .write("ALTER TABLE journal RENAME TO gone")
+        .unwrap();
+    let commands = OwnerCommands::new(Some(bench.to_core.clone()), modes.unwrap());
+    (commands, elsewhere)
+}
+/// 10 §4: when the lookup of its key fails, a flatten is judged as new. Sent again while it runs and
+/// after its position is flat, it never sells more than is held.
+#[test]
+fn t_a_017_a_flatten_sent_twice_when_the_lookup_fails_never_sells_more_than_is_held() {
+    let flat = |trade_id| Flatten {
+        trade_id: Id(trade_id),
+        position_unconfirmed: false,
+    };
+    let mut bench = Bench::new();
+    let trade_id = held(&mut bench, CALL);
+    // What the failed lookup does to the platform.
+    bench.modes.halt(HaltCause::DatabaseIntegrity);
+    let (first, _of_first) = unread(&bench);
+    let sold = bench.answer(|_| first.order(command(1, 1, flat(trade_id))));
+    assert_eq!(sold.unwrap().command_id, bench::owner_command(1).id);
+    let (again, _of_again) = unread(&bench);
+    let sold = bench.answer(|_| again.order(command(2, 1, flat(trade_id))));
+    assert_eq!(sold.unwrap().command_id, bench::owner_command(2).id);
+    bench.goes_on(30);
+    let account = bench.core.seats[0].account();
+    assert_eq!(account.holding().count(), 0, "{:?}", account.exit(trade_id));
+    let (late, _of_late) = unread(&bench);
+    let no = refused(bench.answer(|_| late.order(command(3, 1, flat(trade_id)))));
+    assert_eq!(shown_code(&no), "UNKNOWN_ID");
+    bench.goes_on(30);
+    let records = bench.records();
+    let bought = records.iter().find_map(|record| match &record.event {
+        Event::OrderCreated(it) if it.trade_id == trade_id && it.terms.side == Side::Buy => {
+            Some(it.terms.qty)
+        }
+        _ => None,
+    });
+    let flattens: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::OrderCreated(it)
+                if it.purpose == OrderPurpose::Exit(OrderMark::OwnerFlatten) =>
+            {
+                Some(it.terms.qty)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flattens, [bought.unwrap()]);
+    let short = records.iter().any(|record| {
+        matches!(&record.event, Event::TradePlanned(it) if it.continuation_of == Some(trade_id))
+    });
+    assert!(!short, "nothing is sold short");
+    assert_eq!(bench.core.seats[0].account().holding().count(), 0);
+}
+/// 10 §4: a damaged row stands only for its own key. A new exit with a new key beside it is judged as
+/// usual: it halts nothing and sells.
+#[test]
+fn t_a_017_a_new_exit_with_a_new_key_beside_a_damaged_row_is_judged_as_usual() {
+    let mut bench = Bench::new();
+    let trade_id = held(&mut bench, CALL);
+    let first = commands(&bench);
+    let taken = SetPolicy::UserManaged(UserManaged {
+        trade_id: Id(trade_id),
+        target_on: false,
+    });
+    bench.answer(|_| first.order(command(1, 1, taken))).unwrap();
+    bench.goes_on(3);
+    bench.written();
+    let held_back = sql_for_tests::hold(&bench.temp.0).unwrap();
+    let damages = "DROP TRIGGER journal_no_update; UPDATE journal SET crc32c = 0";
+    held_back.write(damages).unwrap();
+    let sent = bench.sent().len();
+    let flat = Flatten {
+        trade_id: Id(trade_id),
+        position_unconfirmed: false,
+    };
+    let later = commands(&bench);
+    let sold = bench.answer(|_| later.order(command(2, 2, flat)));
+    assert_eq!(sold.unwrap().command_id, bench::owner_command(2).id);
+    assert_eq!(bench.modes.halt_causes(), []);
+    bench.goes_on(30);
+    assert!(bench.sent().len() > sent, "{:?}", bench.sent());
+    let account = bench.core.seats[0].account();
+    assert_eq!(account.holding().count(), 0, "{:?}", account.exit(trade_id));
+}
 /// Of a day without a core nothing is held.
 #[test]
 fn without_a_core_there_is_nothing_to_flatten_and_no_trade_to_name() {
