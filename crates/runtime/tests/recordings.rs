@@ -290,7 +290,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 37] = [
+const RECORDINGS: [(&str, Before, Script); 38] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -643,6 +643,32 @@ const RECORDINGS: [(&str, Before, Script); 37] = [
         engine.command("owner.confirm_recovery_code", &body);
         engine.send(STATUS);
         engine.pages_open();
+    }),
+    // A fresh install with no broker (scenario 103, 28 F1a): the owner is made, and every page is
+    // shown before anything is set up.
+    ("fresh-install.json", Before::NoOwner, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        let code = engine.create(PASSWORD, PASSWORD)["recovery_code"].clone();
+        engine.send(STATUS);
+        let body = format!(r#"{{"recovery_code":{code}}}"#);
+        engine.command("owner.confirm_recovery_code", &body);
+        engine.send(STATUS);
+        engine.pages_open();
+        engine.send_all(&POSITIONS_TOPICS);
+        engine.send_all(&DASHBOARD);
+        engine.send_all(&MARKET);
+        engine.send_all(&WITHOUT_OPTIONS);
+        engine.send_all(&PRICE_TOPICS);
+        engine.send(MARKET_TOPICS);
+        engine.send_all(&STORY);
+        engine.send(STORY_TOPICS[1]);
+        engine.send_all(&FIGURES);
+        engine.send_all(&FIGURES_OF_THE_DAY);
+        engine.send_all(&PORTFOLIO);
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+        engine.config_opened();
+        engine.send_all(&STUDIO);
     }),
     ("sign-in-wrong-and-wait.json", Before::SignedOut, |engine| {
         engine.send(VERSION);

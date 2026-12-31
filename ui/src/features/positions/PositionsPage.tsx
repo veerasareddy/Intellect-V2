@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import type { Positions } from '@/contract/types'
 import { positionsEngine, type PositionsEngine } from '@/data/positionsEngine'
+import { BrokerChip } from '@/shared/BrokerChip'
 import { Chip } from '@/shared/Chip'
 import { CommandBanner } from '@/shared/CommandBanner'
 import { etClock, etDate } from '@/shared/etTime'
-import { brokerConnected } from '@/shared/figures'
 import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
 import { isOld } from '@/shared/useAsked'
@@ -54,7 +54,7 @@ function Chips({ figures, old }: { figures: Figures; old: boolean }) {
   const orders = feed(figures, old)
   return (
     <>
-      {venues === null ? null : <Chip tone={brokerConnected(venues) && !old ? 'live' : 'offline'}>{brokerConnected(venues) ? 'Broker Connected' : 'Broker Offline'}</Chip>}
+      {venues === null ? null : <BrokerChip venues={venues} old={old} />}
       <Chip tone={orders.tone}>{orders.text}</Chip>
       <ModeChips mode={figures.mode.data} />
     </>

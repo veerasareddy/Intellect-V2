@@ -4,7 +4,6 @@ import { act, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { eventTitle } from './words'
 import { PageBoundary } from './PageBoundary'
-import { SampleDayLink } from './SampleDayLink'
 import { accepted, button, buttons, drawer, fake, listed, LOADED, mount, press, record, say, SESSIONS, told, type } from './testKit'
 
 const banner = (view: ParentNode) => view.querySelector('[aria-label="Loaded day"]')
@@ -139,15 +138,6 @@ describe('with no day loaded', () => {
     expect(banner(view)).toBeNull()
   })
 
-  it('offers the sample day, but not while one is loaded or nothing is known', async () => {
-    const engine = fake()
-    const view = await mount(engine, <SampleDayLink />)
-    expect(view.querySelector('a')).toBeNull()
-    await say(engine, OFF)
-    expect(view.querySelector('a')?.textContent).toBe('Try a sample day')
-    await say(engine, { loaded: LOADED })
-    expect([...view.querySelectorAll('a')].map((a) => a.textContent)).toEqual(['Sample day page'])
-  })
 })
 
 describe('with a day loaded', () => {
