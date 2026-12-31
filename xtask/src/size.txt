@@ -16,7 +16,7 @@ crates/runtime/src/config_authority/stored.rs::bring_over 84
 crates/runtime/src/definitions.rs 1104
 crates/runtime/src/definitions/back.rs::one_back 100
 crates/runtime/src/definitions/check.rs 709
-crates/runtime/src/engine.rs 1703
+crates/runtime/src/engine.rs 1689
 crates/runtime/src/engine.rs::answer 326
 crates/runtime/src/market_loop.rs 719
 crates/runtime/src/measure.rs 900

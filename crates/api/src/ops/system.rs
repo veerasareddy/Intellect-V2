@@ -81,11 +81,12 @@ pub enum DataState {
 }
 
 /// `earlier_install` says that this is a first run on a computer where Intellect had an owner
-/// before.
+/// before. `setup_due` says that the set-up list of 25 §2 comes after the sign-in (ADR-0063).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct OwnerStatus {
     pub state: OwnerState,
     pub earlier_install: bool,
+    pub setup_due: bool,
 }
 
 /// The journal says whether there is an owner. `SecretMissing` says that the secret store no longer
@@ -176,6 +177,7 @@ mod tests {
             let owner = OwnerStatus {
                 state,
                 earlier_install: false,
+                setup_due: true,
             };
             let status = SystemStatus {
                 owner: Some(owner),
@@ -205,7 +207,8 @@ mod tests {
             assert!(block.contains(&line), "{line}");
         }
         assert!(block.contains(r#""earlier_install": false"#));
-        let owner = json!({"state": "SECRET_MISSING", "earlier_install": false});
+        assert!(block.contains(r#""setup_due": true"#));
+        let owner = json!({"state": "SECRET_MISSING", "earlier_install": false, "setup_due": true});
         assert!(block.contains(r#""alerts_waiting": 2,"#));
         assert_eq!(
             states[2],
@@ -248,7 +251,7 @@ mod tests {
         );
         assert_eq!(
             OwnerStatus::decl(cfg),
-            "type OwnerStatus = { state: OwnerState, earlier_install: boolean, };"
+            "type OwnerStatus = { state: OwnerState, earlier_install: boolean, setup_due: boolean, };"
         );
         assert_eq!(
             OwnerState::decl(cfg),

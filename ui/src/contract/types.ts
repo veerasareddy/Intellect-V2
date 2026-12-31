@@ -22,7 +22,7 @@ export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, alerts_
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
-export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
+export type OwnerStatus = { state: OwnerState, earlier_install: boolean, setup_due: boolean, };
 
 export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
 

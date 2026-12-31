@@ -1153,8 +1153,10 @@ mod tests {
             .to_owned()
     }
 
+    /// Outside a played session. No test that uses it leaves the set-up list.
     fn state(state: &str) -> Value {
-        json!({"state": state, "earlier_install": false})
+        let due = state == "PRESENT";
+        json!({"state": state, "earlier_install": false, "setup_due": due})
     }
 
     fn assert_refused(answer: &Value, code: &str, evidence: Value) {
@@ -1517,7 +1519,8 @@ mod tests {
         let (install, _) = Install::with_owner("owner-marker-old");
         // The same computer with another data folder.
         let mut other = Install::on("owner-marker-new", Arc::clone(&install.store));
-        other.owner_becomes(&json!({"state": "NONE", "earlier_install": true}));
+        let earlier = json!({"state": "NONE", "earlier_install": true, "setup_due": false});
+        other.owner_becomes(&earlier);
         other.wait(SECOND);
         offered(&other.create("another good password"));
         assert_eq!(other.owner(), state("PRESENT"));
@@ -1528,6 +1531,28 @@ mod tests {
         offered(&other.login("another good password"));
     }
 
+    #[test]
+    fn the_set_up_list_is_due_at_every_start_until_it_is_not_shown_again() {
+        let (mut install, _) = Install::with_owner("owner-setup-due");
+        let finish = |install: &mut Install, show_again: bool| {
+            let answer = install.send("owner.finish_setup", json!({"show_again": show_again}));
+            assert_eq!(answer, install.accepted());
+        };
+        assert_eq!(install.owner()["setup_due"], true);
+        // A first run that was closed half way through shows it again.
+        install.restart();
+        assert_eq!(install.owner()["setup_due"], true);
+        offered(&install.login(PASSWORD));
+        finish(&mut install, true);
+        assert_eq!(install.owner()["setup_due"], false);
+        install.restart();
+        assert_eq!(install.owner()["setup_due"], true);
+        offered(&install.login(PASSWORD));
+        finish(&mut install, false);
+        assert_eq!(install.owner()["setup_due"], false);
+        install.restart();
+        assert_eq!(install.owner()["setup_due"], false);
+    }
     #[test]
     fn a_marker_that_cannot_be_read_is_no_marker() {
         let store = Arc::new(Store::default());

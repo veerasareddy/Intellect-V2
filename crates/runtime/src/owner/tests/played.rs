@@ -128,7 +128,9 @@ fn t_api_140_a_played_session_has_no_item_of_its_own_and_records_nothing_of_the_
     let writes = install.store.writes.load(Ordering::SeqCst);
 
     install.play();
-    assert_eq!(install.owner(), state("PRESENT"));
+    // While it is played the set-up list is not due (ADR-0063).
+    let played = json!({"state": "PRESENT", "earlier_install": false, "setup_due": false});
+    assert_eq!(install.owner(), played);
     assert_wrong(&install.login(NEW), 1);
     assert_eq!(install.login(PASSWORD), install.accepted());
     let run = folders(install.temp.0.path()).remove(0);

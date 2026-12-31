@@ -1340,7 +1340,7 @@ fn t_api_005_until_the_engine_runs_the_page_hears_what_happens_to_the_data_and_n
             assert_eq!(ended, Err(START_FAILED.to_owned()));
             continue;
         };
-        let owner = json!({"state": "PRESENT", "earlier_install": false});
+        let owner = json!({"state": "PRESENT", "earlier_install": false, "setup_due": true});
         let ready = json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0});
         let mut ended: Value = serde_json::from_str(&ended.unwrap()).unwrap();
         // Those of the calendar now.
