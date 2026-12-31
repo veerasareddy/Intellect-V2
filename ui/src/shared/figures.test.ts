@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Venue } from '@/contract/types'
-import { amountSign, brokerConnected, amountText, priceNumber, priceWritten, profitText, toneOfSign, venueName, winText } from './figures'
+import { amountSign, brokerConnected, amountText, noBrokerLinked, priceNumber, priceWritten, profitText, toneOfSign, venueName, winText } from './figures'
 
 const usd = (amount: string) => ({ amount, currency: 'USD' })
 
@@ -36,5 +36,12 @@ describe('the figures of the engine', () => {
     expect(brokerConnected([venue('sim', 'READY')])).toBe(false)
     expect(brokerConnected([venue('ibkr', null), venue('tastytrade', 'READY')])).toBe(true)
     expect(brokerConnected([venue('ibkr', 'DOWN'), venue('sim', 'READY')])).toBe(false)
+  })
+  it('says that no broker is linked only when neither broker has a state, whatever the simulator does', () => {
+    const venue = (id: Venue['id'], state: Venue['state']): Venue => ({ id, state, accounts: [] })
+    expect(noBrokerLinked([venue('ibkr', null), venue('tastytrade', null)])).toBe(true)
+    expect(noBrokerLinked([venue('ibkr', null), venue('tastytrade', null), venue('sim', 'READY')])).toBe(true)
+    expect(noBrokerLinked([venue('ibkr', 'DOWN'), venue('tastytrade', null)])).toBe(false)
+    expect(noBrokerLinked([venue('ibkr', null), venue('tastytrade', 'READY')])).toBe(false)
   })
 })

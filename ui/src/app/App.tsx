@@ -23,10 +23,10 @@ import { LockedBanner } from './player/LockedBanner'
 import { PageBoundary } from './player/PageBoundary'
 import { PlayerPage } from './player/PlayerPage'
 import { PlayerProvider } from './player/PlayerProvider'
-import { SampleDayLink } from './player/SampleDayLink'
 import { SessionBanner } from './player/SessionBanner'
 import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
+import { NextStep } from './start/NextStep'
 import { navigate, useRoute } from './useRoute'
 import { useEngineSession } from './useEngineSession'
 import { TopBarFrame } from './topbar/TopBarFrame'
@@ -43,7 +43,7 @@ const go = (key: string, params?: Readonly<Record<string, string>>): void => {
 
 function Page({ page, engine }: { page: PageKey; engine: ControlEngine | null }) {
   if (page === 'player') return <PlayerPage />
-  if (page === 'dashboard') return <DashboardPage control={engine} offer={<SampleDayLink />} />
+  if (page === 'dashboard') return <DashboardPage control={engine} />
   if (page === 'options-intelligence') return <OptionsPage />
   if (page === 'trade-center') return <TradeStoryPage />
   if (page === 'portfolio-risk') return <PortfolioPage />
@@ -68,7 +68,7 @@ function Pages({ engine, username, signOut }: { engine: ControlEngine | null; us
     <ShellContext.Provider value={shell}>
       <Sidebar current={page} onSelect={navigate} />
       <main className={styles.main}>
-        <TopBarFrame engine={engine} username={username} signOut={signOut} banner={<SessionBanner />}>
+        <TopBarFrame engine={engine} username={username} signOut={signOut} banner={<><SessionBanner /><NextStep page={page} /></>}>
           <PageBoundary page={page}>
             <Page page={page} engine={engine} />
           </PageBoundary>

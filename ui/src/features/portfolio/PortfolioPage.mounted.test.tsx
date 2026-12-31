@@ -168,9 +168,10 @@ describe('Portfolio on the engine', () => {
     expect(text()).toContain('Broker Offline')
     expect(text()).not.toContain('Broker Connected')
   })
-  it('says no broker is connected, that automated entries are in Dry Run, and keeps Spreads to one line without figures', async () => {
+  it('says that no broker is linked, as a fact and not as a broker offline, that automated entries are in Dry Run, and keeps Spreads to one line without figures', async () => {
     await open()
-    expect(text()).toContain('Broker Offline')
+    expect(text()).toContain('No broker linked')
+    expect(text()).not.toContain('Broker Offline')
     expect(text()).toContain('DRY RUN')
     expect(text()).toContain('SPREADS— open— closed— realizedIntellect does not count spreads yet.')
     await click('Open Spreads →')

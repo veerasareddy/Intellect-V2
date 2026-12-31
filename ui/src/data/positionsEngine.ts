@@ -10,6 +10,7 @@ import { AMOUNT } from './statistics'
 import { topicCopies, type TopicCopy } from './topics'
 import { JOURNAL_EVENT } from './tradeRecord'
 import { CONTRACT } from './trades'
+import { VENUES } from './venues'
 
 const text = z.string()
 const word = text.nullable()
@@ -101,13 +102,6 @@ const trace = contractSchema<OrderTrace>()(z.strictObject({
   order: ORDER, shown: quote.nullable(), checked: quote.nullable(), native_contract: text, marketable: z.boolean().nullable(),
   events: z.array(JOURNAL_EVENT),
 }))
-const venues = contractSchema<Venues>()(z.strictObject({
-  venues: z.array(z.strictObject({
-    id: z.enum(['ibkr', 'tastytrade', 'sim']),
-    state: z.enum(['DISCONNECTED', 'CONNECTING', 'AUTHENTICATED', 'SYNCING', 'PROTECTION_SWEEP', 'READY', 'DEGRADED', 'DOWN']).nullable(),
-    accounts: z.array(z.strictObject({ account: text, shown: text })),
-  })),
-}))
 const flattened = z.strictObject({ command_id: text, left_out: z.array(z.strictObject({ trade_id: text, reason_code: text, message: text })) })
 
 /** Replaces the rows that changed where they stand, adds the new ones at the end. */
@@ -178,7 +172,7 @@ export function positionsEngine(inside: () => boolean = insideApp, transport?: T
   return {
     positions: positionsCopy(transport),
     orders: ordersCopy(transport),
-    venues: (): Promise<Answer<Venues>> => bridge.query('venues.list', {}, venues),
+    venues: (): Promise<Answer<Venues>> => bridge.query('venues.list', {}, VENUES),
     trace: (orderId: string): Promise<Answer<OrderTrace>> => bridge.query('orders.trace', { order_id: orderId }, trace),
     modify: (orderId: string, limit: string, qty: string | null) =>
       bridge.command('orders.modify', { order_id: orderId, limit_px: limit, ...(qty === null ? {} : { qty }) }, ACCEPTED).send(),

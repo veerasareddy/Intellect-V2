@@ -12,10 +12,11 @@ test.describe('portfolio on the engine', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Portfolio & Risk' })).toBeVisible()
   })
 
-  test('shows the brokers that are not linked, and says Spreads are not counted', async ({ page }) => {
+  test('shows the brokers that are not linked as a fact and not as offline, and says Spreads are not counted', async ({ page }) => {
     await expect(page.getByRole('region', { name: 'IBKR, not linked' })).toContainText('not linked')
     await expect(page.getByRole('region', { name: 'Tastytrade, not linked' })).toContainText('not linked')
-    await expect(page.getByText('Broker Offline')).toBeVisible()
+    await expect(page.getByText('No broker linked')).toBeVisible()
+    await expect(page.getByText('Broker Offline')).toHaveCount(0)
     await expect(page.getByText('Intellect does not count spreads yet.')).toBeVisible()
   })
 

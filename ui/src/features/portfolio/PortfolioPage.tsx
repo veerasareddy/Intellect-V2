@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import type { Trade } from '@/contract/types'
+import { BrokerChip } from '@/shared/BrokerChip'
 import { Chip } from '@/shared/Chip'
 import { downloadText } from '@/shared/download'
 import { etClock, etDate } from '@/shared/etTime'
-import { brokerConnected } from '@/shared/figures'
 import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
 import { Pager } from '@/shared/Pager'
@@ -35,7 +35,7 @@ function Chips({ figures, old }: { figures: Figures; old: boolean }) {
   const mode = figures.mode.data
   return (
     <>
-      {venues === null ? null : <Chip tone={brokerConnected(venues) ? 'live' : 'offline'}>{brokerConnected(venues) ? 'Broker Connected' : 'Broker Offline'}</Chip>}
+      {venues === null ? null : <BrokerChip venues={venues} />}
       <Chip tone={old ? 'warn' : 'live'}>{old ? 'Feed STALE' : 'Feed LIVE'}</Chip>
       {mode?.dry_run[mode.environment] === true ? <Chip tone="warn">DRY RUN</Chip> : null}
     </>
