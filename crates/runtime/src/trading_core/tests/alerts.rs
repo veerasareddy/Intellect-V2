@@ -78,7 +78,9 @@ fn scenario_92_the_net_speaks_in_the_running_core_and_sends_no_order() {
     bench.core.waiting.clear();
     let told = Told::start(&bench);
     let sent = bench.sent();
-    bench.goes_on(20);
+    // The sell in CREATED is believed for `journal.hang_limit_ms`, 1 s, and then the critical limit
+    // of 2 s goes by.
+    bench.goes_on(30);
     assert_eq!(told.of(GAP), [] as [Value; 0]);
 
     // Within a second of the limit.

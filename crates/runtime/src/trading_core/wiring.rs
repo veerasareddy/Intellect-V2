@@ -38,6 +38,7 @@ pub(super) fn wired<T>(
         can_record: records.can_record,
         only_less_risk: records.only_less_risk,
         is_replaying: records.is_replaying,
+        hang_limit: world.in_force.now().settings().journal_hang_limit_ms,
         waits: WAITS,
     })
 }

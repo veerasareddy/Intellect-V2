@@ -160,7 +160,8 @@ fn goes_on(engine: &Engine, clock: &VirtualClock, how: How, until: i64) {
 }
 
 /// Holds the database again and again. A commit that waits looks only every 100 ms and gives up after
-/// 5 s, so every second it finds a gap that is longer than that.
+/// 5 s, and after `journal.hang_limit_ms` it counts as hung. So four times in each second it finds a
+/// gap that is longer than that look.
 fn slows_down(run: &DataDir, is_over: &AtomicBool) {
     let mut any = 88_172_645_463_325_252_u64;
     for round in 1_u64.. {
@@ -173,7 +174,7 @@ fn slows_down(run: &DataDir, is_over: &AtomicBool) {
         let held = hold(run);
         thread::sleep(Duration::from_millis(any % 41));
         drop(held);
-        let gap = if round.is_multiple_of(40) {
+        let gap = if round.is_multiple_of(10) {
             Duration::from_millis(150)
         } else {
             Duration::from_millis(any % 3)

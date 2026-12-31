@@ -791,6 +791,7 @@ mod tests {
             .map(|field| (field.id, field.default))
             .collect();
         let settings = Settings {
+            journal_hang_limit_ms: Duration::from_secs(1),
             md_exec_quote_max_age_ms: Duration::from_secs(2),
             md_history_entry_gate_coverage_pct: pct(10_000),
             market_feed_stale_s: Duration::from_secs(15),

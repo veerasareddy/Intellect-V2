@@ -191,6 +191,7 @@ impl Station {
             can_record: true,
             only_less_risk: false,
             is_replaying: false,
+            hang_limit: Duration::ZERO,
             waits: Waits {
                 ack_timeout: Duration::from_secs(3),
                 replace_gap: Duration::from_secs(2),

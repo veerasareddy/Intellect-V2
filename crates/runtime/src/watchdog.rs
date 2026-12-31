@@ -2,6 +2,7 @@
 //! trading core stands still, and when one of the two logs does not answer. It touches no order and
 //! no position, and it waits for nobody.
 
+use crate::config_authority::InForce;
 use crate::mode_controller::{ModeController, STANDS_STILL};
 use crate::trading_core::{Pulse, ROUND, ToCore};
 use intellect_core::event::{Event, ModeChanged, Record, Stream};
@@ -12,22 +13,18 @@ use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 use storage::emergency::{Admitted, EmergencyWriter, Ground};
 use storage::journal::JournalWriter;
-
-/// `journal.hang_limit_ms` (10 §2). It is the owner's figure, and he has not given it (18, "Open
-/// figures"). Until then no log is called silent.
-pub(crate) const HANG_LIMIT: Option<Duration> = None;
 
 pub(crate) struct Watched {
     pub(crate) to_core: ToCore,
     pub(crate) journal: Arc<JournalWriter>,
     pub(crate) modes: ModeController,
+    /// `journal.hang_limit_ms` (10 §2) is read from here in each round.
+    pub(crate) in_force: InForce,
     /// The clock and the ids of its own records.
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Box<dyn IdSource>,
-    pub(crate) hang_limit: Option<Duration>,
 }
 
 /// The thread. It ends with this.
@@ -91,9 +88,7 @@ impl Rounds {
             Some(false) => modes.healthy(STANDS_STILL),
             None => {}
         }
-        if let Some(limit) = self.watched.hang_limit {
-            self.looks_at_the_logs(limit);
-        }
+        self.looks_at_the_logs();
     }
 
     /// The file gets it first: the journal can hang too, and the core that would write there is the
@@ -126,10 +121,14 @@ impl Rounds {
         modes.halts_by(record);
     }
 
-    fn looks_at_the_logs(&mut self, limit: Duration) {
+    fn looks_at_the_logs(&mut self) {
         let Watched {
-            to_core, journal, ..
+            to_core,
+            journal,
+            in_force,
+            ..
         } = &self.watched;
+        let limit = in_force.now().settings().journal_hang_limit_ms;
         let limit = limit.as_millis().div_ceil(ROUND.as_millis());
         let [commits, replays, file] = &mut self.waits;
         let [items, brought] = journal.awaited();

@@ -1,7 +1,7 @@
 //! The rows of the crash matrix of 04 §5 that need a commit that hangs or fails (M1-61). The other
 //! rows stand in `tests/scenarios/crash.rs`.
 use super::by_hand::ticket;
-use super::watched::{LIMIT_OF_THE_TEST, beside, comes_back, hung, waits_too_long};
+use super::watched::{beside, comes_back, hung, waits_too_long};
 use super::*;
 use crate::trading_core::manual::Consent;
 use intellect_core::trading_types::ReplaceMode;
@@ -15,7 +15,7 @@ fn is_not_sent(record: &Record, order_id: OrderId) -> bool {
 /// committed order that never left, and it is POSSIBLY_SENT as there.
 #[test]
 fn t_a_032_a_create_withdrawn_before_its_late_commit_is_not_sent_after_two_starts() {
-    let (mut both, mut rounds) = beside(Some(LIMIT_OF_THE_TEST));
+    let (mut both, mut rounds) = beside();
     let (lock, entry) = hung(&mut both);
     waits_too_long(&mut both, &mut rounds);
     both.settles();
@@ -67,7 +67,7 @@ fn is_withdrawn_before_its_late_commit(
     asks: fn(&mut Both, OrderId),
     is_its_record: fn(&Record, OrderId) -> bool,
 ) -> (Both, OrderId, Vec<&'static str>, Vec<String>) {
-    let (mut both, mut rounds) = beside(Some(LIMIT_OF_THE_TEST));
+    let (mut both, mut rounds) = beside();
     both.bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     both.goes_on(1);
     let own = owner_command(both.next());

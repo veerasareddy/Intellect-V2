@@ -345,6 +345,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     // In the order of 18, with the limits and the defaults of its tables.
     let mut expected = vec![
         field(
+            "journal.hang_limit_ms",
+            "Brokers & Routing",
+            "ms",
+            [json!(1), Value::Null, json!(1_000)],
+            ["0.001", "global", "HOT"],
+        ),
+        field(
             "md.exec_quote_max_age_ms",
             feed,
             "ms",

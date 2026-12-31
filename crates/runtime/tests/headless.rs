@@ -24,7 +24,7 @@ const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd
 /// SHA-256 of the body with the defaults of 18, computed outside this program. Only
 /// `config_versions` has it.
 const HASH_OF_VERSION_1: &[u8] =
-    b"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f";
+    b"27fc214a1e4365b54710fb4e0b9eeaf7781a88858a66d84c7f4e05289feecab4";
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(PathBuf);

@@ -93,7 +93,13 @@ fn shown(setting: &Setting<'_>, value: &Value) -> String {
             let one = (String::new(), MILLION);
             let (unit, factor) = setting.words.shown.as_ref().unwrap_or(&one);
             let millionths = i128::from(*number) * i128::from(*factor) / i128::from(MILLION);
-            format!("{} {unit}", decimal(millionths))
+            let shown = decimal(millionths);
+            // "1 second", and never "1 seconds".
+            let unit = match unit.strip_suffix('s') {
+                Some(one) if shown == "1" => one,
+                _ => unit,
+            };
+            format!("{shown} {unit}")
         }
     }
 }
