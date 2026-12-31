@@ -29,11 +29,12 @@ fn short_day(quotes: &[(i64, &str, &str)]) -> &'static str {
     day(&lines_from((9, 29), quotes))
 }
 
-/// The lines of such a day that begins at this hour and minute.
+/// The lines of such a day that begins at this hour and minute. Its chain has the one option with
+/// its whole history, so the gate of the history lets its entries through (REQ-MD-022).
 fn lines_from((hour, minute): (i64, i64), quotes: &[(i64, &str, &str)]) -> String {
     let begin = format!("{hour:02}:{minute:02}");
     let mut lines = format!(
-        "@{begin}\n00 connected\n00 chain 6000C 6000P\n00 SPX 5990\n00 VIX 16\n\
+        "@{begin}\n00 connected\n00 chain 6000C\n00 SPX 5990\n00 VIX 16\n\
          00 6000C greeks 0.3000 0.01000 -4.00 0.5000 0.1600"
     );
     for (time_frame, all) in [("2m", 195), ("5m", 78), ("15m", 26)] {

@@ -6,7 +6,7 @@
 
 use crate::line::{Answers, Ids, Line, handed};
 use crate::market::{
-    SCANNER, SPY, STRATEGY, offer, option, plan, spy_at, vix_at, without_the_strategy,
+    SCANNER, SPY, STRATEGY, judge, offer, option, plan, spy_at, vix_at, without_the_strategy,
 };
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
@@ -20,7 +20,7 @@ use intellect_core::event::{
 };
 use intellect_core::fees::Fill;
 use intellect_core::id::{ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, TradeId};
-use intellect_core::market_types::{OptionFigures, Quote};
+use intellect_core::market_types::{MarketSnapshot, OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::{AccountRef, ExecKey, VenueId};
@@ -51,6 +51,7 @@ use trading::account::{Account, Exit, Lent, LimitAt, Policy, Restored, What};
 use trading::alert_policy::{AlertPolicy, Known, OrderFacts, Raise, Wish};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
 use trading::signal::plan::Plan;
+use trading::signal::decision::Proposed as Passed;
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
 pub const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -186,6 +187,8 @@ pub struct Harness {
     /// What the VIX is at, and how its feed is, when a strategy proposes. `None`: the market has no
     /// VIX.
     pub vix: Option<(&'static str, FeedQuality)>,
+    /// What the market thread says of the feed of SPY.
+    feed: FeedQuality,
     core: ByHand,
     changes: BTreeMap<String, SettingValue>,
     store: Store,
@@ -334,6 +337,7 @@ impl Harness {
             has_a_shield: false,
             entry_timeout_s: 300,
             vix: None,
+            feed: FeedQuality::Live,
             core,
             changes,
             store,
@@ -350,17 +354,18 @@ impl Harness {
     // What a scenario does.
 
     /// The market shows this bid, and the strategy proposes an entry at it. Before the order may
-    /// leave, the bid is `then` (30 §3).
+    /// leave, the bid is `then` (30 §3). The strategy has judged it while the feed was live; the
+    /// core sees the feed as the market thread says it now.
     pub fn propose(&mut self, bid: &str, then: &str) -> Proposed {
         let above = |bid: &str| Px::from_micros(px(bid).micros() + 20_000).to_string();
+        let vix = self.vix.map(|(value, feed)| Arc::new(vix_at(value, feed, self.at())));
         let mut market = spy_at(&self.registry, bid, &above(bid), self.at());
-        if let Some((value, feed)) = self.vix {
-            market
-                .instruments
-                .push(Arc::new(vix_at(value, feed, self.at())));
+        let mut told = self.spy(bid, &above(bid));
+        for snapshot in [&mut market, &mut told] {
+            snapshot.instruments.extend(vix.clone());
         }
         let market = Arc::new(market);
-        self.core.to_core().market(Arc::clone(&market));
+        self.core.to_core().market(Arc::new(told));
         self.laps();
         let now = MonoNs(self.now);
         let offer = offer(&mut self.ids, &market, now, self.core.config());
@@ -378,9 +383,31 @@ impl Harness {
         Proposed {
             gates: decision.gates,
             order_id: created,
+            outcome: decision.outcome,
         }
     }
 
+    /// The option on SPY at this bid, on the feed that the market thread says.
+    fn spy(&self, bid: &str, ask: &str) -> MarketSnapshot {
+        let mut market = spy_at(&self.registry, bid, ask, self.at());
+        for state in &mut market.instruments {
+            Arc::make_mut(state).feed = self.feed;
+        }
+        market
+    }
+    /// The market thread says this of the feed of SPY from now on, as after 15 s without data it
+    /// says STALE (T-FSM-087).
+    pub fn feed_is(&mut self, feed: FeedQuality) {
+        self.feed = feed;
+        let market = self.spy("1.20", "1.22");
+        self.core.to_core().market(Arc::new(market));
+        self.laps();
+    }
+    /// What the strategy makes of a signal whose bar closes now, on the feed as it is.
+    pub fn judges(&mut self) -> Result<Passed, Box<Decision>> {
+        let market = self.spy("1.20", "1.22");
+        judge(&mut self.ids, &market, &self.core.config())
+    }
     /// Orders an approved buy, and waits until it works at the broker. One that a crash has kept
     /// from getting there is ordered again, as the owner would.
     pub fn buy(&mut self, buy: &Buy) -> OrderId {
@@ -1037,6 +1064,7 @@ pub struct Proposed {
     pub gates: Vec<GateRecord>,
     /// `None`: it was not approved.
     pub order_id: Option<OrderId>,
+    pub outcome: Outcome,
 }
 
 /// The core on this journal. `before`: what an engine before it has written there, and how long an

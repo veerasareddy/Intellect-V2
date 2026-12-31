@@ -493,7 +493,14 @@ fn t_a_005_without_its_core_the_platform_is_not_ready() {
     let temp = Temp::new("no-core");
     let engine = temp.start();
     engine.modes.ready();
-    assert_eq!(safety(&engine)["state"], "NORMAL");
+    // No feed is live in this build, so each instrument has the block of its feed (16 §7), and
+    // nothing blocks the whole platform.
+    assert_eq!(engine.modes.permits(Action::AutomatedEntry), Ok(()));
+    let shown = safety(&engine);
+    let blocks = shown["blocks"].as_array().unwrap().iter();
+    let blocks = blocks.map(|it| format!("{} {}", it["key"], it["reason_code"]));
+    let feeds = ["SPX", "SPY", "QQQ"].map(|key| format!("\"{key}\" \"FEED_STALE\""));
+    assert_eq!(blocks.collect::<Vec<_>>(), feeds);
     let ended = engine.core.ask(|_| panic!("the core of this test ends"));
     assert!(matches!(ended, Err(EngineError::Stopped)), "{ended:?}");
     assert_eq!(safety(&engine)["state"], "DEGRADED");

@@ -14,7 +14,7 @@ mod volatility;
 
 pub use aggregate::{Aggregate, AggregateSide, BARS_NEEDED, MoxyPoint};
 pub use chain::{GammaExposure, GammaRegime, PutCall, Zones, at_the_money, implied};
-pub use history::{Quiet, Readiness, is_fillable};
+pub use history::{Gated, Quiet, Readiness, entry_gate, gated, is_fillable};
 pub use volatility::{Favours, MoveCard, Realised, Volatility};
 
 use crate::quotes::{Values, reached};
