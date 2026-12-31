@@ -24,6 +24,11 @@ pub enum Action {
     CancelSellAboveLong,
     Flatten,
     CancelClosingBuy,
+    /// The owner takes a position over, USER_MANAGED (13 §6).
+    TakeOver,
+    /// Every other policy of a position, a hand-back included, an assignment, and the owner's word
+    /// on an unclear order.
+    OtherPolicy,
     ConfigApply,
     /// The exception in the row of `ConfigApply`.
     TurnDryRunOn,
@@ -83,6 +88,8 @@ pub(super) fn judge_on(
         | Action::CancelSellAboveLong
         | Action::Flatten
         | Action::CancelClosingBuy
+        | Action::TakeOver
+        | Action::OtherPolicy
         | Action::TurnDryRunOn
         | Action::StudioOther
         | Action::EngageKillSwitch

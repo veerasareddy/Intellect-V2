@@ -108,3 +108,40 @@ fn t_saf_003_committed_risk_above_the_capital_blocks_every_entry() {
     observes(&mut bench);
     assert_eq!(bench.may_enter(), Ok(()));
 }
+/// ADR-0060 point 11: a long without full cover above the critical limit of
+/// `unprotected_exposure_seconds_over_budget` makes the platform DEGRADED in its exposure, with
+/// `PROTECTION_STATE_UNKNOWN`, and the block ends with the cover. The refusal of the entry on that
+/// contract is scenario 92's.
+#[test]
+fn t_saf_003_a_long_without_full_cover_too_long_degrades_its_exposure() {
+    let mut bench = Bench::new();
+    bench.is_modest();
+    bench.filled(CALL);
+    // The command of the sell that protects the fill is lost.
+    let record = bench.core.waiting.pop_back().unwrap().record;
+    bench.core.waiting.clear();
+    let is_net =
+        |it: &String| it.starts_with("EXPOSURE ") && it.ends_with(" PROTECTION_STATE_UNKNOWN");
+    bench.goes_on(20);
+    observes(&mut bench);
+    assert!(!blocks(&bench).iter().any(is_net), "{:?}", blocks(&bench));
+    bench.goes_on(10);
+    observes(&mut bench);
+    assert_eq!(
+        blocks(&bench).iter().filter(|it| is_net(it)).count(),
+        1,
+        "{:?}",
+        blocks(&bench)
+    );
+    let safety = to_value(bench.modes.safety()).unwrap();
+    assert_eq!(safety["state"], "DEGRADED");
+    let step = bench
+        .core
+        .step(&simulated("RUN1"), What::Release(record), None)
+        .unwrap();
+    assert_eq!(step.refused, None);
+    bench.core.keep(step, None);
+    bench.goes_on(5);
+    observes(&mut bench);
+    assert!(!blocks(&bench).iter().any(is_net), "{:?}", blocks(&bench));
+}

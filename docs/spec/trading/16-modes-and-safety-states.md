@@ -201,6 +201,8 @@ wealth plan's block as stated above; outside the scope a DEGRADED platform behav
 | Cancel of a sell the engine sent that is above the long, in an exit or outside one, or that came back after its end (13 §1) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | The owner's flatten and limit exit, under every policy (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | The cancel of the owner's buy that closes a short (13 §5c, ADR-0053) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| The owner takes a position over, USER_MANAGED (13 §6, ADR-0060) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| Every other policy of a position, a hand-back included; the assignment of a sale or of an outcome at expiry (`positions.assign_execution`); the owner's word on an unclear order (`orders.owner_resolution`) (ADR-0060) | Allowed | Allowed | Allowed. While the journal cannot commit, the answer says 'not confirmed': it counts at once, and a restart before the Resume forgets it |
 | Config apply | Allowed | Allowed | Refused, except turning Dry Run ON |
 | Studio: apply and resume (ADR-0057) | Allowed | Allowed | Refused, `HALTED_RESUME_REQUIRED` |
 | Every other Studio command but the live approval (ADR-0057) | Allowed | Allowed | Allowed. While the journal cannot commit, the answer to a pause, an archive or the withdrawal of a live approval says "not confirmed": it counts at once, and a restart before the Resume forgets it |

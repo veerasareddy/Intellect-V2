@@ -93,6 +93,19 @@ impl Account {
             .map(|stretch| &stretch.found)
     }
 
+    /// Each exposure whose position has had no full cover for longer than the critical limit, once,
+    /// with why nothing new is bought in it (16 §7, ADR-0060).
+    pub fn uncovered(&self) -> Vec<(ExposureKey, Reason)> {
+        let mut all: Vec<(ExposureKey, Reason)> = Vec::new();
+        for stretch in self.net.stretches.values().filter(|it| it.is_critical()) {
+            let exposure = &stretch.found.allocation.exposure;
+            let is_new = all.iter().all(|(key, _)| key != exposure);
+            if let Some(reason) = self.net.blocks(exposure).filter(|_| is_new) {
+                all.push((exposure.clone(), reason));
+            }
+        }
+        all
+    }
     /// For how long a position of it has had no full cover, the longest of them (20).
     pub fn longest_without_cover(&self) -> Duration {
         let stretches = self.net.stretches.values();
