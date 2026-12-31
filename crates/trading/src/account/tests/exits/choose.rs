@@ -124,6 +124,12 @@ impl Chooser {
             Self::Script(script) => script.allowed[rare as usize],
         }
     }
+    /// It happens no more in this search: the model of the record has one of it.
+    pub(super) const fn spends(&mut self, rare: Rare) {
+        if let Self::Script(script) = self {
+            script.allowed[rare as usize] = false;
+        }
+    }
 }
 
 impl Script {

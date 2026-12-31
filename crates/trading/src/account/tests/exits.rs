@@ -741,6 +741,7 @@ impl Run {
                 if self.at_broker[place].left() == 0 || self.fault(Rare::CancelRefused, 15) {
                     self.says_that(place, ReportedStatus::CancelRefused);
                 } else if self.rules.wrong_ends && self.fault(Rare::WrongEnd, 15) {
+                    self.rng.spends(Rare::WrongEnd);
                     self.says_that(place, ReportedStatus::Cancelled);
                 } else {
                     self.at_broker[place].status = ReportedStatus::Cancelled;

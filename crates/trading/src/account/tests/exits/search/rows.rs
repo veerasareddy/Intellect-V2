@@ -113,14 +113,18 @@ const TRADES: Start = Start { two: true, ..ONE };
 
 /// A set as the union of `sets`, without each of `out`.
 fn of(sets: &[&[Rare]], out: &[&[Rare]]) -> [bool; RARE] {
-    let mut rare = [false; RARE];
-    for it in sets.iter().copied().flatten() {
-        rare[*it as usize] = true;
+    and([false; RARE], sets, out)
+}
+
+/// `set` with each of `add`, and then without each of `out`.
+fn and(mut set: [bool; RARE], add: &[&[Rare]], out: &[&[Rare]]) -> [bool; RARE] {
+    for it in add.iter().copied().flatten() {
+        set[*it as usize] = true;
     }
     for it in out.iter().copied().flatten() {
-        rare[*it as usize] = false;
+        set[*it as usize] = false;
     }
-    rare
+    set
 }
 
 const fn cut(start: Start, rare: [bool; RARE], cut: usize) -> Row {
@@ -141,16 +145,17 @@ const fn whole(start: Start, rare: [bool; RARE]) -> Row {
 
 /// The row of the record with this number.
 pub(super) fn row(no: u32) -> Row {
-    let s = |add: &[&[Rare]], out: &[&[Rare]]| {
-        let mut out = out.to_vec();
-        out.push(S_OUT);
-        of(&[&[BASE], add].concat(), &out)
-    };
-    let n = |add: &[&[Rare]], out: &[&[Rare]]| s(add, &[&[N_OUT], out].concat());
-    let b = |add: &[&[Rare]], out: &[&[Rare]]| n(add, &[&[B_OUT], out].concat());
-    let h =
-        |add: &[&[Rare]], out: &[&[Rare]]| of(&[&[BASE], add].concat(), &[&[H_OUT], out].concat());
-    let t = |add: &[&[Rare]], out: &[&[Rare]]| n(add, &[&[T_OUT], out].concat());
+    // What a row adds comes after what its set leaves out.
+    let set_s = of(&[BASE], &[S_OUT]);
+    let set_n = and(set_s, &[], &[N_OUT]);
+    let set_b = and(set_n, &[], &[B_OUT]);
+    let set_h = of(&[BASE], &[H_OUT]);
+    let set_t = and(set_n, &[], &[T_OUT]);
+    let s = |add: &[&[Rare]], out: &[&[Rare]]| and(set_s, add, out);
+    let n = |add: &[&[Rare]], out: &[&[Rare]]| and(set_n, add, out);
+    let b = |add: &[&[Rare]], out: &[&[Rare]]| and(set_b, add, out);
+    let h = |add: &[&[Rare]], out: &[&[Rare]]| and(set_h, add, out);
+    let t = |add: &[&[Rare]], out: &[&[Rare]]| and(set_t, add, out);
     let p = |add: &[&[Rare]], out: &[&[Rare]]| of(&[&[P], add].concat(), out);
     let f = |add: &[&[Rare]], out: &[&[Rare]]| of(&[&[F], add].concat(), out);
     let with = |start: Start, rare: [bool; RARE]| Start {
@@ -469,4 +474,81 @@ searches! {
     search_71_two_sales_at_the_broker: 71,
     search_72_a_sale_and_rejections: 72,
     search_73_an_order_after_its_end_and_rejections: 73,
+}
+
+/// What each row of the record names beyond the set it starts from, or what its set is named for.
+#[test]
+fn each_row_has_what_the_record_names() {
+    let journal = [Journal, NoRecord, Resume];
+    let named: &[(u32, &[Rare])] = &[
+        (2, &[Policy, Acknowledge]),
+        (3, &[Policy]),
+        (4, &[Unlisted]),
+        (5, &journal),
+        (6, &[Journal, NoRecord, Resume, Limit, NewPrice, Policy]),
+        (7, &[Journal, NoRecord, Resume, Sale]),
+        (8, &[Journal, NoRecord, Resume, Rests]),
+        (13, &[Sale]),
+        (14, &[Rests]),
+        (15, &[Rests, Stop]),
+        (16, &[Rests, Recheck, Hold, Flatten, Limit]),
+        (17, &[Recheck, Hold]),
+        (18, &[WrongEnd]),
+        (19, &[WrongEnd, Restart]),
+        (20, &[Stop, Window]),
+        (21, &[Stop, OwnerCancel]),
+        (22, &[Sale, Stop]),
+        (23, &[Rests, Stop]),
+        (24, &[Journal, NoRecord, Resume, Window, Close]),
+        (25, &journal),
+        (26, &[Journal, NoRecord, Resume, WrongEnd]),
+        (27, &[Sale, Recheck, Hold]),
+        (28, &[Sale, Rests, Stop]),
+        (29, &[Sale, WrongEnd, Limit]),
+        (34, &[Sale]),
+        (35, &[Sale]),
+        (36, &[Rests]),
+        (37, &[Rests]),
+        (38, &[Rests]),
+        (39, &[Recheck, Hold]),
+        (40, &[WrongEnd, Restart, Lost, CancelRefused]),
+        (41, &[WrongEnd, Restart, Policy]),
+        (42, &[WrongEnd]),
+        (43, &[Flatten, Limit, OwnerCancel]),
+        (44, &[WrongEnd, Stop]),
+        (45, &[Restart, Lost, VenueCancel, CancelRefused]),
+        (46, &[Sale]),
+        (47, &[Rests]),
+        (49, &[Recheck, Hold]),
+        (50, &[WrongEnd]),
+        (51, &[Sale, Restart]),
+        (52, &[WrongEnd]),
+        (53, &[Restart, Lost, VenueCancel, CancelRefused]),
+        (54, &[Sale, Restart]),
+        (55, &[Rests]),
+        (56, &[Recheck, Hold]),
+        (57, &[WrongEnd]),
+        (58, &[Restart]),
+        (59, &[Restart]),
+        (60, &[WrongEnd]),
+        (61, &journal),
+        (62, &[Sale, Restart, Flatten, OwnerCancel]),
+        (63, &[Rests]),
+        (64, &[Policy, Flatten, Limit, OwnerCancel]),
+        (65, &[Sale, Policy, Flatten, Limit, OwnerCancel]),
+        (66, &[WrongEnd]),
+        (67, &[Restart, Flatten, OwnerCancel, Emergency]),
+        (68, &[Emergency, CancelRefused, Lost]),
+        (69, &[Connection, Emergency]),
+        (70, &[CancelRefused, Emergency]),
+        (71, &[Sale, Stop, Flatten, Limit, Restart, OwnerCancel]),
+        (72, &[Sale, Rejected, Stop, Flatten]),
+        (73, &[WrongEnd, Rejected, Stop]),
+    ];
+    for (no, named) in named {
+        let rare = row(*no).rare;
+        for it in *named {
+            assert!(rare[*it as usize], "search {no} has no {it:?}");
+        }
+    }
 }

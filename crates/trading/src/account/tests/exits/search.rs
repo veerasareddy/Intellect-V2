@@ -12,7 +12,8 @@
 //! The model of the record has no time, and the account has. Timers are moves here: time passes
 //! by one of the waits of a run. The state of a search holds no id and no time, so two states that
 //! differ only in when a wait began are one (as in `orders/search.rs`). What a row has can happen
-//! as often as it can, so the state holds no count of it either.
+//! as often as it can, so the state holds no count of it either. Only a false end of an order
+//! happens once, as in the model of the record, and the state holds whether it has.
 use super::super::ladder::in_short;
 use super::super::shield::day;
 use super::choose::{RARE, Rare, Script};
@@ -530,6 +531,7 @@ impl Run {
             self.is_calm,
             self.refusals_in_a_row(),
         ));
+        text.push_str(&format!(" {}", self.rng.uses(Rare::WrongEnd)));
     }
     fn trade_in(&self, trade_id: TradeId, text: &mut String) {
         let account = &self.desk.account;
@@ -822,4 +824,47 @@ impl Drop for Trail<'_> {
             eprintln!("the way there: {steps:?}");
         }
     }
+}
+
+/// The model of the record has "one false end of an order" ("What the model leaves out"), so the
+/// orders that work at the broker after the engine took them as ended never grow with the owner's
+/// orders that repeat: at most one in every state.
+#[test]
+fn a_search_has_one_false_end_of_an_order() {
+    let mut rare = [false; RARE];
+    for it in [Rare::WrongEnd, Rare::Flatten, Rare::OwnerCancel] {
+        rare[it as usize] = true;
+    }
+    let start = Start {
+        held: 1,
+        further: 0,
+        two: false,
+        manual: false,
+        in_place: false,
+        orders: true,
+        holds: false,
+    };
+    let row = Row {
+        start,
+        rare,
+        cut: None,
+    };
+    let mut most = 0;
+    let found = search(&row, &mut |node| {
+        let after_its_end = node.desk.account.orders.all().filter(|order| {
+            let order_id = Some(order.created().order_id);
+            let works = node
+                .at_broker
+                .iter()
+                .any(|it| it.order_id == order_id && it.left() > 0);
+            works && matches!(order.state(), OrderState::Cancelled)
+        });
+        most = most.max(after_its_end.count());
+        most <= 1
+    });
+    assert!(
+        found.is_complete,
+        "{} states, {most} after their end",
+        found.states
+    );
 }
