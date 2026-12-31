@@ -1,4 +1,4 @@
-]633;E;sed -n '1,1118p' desktop/src/lifecycle.rs;c9a19a93-a2c4-4bce-9523-f1eb6a2c62ac]633;C//! The life of the app: once it holds the data directory the window opens, and the engine starts
+//! The life of the app: once it holds the data directory the window opens, and the engine starts
 //! beside it and runs on when the window is closed (REQ-REL-004), until the engine's planned stop is
 //! over. Quit in each of its forms leads to that stop through the page (`quit`). A second start
 //! raises the window of the first (REQ-REL-016).
