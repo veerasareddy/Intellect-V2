@@ -43,8 +43,26 @@ pub struct SystemStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sessions: Option<MarketSessions>,
+    // True from a Quit that was asked before the data was `READY`: it follows the end of the check, and the
+    // start page says so (19 §4, ADR-0056). It is left out otherwise, and always once the data is `READY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quit_waits: Option<bool>,
 }
 
+impl SystemStatus {
+    /// Nothing but the state of the data: every other field is left out until it is known.
+    pub fn new(data_state: DataState) -> Self {
+        Self {
+            data_state,
+            owner: None,
+            alerts_waiting: None,
+            session: None,
+            sessions: None,
+            quit_waits: None,
+        }
+    }
+}
 /// What a locked page has to know of a session, to show its banner and "Leave" (33 §5, point 4).
 #[derive(Debug, Serialize, TS)]
 pub struct PlayedSession {
@@ -160,11 +178,9 @@ mod tests {
                 earlier_install: false,
             };
             let status = SystemStatus {
-                data_state,
                 owner: Some(owner),
                 alerts_waiting: Some(2),
-                session: None,
-                sessions: None,
+                ..SystemStatus::new(data_state)
             };
             to_value(status).unwrap()
         };
@@ -196,16 +212,16 @@ mod tests {
             json!({"data_state": "READY", "owner": owner, "alerts_waiting": 2})
         );
         // Absent, and never `null`, while the data is checked.
-        let checking = SystemStatus {
-            data_state: DataState::Checking,
-            owner: None,
-            alerts_waiting: None,
-            session: None,
-            sessions: None,
-        };
+        let mut checking = SystemStatus::new(DataState::Checking);
         assert_eq!(
             to_string(&checking).unwrap(),
             r#"{"data_state":"CHECKING"}"#
+        );
+        // A Quit that waits for the end of the check is the one more word (ADR-0056).
+        checking.quit_waits = Some(true);
+        assert_eq!(
+            to_string(&checking).unwrap(),
+            r#"{"data_state":"CHECKING","quit_waits":true}"#
         );
         let played = PlayedSession {
             session: "sample-day".to_owned(),
@@ -220,7 +236,7 @@ mod tests {
             SystemStatus::decl(cfg),
             "type SystemStatus = \
              { data_state: DataState, owner?: OwnerStatus, alerts_waiting?: number, \
-             session?: PlayedSession, sessions?: MarketSessions, };"
+             session?: PlayedSession, sessions?: MarketSessions, quit_waits?: boolean, };"
         );
         assert_eq!(
             PlayedSession::decl(cfg),

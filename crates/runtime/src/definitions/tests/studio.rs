@@ -199,12 +199,12 @@ fn t_api_100_a_definition_is_shown_with_its_applied_versions_and_every_step() {
 /// REQ-STU-018: nothing hides what this build cannot read. It has its name, and why.
 #[test]
 fn what_this_build_cannot_read_is_shown_with_its_name_and_the_reason() {
-    let mut before = with_a_strategy("unread-1");
+    let mut before = with_a_strategy("unread-shown-1");
     before.rename(CALL, "My calls").unwrap();
     let good = before.body(CALL);
     let written = serde_json::to_string(&good).unwrap();
     let written = written.replace(r#""kind":"SCANNER""#, r#""kind":"SCANNER","urgent":true"#);
-    let desk = Desk::with("unread", &rewritten(&before, CALL, &written));
+    let desk = Desk::with("unread-shown", &rewritten(&before, CALL, &written));
     let (desk, all) = rows(desk);
     let [both, call, put] = [0, 1, 2].map(|place| &all[place]);
     assert_eq!(

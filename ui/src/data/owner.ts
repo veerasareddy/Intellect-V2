@@ -29,6 +29,7 @@ export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   alerts_waiting: z.exactOptional(z.number()),
   session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
   sessions: z.exactOptional(z.strictObject({ now: z.string(), instruments: z.array(instrumentSession) })),
+  quit_waits: z.exactOptional(z.boolean()),
 }))
 const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
@@ -39,6 +40,8 @@ export interface OwnerEngine {
   readonly create: (password: string, again: string) => Promise<Answer<SignedIn>>
   readonly login: (password: string) => Promise<Answer<SignedIn>>
   readonly logout: () => Promise<Answer<Accepted>>
+  /** The way back from a forgotten password: the recovery code and a new password, typed twice (21 §5). It opens no session. */
+  readonly recover: (code: string, password: string, again: string) => Promise<Answer<Accepted>>
   /** The one action that says the offered code is written down; from then on the code counts. */
   readonly confirmation: (code: string) => Confirmation
 }
@@ -73,6 +76,7 @@ export function ownerEngine(inside: () => boolean = insideApp, transport?: Trans
     create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
     login: (password) => bridge.command('session.login', { password }, signedIn).send(),
     logout: () => limited(bridge.command('session.logout', {}, ACCEPTED).send()),
+    recover: (code, password, again) => bridge.command('owner.recover', { recovery_code: code, password, password_again: again }, ACCEPTED).send(),
     confirmation: (code) => {
       const action = bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED)
       return { send: (late) => limited(action.send(), late) }

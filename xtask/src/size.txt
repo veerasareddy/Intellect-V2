@@ -3,7 +3,7 @@ crates/api/src/ops/mod.rs 807
 crates/api/src/read/events.rs::facts_of 87
 crates/api/src/read/events.rs::of_order 86
 crates/api/src/read/trades.rs 671
-crates/api/src/read/trades/held.rs 571
+crates/api/src/read/trades/held.rs 569
 crates/api/src/types/market.rs 618
 crates/api/src/types/studio.rs 1149
 crates/api/src/types/studio.rs::declarations 118
@@ -16,8 +16,8 @@ crates/runtime/src/config_authority/stored.rs::bring_over 84
 crates/runtime/src/definitions.rs 1104
 crates/runtime/src/definitions/back.rs::one_back 100
 crates/runtime/src/definitions/check.rs 709
-crates/runtime/src/engine.rs 1707
-crates/runtime/src/engine.rs::answer 329
+crates/runtime/src/engine.rs 1703
+crates/runtime/src/engine.rs::answer 326
 crates/runtime/src/market_loop.rs 718
 crates/runtime/src/measure.rs 900
 crates/runtime/src/mode_controller.rs 575

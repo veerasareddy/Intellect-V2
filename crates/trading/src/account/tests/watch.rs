@@ -302,10 +302,9 @@ fn t_fsm_312_a_message_from_before_the_end_of_a_watch_brings_nothing_back() {
     }
 }
 
-/// The list gives a lost order its name. Its watch ends with the answer to the question for the
-/// order itself, and with nothing else.
-#[test]
-fn t_fsm_162_a_list_that_shows_the_end_of_the_order_does_not_end_its_watch() {
+/// A lost order under a watch, to which the list has given its name H2. That list found it by the
+/// comparison, so its end does not end the watch.
+fn named_by_the_list() -> (Desk, OrderId, OrderReport) {
     let (mut desk, order_id) = lost_entry();
     resolves(&mut desk, order_id);
     let ended = OrderReport {
@@ -315,20 +314,39 @@ fn t_fsm_162_a_list_that_shows_the_end_of_the_order_does_not_end_its_watch() {
     let step = desk.step(listed(vec![ended.clone()]));
     assert_eq!(desk.state(order_id), OrderState::OffPlatformResolved);
     assert_eq!(desk.sums(order_id), (0, 10, 240));
-    let is_it = |query: &VenueQuery| {
-        let VenueQuery::Order { order, .. } = query else {
-            return false;
-        };
-        order.host_ids == [native("H2")]
-    };
-    assert!(step.queries.iter().any(is_it));
-    let answer_to = Some(NO);
-    let answer = OrderReport {
-        order_id: Some(order_id),
-        answer_to,
-        ..ended
-    };
-    desk.step(told(answer));
+    let by_id = |query: &VenueQuery| matches!(query, VenueQuery::Order { .. });
+    assert!(!step.queries.iter().any(by_id));
+    (desk, order_id, ended)
+}
+/// Without a lookup by id the order sync is the lookup of T-FSM-162 (ADR-0061): the list that
+/// shows the order itself by its id, ended, with every execution in the ledger ends the watch.
+#[test]
+fn t_fsm_162_without_a_lookup_by_id_the_list_that_shows_the_end_ends_the_watch() {
+    let (mut desk, order_id, ended) = named_by_the_list();
+    let step = desk.wait(ACK_TIMEOUT);
+    assert!(step.queries.contains(&super::hold::every_order()));
+    desk.step(listed(vec![ended]));
     assert_eq!(desk.state(order_id), OrderState::Cancelled);
     assert_eq!(desk.sums(order_id), (0, 0, 0));
+}
+/// The same list with another count keeps the watch and the quarantine.
+fn keeps_the_watch(filled: Option<Qty>) -> Step {
+    let (mut desk, order_id, ended) = named_by_the_list();
+    desk.wait(ACK_TIMEOUT);
+    let step = desk.step(listed(vec![OrderReport { filled, ..ended }]));
+    assert_eq!(desk.state(order_id), OrderState::OffPlatformResolved);
+    assert_eq!(desk.sums(order_id), (0, 10, 240));
+    step
+}
+/// The venue counts 4 filled, and the ledger has none of them: the history is asked for them.
+#[test]
+fn t_fsm_162_a_list_whose_executions_are_not_in_the_ledger_keeps_the_watch() {
+    let step = keeps_the_watch(Some(Qty::new(4)));
+    let is_history = |query: &VenueQuery| matches!(query, VenueQuery::Executions { .. });
+    assert!(step.queries.iter().any(is_history));
+}
+/// Without a filled quantity nothing shows that the ledger has every execution.
+#[test]
+fn t_fsm_162_a_list_without_the_filled_quantity_keeps_the_watch() {
+    keeps_the_watch(None);
 }

@@ -1270,6 +1270,27 @@ fn a_call_without_an_answer_is_rejected_with_its_reason() {
     }
 }
 
+/// Quit where no engine runs ends the process at once, and the page still gets the reason (ADR-0044, R12).
+#[test]
+fn where_the_engine_did_not_start_a_shutdown_ends_the_app() {
+    let clock = Arc::new(ByHand::default());
+    let (bridge, ended) = (
+        Bridge::unavailable("why".to_owned(), clock),
+        Arc::new(AtomicU32::new(0)),
+    );
+    let count = Arc::clone(&ended);
+    bridge.ends_with(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let page = Page::new(bridge);
+    for (command, _) in commands() {
+        let before = ended.load(Ordering::SeqCst);
+        let body = json!({"request": good(command)});
+        assert_eq!(page.invoke(command, body), Err(START_FAILED.to_owned()));
+        let ends = u32::from(command == "system_shutdown");
+        assert_eq!(ended.load(Ordering::SeqCst) - before, ends, "{command}");
+    }
+}
 /// What tells a failed start from every other rejection, which is a text.
 const START_FAILED: &str = r#"{"start_failed":"why"}"#;
 

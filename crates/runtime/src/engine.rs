@@ -50,7 +50,6 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::read::events::journal_event;
-use api::read::overview::no_venue_linked;
 use api::read::trades::TradesError;
 use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
@@ -95,7 +94,7 @@ pub use intellect_core::id::RandomIds;
 pub use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs};
 pub use starting::Starting;
 pub use storage::instance::{InstanceError, InstanceLock, RaiseAnswer, wait_for_answer};
-pub use storage::paths::DataDir;
+pub use storage::paths::{DataDir, PathsError};
 
 /// How many requests can wait for the core. A caller waits for room when there is none.
 const REQUESTS: usize = 64;
@@ -454,10 +453,7 @@ impl Engine {
                 let NoFields {} = read_request(request)?;
                 return written(&self.dashboard()?);
             }
-            Some("venues.list") => {
-                let NoFields {} = read_request(request)?;
-                return written(&no_venue_linked());
-            }
+            Some("venues.list") => return self.of_trades(request, Trades::venues),
             Some("risk.settings") => return self.of_trades(request, Trades::risk_settings),
             Some("stats.single") => return self.of_trades(request, Trades::statistics),
             Some("portfolio.growth") => return self.of_trades(request, Trades::growth),
@@ -1589,11 +1585,11 @@ impl Core {
     /// The engine runs only when the check of the data has ended well, so they are ready.
     fn status(&self, session: Option<PlayedSession>) -> SystemStatus {
         SystemStatus {
-            data_state: DataState::Ready,
             owner: Some(self.owner),
             alerts_waiting: self.notify.waiting(),
             session,
             sessions: Some(self.modes.sessions()),
+            ..SystemStatus::new(DataState::Ready)
         }
     }
 

@@ -15,7 +15,7 @@ use in_force::put_in_force;
 use intellect_core::event::EventType;
 use intellect_core::id::{PayloadHash, SeededIds};
 use intellect_core::reason::ReasonCode;
-use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
 use runtime::engine::{DataDir, Engine, InstanceLock, Starting, SubscriberId, Subscription};
 use runtime::player::Restart;
@@ -73,6 +73,11 @@ enum Before {
     Loaded,
     /// The same as `Loaded`, with a capital that reaches one contract (M1-44).
     LoadedForATrade,
+    /// The day plays and has come to `HOLDS`, with a capital for orders by hand beside the trade.
+    Holding,
+    /// The same two seconds later. The owner has ordered this quantity at this limit, and each answer
+    /// of the venue has left so many records.
+    Ordered(&'static str, &'static str, &'static [usize]),
     /// The owner exists as above, and the last LOAD did not load its session.
     NotLoaded,
     /// As `SignedOut`, and the scanners and the strategy of SPX are ACTIVE. This test wrote the records
@@ -221,17 +226,32 @@ const DASHBOARD: [&str; 8] = [
     STATUS,
     r#"{"op":"stats.single","request":{"book":"DRY","days":1}}"#,
 ];
-/// What the Options page asks of SPX when it is opened, and the topic it lets go when it is left.
-const OPTIONS_OF_SPX: [&str; 3] = [
-    r#"{"op":"market.intelligence","request":{"symbol":"SPX"}}"#,
-    r#"{"op":"subscribe","topics":["quotes:SPX"]}"#,
-    r#"{"op":"unsubscribe","topics":["quotes:SPX"]}"#,
-];
 /// What the top bar asks of the safety state when the pages open. It follows the topic from then on.
 const SAFETY: [&str; 2] = [
     r#"{"op":"subscribe","topics":["safety"]}"#,
     r#"{"op":"unsubscribe","topics":["safety"]}"#,
 ];
+/// What the Positions page and the top bar follow. The page has each list whole after a command
+/// (`Recorder::comes_to`), so the recorder lets the topics go at once.
+const POSITIONS_TOPICS: [&str; 10] = [
+    r#"{"op":"subscribe","topics":["mode"]}"#,
+    r#"{"op":"unsubscribe","topics":["mode"]}"#,
+    SAFETY[0],
+    SAFETY[1],
+    r#"{"op":"subscribe","topics":["system"]}"#,
+    r#"{"op":"unsubscribe","topics":["system"]}"#,
+    r#"{"op":"subscribe","topics":["positions"]}"#,
+    r#"{"op":"unsubscribe","topics":["positions"]}"#,
+    r#"{"op":"subscribe","topics":["orders"]}"#,
+    r#"{"op":"unsubscribe","topics":["orders"]}"#,
+];
+
+/// What that page asks every few seconds, so an answer stands after each command.
+const POSITIONS_READS: [&str; 3] = [STATUS, PORTFOLIO[4], FIGURES_OF_THE_DAY[1]];
+
+/// 11:50:58. The trade holds its contract since 11:45:57, and the ask is 4.90 for 12 contracts.
+const HOLDS: i64 = at_ns(11, 50, 58);
+
 const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
 const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
 const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
@@ -255,6 +275,8 @@ const TO_AN_OPEN_MARKET_NS: i64 = 39 * 3_600 * 1_000_000_000;
 /// From `NOW` to 20:00 in New York on that Friday: no market opens before Monday.
 const TO_A_QUIET_EVENING_NS: i64 = 49 * 3_600 * 1_000_000_000;
 
+const SECOND: i64 = 1_000_000_000;
+
 /// The day begins at 09:29:00 in New York.
 const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
     ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
@@ -264,7 +286,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 31] = [
+const RECORDINGS: [(&str, Before, Script); 36] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -341,6 +363,7 @@ const RECORDINGS: [(&str, Before, Script); 31] = [
     ("trade-story.json", Before::LoadedForATrade, |engine| {
         engine.trades_once();
         engine.tells_the_story();
+        engine.send(STORY_TOPICS[1]);
     }),
     // The same day, and the Dashboard is opened after the trade.
     // The top bar's safety state is the engine's, so that it and the Dashboard tell of one engine.
@@ -349,9 +372,11 @@ const RECORDINGS: [(&str, Before, Script); 31] = [
         engine.send_all(&SAFETY);
         engine.plays_the_trade();
         engine.send_all(&DASHBOARD);
-        // A trade of Recent trades opens its story, and Option history opens Options on SPX.
         engine.tells_the_story();
-        engine.send_all(&OPTIONS_OF_SPX);
+        engine.send(STORY_TOPICS[1]);
+        // The Options page, which the option history opens: its figures and the price of SPX.
+        engine.send(MARKET[8]);
+        engine.send_all(&PRICE_TOPICS[2..4]);
     }),
     // The same day with a capital that reaches no contract: two reasons and no trade.
     ("trade-story-no-trade.json", Before::Loaded, |engine| {
@@ -377,6 +402,68 @@ const RECORDINGS: [(&str, Before, Script); 31] = [
         engine.send_all(&FIGURES_OF_THE_DAY);
         engine.send(TRADES);
         engine.send_all(&PORTFOLIO);
+    }),
+    // An order by hand asks for more contracts than the ask has, so the rest works on.
+    (
+        "positions-partial-fill.json",
+        Before::Ordered("20", "4.90", &[11, 2]),
+        |engine| {
+            engine.opens_positions();
+        },
+    ),
+    // An entry below the market works without a position. The simulator changes no order that works,
+    // so the change is refused, and the order is cancelled.
+    (
+        "positions-entry.json",
+        Before::Ordered("1", "4.50", &[1]),
+        |engine| {
+            engine.opens_positions();
+            let orders: Value = serde_json::from_str(&engine.settled(&Topic::Orders)).unwrap();
+            let order = orders["data"]["orders"][0]["order_id"].clone();
+            engine.reads_positions(&order);
+            let change = format!(r#"{{"order_id":{order},"limit_px":"4.4","qty":"1"}}"#);
+            engine.command("orders.modify", &change);
+            engine.reads_positions(&order);
+            let cancel = format!(r#"{{"order_id":{order}}}"#);
+            engine.command("orders.cancel", &cancel);
+            engine.comes_to(1, &[3], HOLDS + 3 * SECOND);
+            engine.reads_positions(&order);
+        },
+    ),
+    // The sale is on its way first, and ten seconds later it is done.
+    ("positions-flatten.json", Before::Holding, |engine| {
+        let trade = engine.opens_positions();
+        engine.command("positions.flatten", &format!(r#"{{"trade_id":{trade}}}"#));
+        engine.comes_to(3, &[], HOLDS);
+        engine.comes_to(3, &[5, 9, 4], HOLDS + 10 * SECOND);
+        engine.send_all(&POSITIONS_READS);
+    }),
+    // Two positions, sold with one command.
+    (
+        "positions-flatten-all.json",
+        Before::Ordered("1", "4.90", &[12, 2]),
+        |engine| {
+            engine.opens_positions();
+            engine.command("positions.flatten_all", "{}");
+            engine.comes_to(6, &[10, 17, 8], HOLDS + 10 * SECOND);
+            engine.send_all(&POSITIONS_READS);
+        },
+    ),
+    // The owner takes the position over, gives it back and sells it at a price of their own.
+    ("positions-manage.json", Before::Holding, |engine| {
+        let trade = engine.opens_positions();
+        let takes = r#""policy":"USER_MANAGED","target_on":true"#;
+        let gives = r#""policy":"SYSTEM_MANAGED""#;
+        for (at, policy) in [(1, takes), (2, gives)] {
+            let body = format!(r#"{{"trade_id":{trade},{policy}}}"#);
+            engine.command("positions.set_policy", &body);
+            engine.comes_to(1, &[], HOLDS + at * SECOND);
+            engine.send_all(&POSITIONS_READS);
+        }
+        let exit = format!(r#"{{"trade_id":{trade},"price":{{"limit_px":"6.1"}}}}"#);
+        engine.command("positions.limit_exit", &exit);
+        engine.comes_to(3, &[5, 1], HOLDS + 3 * SECOND);
+        engine.send_all(&POSITIONS_READS);
     }),
     // The normal start after a LOAD that could not be loaded.
     ("player-not-loaded.json", Before::NotLoaded, |engine| {
@@ -859,6 +946,79 @@ impl Recorder {
         }
     }
 
+    /// Signs in on the Positions page. Gives the id of the trade that is held.
+    fn opens_positions(&mut self) -> Value {
+        self.sign_in();
+        self.send_all(&POSITIONS_TOPICS);
+        self.send_all(&POSITIONS_READS);
+        let held = self.unrecorded(r#"{"op":"positions.list","request":{}}"#);
+        held["positions"][0]["trade_id"].clone()
+    }
+
+    fn reads_positions(&mut self, order: &Value) {
+        self.send_all(&POSITIONS_READS);
+        self.asks("orders.trace", "order_id", order);
+    }
+
+    /// An order from the ticket: the check, and the order with its token. Gives the id of the order.
+    fn buys(&mut self, qty: &str, limit: &str) -> Value {
+        let ticket = format!(
+            concat!(
+                r#""account":"sim:paper:RUN1","contract":"SPXW:SPX:20270310:6015:C","side":"BUY","#,
+                r#""qty":"{}","type":"LMT","limit_px":"{}","target":{{"enabled":true,"pct":"0.25"}}"#,
+            ),
+            qty, limit
+        );
+        let check = self.command("orders.preflight", &format!("{{{ticket}}}"));
+        assert_eq!(check["can_submit"], true, "{check}");
+        self.send_all(&POSITIONS_READS);
+        let token = &check["token"];
+        let order = format!(r#"{{{ticket},"preflight_token":{token}}}"#);
+        let placed = self.command("orders.place", &order);
+        placed["order_id"].clone()
+    }
+
+    /// Waits until the last line holds the records that a command leaves at once, some of which can be
+    /// there with its answer. Then it plays the day to each answer of the venue, `ANSWERED` apart,
+    /// which brings so many records, and on to this moment. It adds them with both lists as they are
+    /// then. An event has the time of the day when it is told, so the day stops at each answer. The
+    /// lists come whole: how many changes there are between two moments depends on which commits
+    /// fall together, another number in every run.
+    fn comes_to(&mut self, at_once: usize, answers: &[usize], ns: i64) {
+        self.awaited(&Topic::Events, at_once);
+        let from = self.clock.mono_ns().0;
+        for (answer, count) in (1..).zip(answers) {
+            self.told(from + answer * ANSWERED, *count);
+        }
+        self.told(ns, 0);
+        for message in mem::take(&mut self.told) {
+            self.adds(&message);
+        }
+        for topic in [Topic::Positions, Topic::Orders] {
+            let list = self.settled(&topic);
+            self.adds(&list);
+        }
+    }
+
+    /// The state of a topic once the last commit is in it: two looks see the same.
+    fn settled(&self, topic: &Topic) -> String {
+        let look = || {
+            let open = self.engine.subscribe(topic.clone()).unwrap();
+            self.engine.unsubscribe(open.id).unwrap();
+            open.messages.try_iter().next()
+        };
+        let mut before = look();
+        for _ in 0..1_000 {
+            thread::sleep(Duration::from_millis(20));
+            let now = look();
+            if let Some(state) = now.clone().filter(|_| now == before) {
+                return state;
+            }
+            before = now;
+        }
+        panic!("{topic} never stands still");
+    }
+
     fn asks(&mut self, op: &str, field: &str, id: &Value) {
         self.send(&format!(r#"{{"op":"{op}","request":{{"{field}":{id}}}}}"#));
     }
@@ -1030,16 +1190,20 @@ impl Recorder {
     /// Waits until the last line holds this many messages of a topic: one that is told after a
     /// commit can come behind the answer.
     fn awaited(&mut self, topic: &Topic, count: usize) {
-        let mut last = self.exchanges.pop().unwrap();
         let named = format!(r#""topic":"{topic}""#);
-        while last.matches(&named).count() < count {
+        while self.exchanges.last().unwrap().matches(&named).count() < count {
             let open = &self.subscriptions[topic].messages;
             let message = open.recv_timeout(Duration::from_secs(10)).unwrap();
-            let held = last.strip_suffix("]}").unwrap();
-            let comma = if held.ends_with('[') { "" } else { ",\n  " };
-            last = format!("{held}{comma}{message}]}}");
+            self.adds(&message);
         }
-        self.exchanges.push(last);
+    }
+
+    /// Adds a message to the last line.
+    fn adds(&mut self, message: &str) {
+        let last = self.exchanges.pop().unwrap();
+        let held = last.strip_suffix("]}").unwrap();
+        let comma = if held.ends_with('[') { "" } else { ",\n  " };
+        self.exchanges.push(format!("{held}{comma}{message}]}}"));
     }
 
     fn subscriber(&self, topic: &Topic) -> SubscriberId {
@@ -1048,10 +1212,18 @@ impl Recorder {
 }
 
 /// The text of every file, by its name, and every recovery code that was given out while they
-/// were recorded. Each file has an engine of its own, so they are recorded side by side.
+/// were recorded. Each file has an engine of its own, so they are recorded side by side, but no
+/// more at once than the machine has cores: a starved engine misses the planned stop's `NO_ANSWER`
+/// and its session is not loaded.
 fn recorded() -> (BTreeMap<String, String>, Vec<String>) {
-    let recordings = RECORDINGS.map(|it| thread::spawn(move || record(it)));
-    let recorded = recordings.map(|it| it.join().unwrap());
+    let width = thread::available_parallelism().map_or(1, |it| it.get());
+    let lanes = (0..width).map(|lane| {
+        let files = RECORDINGS.into_iter().skip(lane).step_by(width);
+        thread::spawn(move || files.map(record).collect::<Vec<_>>())
+    });
+    let lanes: Vec<_> = lanes.collect();
+    let recorded = lanes.into_iter().flat_map(|it| it.join().unwrap());
+    let recorded: Vec<_> = recorded.collect();
     let codes = recorded.iter().flat_map(|(_, codes)| codes.clone());
     let codes = codes.collect();
     (recorded.into_iter().map(|(file, _)| file).collect(), codes)
@@ -1097,6 +1269,7 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         let capital = match before {
             Before::Playing | Before::Loaded => Some("25000"),
             Before::LoadedForATrade => Some("50000"),
+            Before::Holding | Before::Ordered(..) => Some("200000"),
             _ => None,
         };
         if let Some(capital) = capital {
@@ -1111,6 +1284,18 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
                 recorder.command("player.control", r#"{"action":"PLAY"}"#);
             } else {
                 recorder.venue_has_answered();
+            }
+            if matches!(before, Before::Holding | Before::Ordered(..)) {
+                recorder.command("player.control", r#"{"action":"PLAY"}"#);
+                recorder.later(HOLDS);
+                recorder.has_stored(EventType::ExecutionConfirmed, 1);
+                recorder.settled(&Topic::Positions);
+            }
+            if let Before::Ordered(qty, limit, records) = before {
+                recorder.send(EVENTS);
+                recorder.buys(qty, limit);
+                recorder.comes_to(5, records, HOLDS + 2 * SECOND);
+                recorder.send(EVENTS_ENDED);
             }
         }
         if before == Before::NotLoaded {

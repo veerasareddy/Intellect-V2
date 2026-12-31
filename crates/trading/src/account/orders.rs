@@ -492,10 +492,10 @@ impl Orders {
                 {
                     found.push(order.id());
                     if matches!(by, FoundBy::Identity) {
-                        let is_answer = answer.is_some();
-                        trades.sync.hears_of(order.id(), report, is_answer);
+                        trades.sync.hears_of(order.id(), report, answer.is_some());
                     }
-                    order.hears(report, by, None, trades, turn)?;
+                    let asked = order.answer_in_the_list(answer, &by, turn);
+                    order.hears(report, by, asked, trades, turn)?;
                 }
             }
         }
@@ -1281,11 +1281,12 @@ impl Order {
     }
 
     /// Asks the venue for the order, and gives the number of the question. One that has no name
-    /// there is found by the comparison of 05 §1a alone.
+    /// there is found by the comparison of 05 §1a alone. A venue whose lookup is HISTORY_ONLY has
+    /// no lookup by id: the order sync and the history settle the order there (ADR-0061).
     fn ask(&mut self, turn: &mut Turn) -> Option<QuestionNo> {
         let identity = &self.known.created.identity;
         let named = identity.native_order_id.is_some() || identity.client_ref.is_some();
-        if !named && self.is_nameless() {
+        if (!named && self.is_nameless()) || names_in_the_answer(turn) {
             return None;
         }
         let order = self.at_venue();

@@ -1077,7 +1077,7 @@ fn t_fsm_025_a_question_for_one_order_makes_no_early_list_a_late_one() {
         ids: marked(2),
         ..report(second, ReportedStatus::Working, 0)
     };
-    assert_eq!(desk.step(told(word)).queries.len(), 1);
+    assert_eq!(desk.step(told(word)).queries, []);
     desk.step(listed(vec![]));
     assert_eq!(held_back(&desk), [true, false, false]);
 }
@@ -1177,9 +1177,11 @@ fn t_fsm_145_the_hold_stands_again_after_a_restart_until_the_comparison_has_run(
 
     found.restart();
     assert_eq!(held_back(&found), [false; 3]);
+    // The order sync settles the UNKNOWN order (ADR-0061), and the hold does not stand again.
     let asked = found.wait(ACK_TIMEOUT).queries;
-    assert!(!asked.contains(&every_order()));
+    assert!(asked.contains(&every_order()));
     assert!(matches!(found.state(order_id), OrderState::Unknown(_)));
+    assert_eq!(held_back(&found), [false; 3]);
 }
 
 /// A list as the answer to this question.
