@@ -9,6 +9,7 @@ import type {
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
   StudioChange, DecisionRow, Decisions, InstrumentQuote, Scanners, ScannersChange, Trade, Trades,
 } from '@/contract/types'
+import { ALERT_CALLS, type AlertCommands, type AlertQueries, type AlertTopics } from './alertCalls'
 import { CONFIG_CALLS, type ConfigCommands, type ConfigQueries } from './config/calls'
 import { CONTROL_CALLS, type ControlCommands, type ControlTopics } from './controlCalls'
 import { DASHBOARD_CALLS, type DashboardQueries, type DashboardTopics } from './dashboardCalls'
@@ -22,6 +23,7 @@ import { STORY_CALLS, type StoryQueries } from './storyCalls'
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
+  ...ALERT_CALLS,
   ...CONFIG_CALLS,
   ...CONTROL_CALLS,
   ...MARKET_CALLS,
@@ -46,12 +48,12 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends ConfigQueries, MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries, PositionQueries {
+interface Queries extends AlertQueries, ConfigQueries, MarketQueries, StudioQueries, StoryQueries, PortfolioQueries, DashboardQueries, PositionQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
-interface Commands extends ConfigCommands, ControlCommands, StudioCommands, PositionCommands {
+interface Commands extends AlertCommands, ConfigCommands, ControlCommands, StudioCommands, PositionCommands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'owner.recover': { body: OwnerRecover; answer: Accepted }
@@ -59,7 +61,7 @@ interface Commands extends ConfigCommands, ControlCommands, StudioCommands, Posi
   'session.logout': { body: SessionLogout; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
 }
-interface Topics extends ControlTopics, DashboardTopics, PositionTopics {
+interface Topics extends AlertTopics, ControlTopics, DashboardTopics, PositionTopics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }

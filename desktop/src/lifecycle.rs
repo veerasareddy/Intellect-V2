@@ -1,13 +1,17 @@
-//! The life of the app: once it holds the data directory the window opens, and the engine starts
-//! beside it and runs on when the window is closed (REQ-REL-004), until Quit in the tray or the
-//! system's own quit. A second start raises the window of the first (REQ-REL-016).
+]633;E;sed -n '1,1118p' desktop/src/lifecycle.rs;c9a19a93-a2c4-4bce-9523-f1eb6a2c62ac]633;C//! The life of the app: once it holds the data directory the window opens, and the engine starts
+//! beside it and runs on when the window is closed (REQ-REL-004), until the engine's planned stop is
+//! over. Quit in each of its forms leads to that stop through the page (`quit`). A second start
+//! raises the window of the first (REQ-REL-016).
 //!
 //! An engine that cannot start still gets a window: the start screen of the page shows why.
 //! A self-check is this same app, and ends with its result instead.
 
+mod alerts;
+mod quit;
 use crate::bridge::{Backend, Bridge};
 use crate::self_check::{self, Check};
 use crate::{context, dev_server, download, may_follow, restart, start_screen};
+use quit::Entry;
 use runtime::engine::{
     Clock, DataDir, Engine, InstanceError, InstanceLock, RaiseAnswer, RandomIds, Starting,
     SystemClock, wait_for_answer,
@@ -208,8 +212,22 @@ fn build(
                     .build()?;
             }
             if let Some((started, raise_request)) = starting {
-                tray(app.handle(), &title, &started)?;
-                let exit = |app: &AppHandle| app.exit(0);
+                // Where the system has no tray, the menu of the app is the way to quit.
+                if let Err(error) = tray(app.handle(), &title, &started) {
+                    tracing::warn!("the app has no tray: {error}");
+                }
+                app.set_menu(quit::menu(app.handle())?)?;
+                let menu_started = started.clone();
+                app.on_menu_event(move |app, event| {
+                    if event.id().as_ref() == quit::MENU {
+                        quit::quit(app, &menu_started, Entry::Menu);
+                    }
+                });
+                let leaving = started.clone();
+                let exit = move |app: &AppHandle| {
+                    leaving.leave();
+                    app.exit(0);
+                };
                 accompany(
                     app.handle(),
                     &raise_request,
@@ -242,12 +260,12 @@ fn accompany<R: Runtime>(
     thread::spawn(move || match (started.wait(), checked) {
         (Some(engine), Some(check)) => self_check::drive(check, app, request, engine),
         (None, Some(_)) => exit(&app),
-        _ if started.has_kept_quit() => exit(&app),
         // The start screen says why, also when the window was closed meanwhile.
         (None, None) => {
             let _ = raise(&app);
         }
         (Some(engine), None) => {
+            alerts::watch(app.clone(), engine.clone());
             // The one way in which the app ends by itself is the planned stop (08 §Platform mode).
             while !engine.stop_is_over() {
                 thread::sleep(LOOK);
@@ -375,13 +393,12 @@ struct Started(Arc<(Mutex<State>, Condvar)>);
 struct State {
     /// Without an engine when it did not start.
     ended: Option<Option<Arc<Engine>>>,
-    /// The owner has asked for the end. Before the start has ended it waits, and no Restart
-    /// follows it.
-    quit: bool,
     /// The app has begun to end.
     ending: bool,
     /// The start that answers until the engine runs; it is told of a Quit that waits.
     told: Option<Starting>,
+    /// The app ends itself: the planned stop is over. A request to exit that comes then is its own.
+    leaving: bool,
 }
 
 impl Started {
@@ -425,21 +442,20 @@ impl Started {
         matches!(self.state().ended, Some(None))
     }
 
-    /// Whether a Quit may end the app now. One that comes while the data is checked waits for the
-    /// end of that (19 §4).
-    fn may_quit(&self) -> bool {
-        let mut state = self.state();
-        state.quit = true;
-        if let Some(starting) = &state.told {
+    /// A Quit that comes while the data is checked waits for the end of that, and the start says
+    /// so to the page (19 §4).
+    fn quit_waits(&self) {
+        let state = self.state();
+        if let (None, Some(starting)) = (&state.ended, &state.told) {
             starting.quit_follows();
         }
-        state.ended.is_some()
     }
-
-    fn has_kept_quit(&self) -> bool {
-        self.state().quit
+    fn leave(&self) {
+        self.state().leaving = true;
     }
-
+    fn is_leaving(&self) -> bool {
+        self.state().leaving
+    }
     fn is_ending(&self) -> bool {
         self.state().ending
     }
@@ -481,6 +497,13 @@ fn on_event<R: Runtime>(
                 let _ = window.hide();
             }
         }
+        // The system asks the app to quit. The engine's planned stop ends it, with a code.
+        RunEvent::ExitRequested {
+            api, code: None, ..
+        } if !started.is_leaving() => {
+            api.prevent_exit();
+            quit::quit(app, started, Entry::System);
+        }
         // The icon in the Dock, or the app opened a second time, which starts no process there.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
@@ -494,8 +517,7 @@ fn on_event<R: Runtime>(
             let Some(engine) = started.wait() else {
                 return;
             };
-            // A Quit of the owner has the last word.
-            if engine.restart_asked() && !started.has_kept_quit() {
+            if engine.restart_asked() {
                 begin_again(engine.shutdown_for_restart());
             }
             if engine.shutdown().is_err() {
@@ -518,9 +540,7 @@ fn tray<R: Runtime>(app: &AppHandle<R>, title: &str, started: &Started) -> tauri
             SHOW => {
                 let _ = raise(app);
             }
-            // It asks nobody and writes no mark, so the next start counts it as a crash. M1-71 leads
-            // it through `system.shutdown`, once a page can show the question.
-            QUIT if started.may_quit() => app.exit(0),
+            QUIT => quit::quit(app, &started, Entry::Tray),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -903,10 +923,12 @@ mod tests {
         assert_eq!(source.matches("Engine::start_locked(").count(), 1);
         assert_eq!(source.matches("Engine::start(").count(), 0);
         // The tray and the watch wait for nothing of the engine.
-        let begins = "tray(app.handle(),&title,&started)?;letexit=|app:&AppHandle|app.exit(0);\
+        let begins = "app.set_menu(quit::menu(app.handle())?)?;";
+        assert!(source.contains(begins), "{source}");
+        let begins = "letexit=move|app:&AppHandle|{leaving.leave();app.exit(0);};\
                       accompany(app.handle(),&raise_request,&started,checked.clone(),raise,exit,);";
         assert!(source.contains(begins), "{source}");
-        assert!(source.contains("QUITifstarted.may_quit()=>app.exit(0),"));
+        assert!(source.contains("QUIT=>quit::quit(app,&started,Entry::Tray),"));
         let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
                     letagain=|restart|begin_again(app,&restart,data_dir.as_deref());\
                     on_event(app,event,kept.as_ref(),again);iffailed{process::exit(1);}";
@@ -951,11 +973,14 @@ mod tests {
         let (app, window) = app();
         let destroyed = Arc::new(AtomicBool::new(false));
         let by_hand = destroyed.clone();
-        run_loop(app, Some(ended(Some(engine.clone()))), move || {
+        let started = ended(Some(engine.clone()));
+        let leaving = started.clone();
+        run_loop(app, Some(started), move || {
             window.close().unwrap();
             // The mock loop takes a message a second.
             thread::sleep(Duration::from_millis(2_500));
             by_hand.store(true, Ordering::SeqCst);
+            leaving.leave();
             window.destroy().unwrap();
         });
         // The loop ends with its last window: a close that was not held back would have ended it.
@@ -1060,6 +1085,7 @@ mod tests {
         let (start, left) = (started.clone(), request.clone());
         let (send, seen) = channel();
         run_loop(app, Some(started.clone()), move || {
+            start.leave();
             window.destroy().unwrap();
             let is_ending = comes(|| start.is_ending());
             fs::write(&left, "").unwrap();
@@ -1090,36 +1116,10 @@ mod tests {
         raised.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
-    /// An update that is cut short would have to begin again at the next start (19 §4).
-    #[test]
-    fn a_quit_while_the_data_is_checked_waits_for_the_end_of_the_start() {
-        for (has_engine, quits) in [(true, true), (false, true), (true, false), (false, false)] {
-            let temp = Temp::new(&format!("quit-{has_engine}-{quits}"));
-            let engine = has_engine.then(|| engine(&temp));
-            let (app, _window) = app();
-            let (started, request) = (Started::default(), temp.0.join("raise.request"));
-            let (send, exits) = channel();
-            accompany(app.handle(), &request, &started, None, raise, move |_| {
-                send.send(()).unwrap();
-            });
-            if quits {
-                assert!(!started.may_quit());
-            }
-            assert!(exits.recv_timeout(LOOK * 2).is_err());
-            started.end(engine);
-            let limit = if quits {
-                Duration::from_secs(60)
-            } else {
-                LOOK * 5
-            };
-            assert_eq!(exits.recv_timeout(limit).is_ok(), quits);
-            assert!(started.may_quit());
-        }
-    }
-
     /// The page says that the Quit waits (19 §4, ADR-0056).
     #[test]
     fn a_quit_while_the_data_is_checked_is_told_to_the_page_until_the_data_is_ready() {
+        let (app, _window) = app();
         let started = Started::default();
         let starting = started.tells(Starting::default());
         let status = || {
@@ -1127,7 +1127,10 @@ mod tests {
             serde_json::from_str::<Value>(&starting.dispatch(request).unwrap()).unwrap()
         };
         assert_eq!(status(), json!({"data_state": "CHECKING"}));
-        assert!(!started.may_quit());
+        assert_eq!(
+            quit::ask(app.handle(), &started, Entry::Tray),
+            quit::Asked::Pages(1)
+        );
         assert_eq!(
             status(),
             json!({"data_state": "CHECKING", "quit_waits": true})
@@ -1165,11 +1168,13 @@ mod tests {
         let (app, window) = app();
         let [closed, has_started] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
         let (by_hand, at_last) = (closed.clone(), has_started.clone());
+        let leaving = started.clone();
         run_loop(app, Some(started), move || {
             window.close().unwrap();
             // The mock loop takes a message a second.
             thread::sleep(Duration::from_millis(2_500));
             by_hand.store(true, Ordering::SeqCst);
+            leaving.leave();
             window.destroy().unwrap();
             thread::sleep(Duration::from_millis(2_500));
             at_last.store(true, Ordering::SeqCst);
@@ -1205,11 +1210,11 @@ mod tests {
         engine.shutdown().unwrap();
     }
 
-    /// The next process plays what the last one was asked for. The owner's Quit has the last word.
+    /// The next process plays what the last one was asked for.
     #[test]
     fn an_app_that_ends_after_a_load_begins_again_with_the_session() {
-        for (loads, quits) in [(true, false), (true, true), (false, false)] {
-            let temp = Temp::new(&format!("again-{loads}-{quits}"));
+        for loads in [true, false] {
+            let temp = Temp::new(&format!("again-{loads}"));
             let store = Arc::new(MemoryStore::default());
             let start = |restart| {
                 let dir = DataDir::open(Some(&temp.0)).unwrap();
@@ -1222,13 +1227,14 @@ mod tests {
                 load(&engine);
             }
             let started = ended(Some(engine.clone()));
-            if quits {
-                assert!(started.may_quit());
-            }
-            let again = run_loop(app, Some(started), move || window.destroy().unwrap());
+            let leaving = started.clone();
+            let again = run_loop(app, Some(started), move || {
+                leaving.leave();
+                window.destroy().unwrap();
+            });
             let asked = engine.dispatch(r#"{"op":"system.version","request":{}}"#);
             assert!(matches!(asked, Err(EngineError::Stopped)), "{asked:?}");
-            assert_eq!(again.is_some(), loads && !quits);
+            assert_eq!(again.is_some(), loads);
             let Some(restart) = again else {
                 continue;
             };

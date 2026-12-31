@@ -711,3 +711,73 @@ fn an_exit_that_begins_after_the_acceptance_is_waited_for() {
     planned.is_over_soon(&mut bench);
     assert_eq!(mark(&bench), Some((0, 0)));
 }
+/// Scenario 99 (26 §2), Quit and Restart, each with a covered position and a working entry: the list
+/// is shown first, and a confirmed stop cancels the entry, leaves the target and refuses new exposure.
+/// The shell's three ways to Quit lead to this same call (`desktop/src/lifecycle/quit.rs`).
+#[test]
+fn scenario_99_quit_and_restart_with_a_covered_position_and_a_working_entry_ask_first() {
+    for ending in [Ending::Quit, Ending::Restart] {
+        let mut bench = Bench::new();
+        bench.is_modest();
+        let sell = position(&mut bench);
+        let entry = bench.working(OTHER);
+        let planned = Planned::of(&bench);
+        let refusal = planned.ends_in(&mut bench, ending.clone(), None);
+        let list = refusal.unwrap_err()["evidence"].clone();
+        // A simulated account: what stands with the engine ends with it, and the stop cancels the entry all the same.
+        assert_eq!(list["positions"][0]["protection"], "WITH_ENGINE", "{list}");
+        let at_stop = |side: &str| {
+            let orders = list["orders"].as_array().unwrap();
+            let order = orders.iter().find(|order| order["side"] == side);
+            order.map(|order| order["at_stop"].clone())
+        };
+        assert_eq!(at_stop("SELL"), Some(json!("ENDS")), "{list}");
+        assert_eq!(at_stop("BUY"), Some(json!("ENDS")), "{list}");
+        assert_eq!(bench.state(entry), Some(OrderState::Acked));
+        let token = list["token"].as_str();
+        assert_eq!(planned.ends_in(&mut bench, ending.clone(), token), Ok(()));
+        no_entry(&mut bench);
+        planned.is_over_soon(&mut bench);
+        assert_eq!(bench.state(entry), Some(OrderState::Cancelled));
+        assert_eq!(bench.state(sell.order_id), Some(OrderState::Acked));
+        assert_eq!(mark(&bench), Some((1, 1)));
+        assert_eq!(planned.stop.ending(), Some(ending));
+    }
+}
+/// Scenario 99: a price that moves is no change of the list, and a quantity that grows is one.
+#[test]
+fn scenario_99_a_price_keeps_the_token_and_a_larger_quantity_asks_again() {
+    let mut bench = Bench::new();
+    bench.working(CALL);
+    let planned = Planned::of(&bench);
+    let list = planned.list(&mut bench);
+    bench.quote((CALL, "9.00", "9.10"));
+    bench.goes_on(3);
+    let begun = planned.ends_in(&mut bench, Ending::Quit, list["token"].as_str());
+    assert_eq!(begun, Ok(()), "a price is no part of the list");
+    let mut bench = Bench::new();
+    let entry = bench.approved(CALL);
+    let entered = bench.last_created();
+    assert!(entered.terms.qty.get() >= 3);
+    bench.durable();
+    bench.lap();
+    let fills = |bench: &mut Bench| {
+        let fill = Fill {
+            qty: Qty::new(1),
+            px: px("3.60"),
+        };
+        bench.at_the_venue(Act::OrderFilled { order: entry, fill });
+        bench.durable();
+        bench.lap();
+    };
+    fills(&mut bench);
+    let planned = Planned::of(&bench);
+    let shown = planned.list(&mut bench);
+    fills(&mut bench);
+    let again = planned.ends_in(&mut bench, Ending::Quit, shown["token"].as_str());
+    let evidence = again.unwrap_err()["evidence"].clone();
+    assert_eq!(evidence["positions"][0]["qty"], "2", "{evidence}");
+    assert_ne!(evidence["token"], shown["token"]);
+    let next = planned.ends_in(&mut bench, Ending::Quit, evidence["token"].as_str());
+    assert_eq!(next, Ok(()));
+}
