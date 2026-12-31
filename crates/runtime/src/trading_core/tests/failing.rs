@@ -14,6 +14,7 @@ use super::planned_stop::Planned;
 use super::*;
 use crate::engine::EngineError;
 use crate::failure;
+use crate::mode_controller::blocks::{Disk, disk_space_low};
 use bench::{command, owner_command, venue_of};
 use intellect_core::event::{
     AllocationChanged, ModeChanged, OrderCancelRequested, OrderCreated, OrderNotAccepted,
@@ -601,6 +602,24 @@ fn t_fsm_299_t_fsm_300_the_hard_stop_sells_and_a_resume_brings_everything_into_t
     both.nothing_left_without_a_record();
 }
 
+/// T-REL-009, 10 §2, ADR-0058: after a failed journal the condition is healthy again only when the
+/// check of the disk passes. So the Resume is refused before the first answer and at FAIL, and taken
+/// once the disk has room.
+#[test]
+fn t_rel_009_a_resume_after_a_failed_journal_waits_for_a_disk_that_has_room() {
+    let (mut both, _) = Both::with_a_position();
+    both.fails();
+    let modes = both.bench.modes.clone();
+    let full = disk_space_low(None, Some(400), "only 400 MB are free");
+    for disk in [Disk::default(), Disk::Blocks(full)] {
+        modes.disk(disk);
+        let refused = Err("HALT_CONDITION_UNHEALTHY".to_owned());
+        assert_eq!(both.resumes(), refused);
+        assert_eq!(modes.platform_mode(), PlatformMode::Halted);
+    }
+    modes.disk(Disk::Passes);
+    assert_eq!(both.resumes(), Ok(()));
+}
 /// T-FSM-300: between the Resume and READY the broker is asked for everything once more.
 #[test]
 fn t_fsm_300_after_the_resume_no_entry_is_taken_before_the_broker_was_compared() {

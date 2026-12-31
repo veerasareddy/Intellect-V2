@@ -75,6 +75,7 @@ pub fn check(cargo: &OsStr, root: &Path) -> Result<(), String> {
     }))?;
     verdict(durable_command::violations(&metadata))?;
     verdict(pure_signal::violations(&metadata))?;
+    verdict(free_space::violations(&metadata))?;
     println!("xtask: the architecture test passed");
     Ok(())
 }
@@ -445,83 +446,8 @@ mod m1_gate {
     }
 }
 
-/// Only the trading core makes a `DurableCommand`, and tests do (06 L15). The type lies in `core`,
-/// where Rust cannot reserve its constructor for one other crate. So nothing else has its name, and
-/// the name is looked for in every source file: it stands there whatever the type is called.
-pub mod durable_command {
-    use super::{Workspace, json, read_text};
-    use std::path::{Path, PathBuf};
-    use std::{fs, io};
-
-    pub fn violations(metadata: &[u8]) -> Result<Vec<String>, String> {
-        // In two parts, so that it does not stand in this file.
-        const NAME: &str = concat!("after_durable", "_record");
-        let definition = format!("    pub fn {NAME}(command: VenueCommand) -> Self {{");
-        let metadata = json(metadata)?;
-        let (mut found, mut definitions) = (Vec::new(), 0);
-        for member in Workspace::from_metadata(&metadata)?.members {
-            let folder = member.manifest.with_file_name("");
-            let files = sources(&folder)
-                .map_err(|error| format!("{} could not be read: {error}", folder.display()))?;
-            for path in files {
-                let text = read_text(&path, &|path| fs::read_to_string(path))?;
-                let file = path.strip_prefix(&folder).unwrap_or(&path);
-                let module = file.with_extension("");
-                let trading_core =
-                    member.name == "runtime" && module.starts_with("src/trading_core");
-                let mut lines = outside_tests(&text);
-                lines.retain(|line| line.contains(NAME));
-                for line in lines {
-                    if line == definition {
-                        definitions += 1;
-                    } else if !trading_core && !file.starts_with("tests") {
-                        let (member, file) = (member.name, file.display());
-                        found.push(format!(
-                            "`{member}` makes a `DurableCommand` in `{file}`, and only \
-                             `runtime/trading_core` and tests may (06 L15): {}",
-                            line.trim()
-                        ));
-                    }
-                }
-            }
-        }
-        if definitions != 1 {
-            return Err(format!(
-                "`{NAME}` of `DurableCommand` is defined {definitions} times and not once"
-            ));
-        }
-        Ok(found)
-    }
-
-    pub fn sources(folder: &Path) -> io::Result<Vec<PathBuf>> {
-        let mut found = Vec::new();
-        for entry in fs::read_dir(folder)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                found.extend(sources(&path)?);
-            } else if path.extension().is_some_and(|ending| ending == "rs") {
-                found.push(path);
-            }
-        }
-        Ok(found)
-    }
-
-    /// The lines of a file without its module `tests`. `cargo fmt` puts the end of the module at
-    /// the start of a line.
-    pub fn outside_tests(text: &str) -> Vec<&str> {
-        let mut outside = Vec::new();
-        let (mut lines, mut for_tests) = (text.lines(), false);
-        while let Some(line) = lines.next() {
-            if for_tests && line.ends_with("mod tests {") {
-                lines.find(|line| *line == "}");
-            } else {
-                outside.push(line);
-            }
-            for_tests = line == "#[cfg(test)]";
-        }
-        outside
-    }
-}
+pub mod durable_command;
+mod free_space;
 
 /// What `trading/signal` holds are pure functions, and there is one evaluator (06 L6). The module
 /// names itself, `core`, where the types of a market snapshot lie too, and what only computes.
@@ -1283,8 +1209,12 @@ mod tests {
     /// What `check` says of the members of the table with these sources on the disk.
     #[cfg(unix)]
     fn check_on_disk(sources: &[(&str, &str)]) -> Result<(), String> {
+        check_on_disk_with(Sample::new(), sources)
+    }
+    /// The same with the dependencies of this sample.
+    #[cfg(unix)]
+    fn check_on_disk_with(mut sample: Sample, sources: &[(&str, &str)]) -> Result<(), String> {
         let temp = crate::tests::Temp::new("sources");
-        let mut sample = Sample::new();
         if !sources.iter().any(|(path, _)| path.contains("signal.")) {
             sample.write("", "trading/src/signal.rs", "");
         }
@@ -1516,6 +1446,71 @@ mod tests {
                  is defined {times} times and not once"
             );
             assert_eq!(error, expected);
+        }
+    }
+    /// 02, ADR-0058: the crate of the free disk space is named only by `storage`, without its
+    /// default features, and used only in its module `disk`, there only for `available_space`.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_disk_module_of_storage_uses_fs4_and_only_for_the_free_space() {
+        const CALL: &str = "    fs4::available_space(folder)\n";
+        let with = |member: &str, defaults: bool, features: Value| {
+            let mut sample = Sample::new();
+            let declared = json!({
+                "name": "fs4",
+                "rename": null,
+                "kind": null,
+                "optional": false,
+                "target": null,
+                "uses_default_features": defaults,
+                "features": features,
+            });
+            sample.entry("/packages", member).push(declared);
+            sample
+        };
+        let own = with("storage", false, json!([]));
+        let disk = format!(
+            "//! It asks `fs4`.\nfn free() {{\n{CALL}}}\n\n#[cfg(test)]\nmod tests {{\n    use \
+             fs4::FileExt;\n}}\n"
+        );
+        let sources = [
+            (DEFINED_IN, DEFINITION),
+            ("storage/src/disk.rs", disk.as_str()),
+            (
+                "storage/src/lib.rs",
+                "//! `fs4` only in `disk`.\npub mod disk;\n",
+            ),
+        ];
+        assert_eq!(check_on_disk_with(own, &sources), Ok(()));
+        let failed = |violation: &str| {
+            format!("{violation}\nxtask: the architecture test failed: violations found: 1")
+        };
+        let declared_by_another = "`runtime` names `fs4`, which only `storage` may (02, ADR-0058)";
+        let with_features = "`storage` takes `fs4` with a feature or another name, and it may only \
+                             without its default features (02, ADR-0058)";
+        for (sample, refused) in [
+            (with("runtime", false, json!([])), declared_by_another),
+            (with("storage", true, json!([])), with_features),
+            (with("storage", false, json!(["sync"])), with_features),
+        ] {
+            let sources = [(DEFINED_IN, DEFINITION)];
+            assert_eq!(check_on_disk_with(sample, &sources), Err(failed(refused)));
+        }
+        for (member, file, text) in [
+            ("storage", "src/lib.rs", "use fs4::available_space;\n"),
+            ("storage", "src/disk.rs", "    fs4::FileExt::lock(&file)\n"),
+            ("storage", "tests/disk.rs", CALL),
+            ("runtime", "src/health.rs", CALL),
+        ] {
+            let path = format!("{member}/{file}");
+            let sources = [(DEFINED_IN, DEFINITION), (path.as_str(), text)];
+            let refused = format!(
+                "`{member}` uses `fs4` in `{file}`, and only `fs4::available_space` in \
+                 `storage/src/disk.rs` may (02, ADR-0058): {}",
+                text.trim()
+            );
+            let own = with("storage", false, json!([]));
+            assert_eq!(check_on_disk_with(own, &sources), Err(failed(&refused)));
         }
     }
 }

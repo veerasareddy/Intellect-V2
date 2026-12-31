@@ -1,10 +1,11 @@
 //! What Diagnostics shows (19 §5): the invariants of 20, the age of each feed, how long the orders
-//! take, and Doctor.
+//! take, the free disk space, and Doctor.
 //!
 //! It has a thread of its own and looks once a second. It only observes: it repairs nothing, and
 //! nobody waits for it. The one thing that it does itself is the halt of 20, when the books do not
 //! balance or cannot be checked.
 
+pub(crate) mod disk;
 mod doctor;
 mod latency;
 #[cfg(test)]
@@ -12,7 +13,7 @@ mod tests;
 
 use crate::engine::{Job, Owned, SubscriberId, Subscription, ToThread};
 use crate::invariants::{
-    self, BACKLOG, CLOCK, COMMIT, DATABASE, DISK, FILL_TO_PROTECTION, Found, Invariant, JOURNAL,
+    self, BACKLOG, CLOCK, COMMIT, DATABASE, FILL_TO_PROTECTION, Found, Invariant, JOURNAL,
     LATE_FILLS, Level, OVER_CAPITAL, REPLACE_GAP, SIGNAL_TO_HANDOFF, STALE_FEEDS, WITHOUT_COVER,
 };
 use crate::market_loop::Market;
@@ -28,6 +29,7 @@ use api::types::system::{
     DoctorReport, FeedAge, Health as Summary, Invariants, Latency, Needed, ReadinessItem,
 };
 use api::types::text::Text;
+use disk::FreeSpace;
 use intellect_core::contract::{AllocationId, ExposureKey};
 use intellect_core::enums::FeedQuality;
 use intellect_core::event::{Event, Record};
@@ -97,6 +99,8 @@ pub(crate) struct Parts {
     pub(crate) data: PathBuf,
     /// The look at its lock file. `None` when nobody held one at the start.
     pub(crate) lock: Option<LockLook>,
+    /// The free space of the disk of `data`.
+    pub(crate) free_space: FreeSpace,
 }
 
 /// The way to the thread for all others.
@@ -217,6 +221,7 @@ impl Health {
     pub(crate) fn look(&mut self) {
         self.feeds = self.parts.market.ask_for(PATIENCE, |market| market.feeds());
         self.look_at_the_lock();
+        self.parts.free_space.look(self.parts.clock.mono_ns());
         self.found = self.measure();
         self.hold();
         self.tell();
@@ -255,7 +260,8 @@ impl Health {
         ] {
             found.push(or_level(of, p999.ok_or(Level::NotYet)));
         }
-        found.extend([&DISK, &CLOCK].map(|of| of.without_value(Level::NotYet)));
+        found.push(self.parts.free_space.found());
+        found.push(CLOCK.without_value(Level::NotYet));
         found
     }
 
@@ -390,7 +396,9 @@ impl Health {
     fn tell(&self) {
         let of_values = self.breaches.iter().map(|it| it.raise.clone());
         let lost = self.lock_lost.then(lock_lost);
+        let disk = self.parts.free_space.alert();
         let states = of_values.chain(self.of_doctor.iter().cloned()).chain(lost);
+        let states = states.chain(disk);
         self.parts.notify.checked(states.collect());
     }
 
@@ -473,12 +481,14 @@ impl Health {
     }
 
     /// `doctor.run`. `false`: this key has had its run, or one is at work. Then there is no second.
+    /// "Check again" measures the free disk space anew.
     pub(crate) fn may_run(&mut self, key: IdempotencyKey) -> bool {
         if self.runs || self.last_run == Some(key) {
             return false;
         }
         self.runs = true;
         self.last_run = Some(key);
+        self.parts.free_space.anew(self.parts.clock.mono_ns());
         true
     }
 
@@ -488,6 +498,7 @@ impl Health {
         let report = doctor::report(&doctor::Asked {
             store,
             kept: doctor::size_of(&self.parts.data).ok(),
+            disk: self.parts.free_space.check(),
             started: self.started,
             now: self.parts.clock.ts_ns(),
             registry: &self.parts.registry,

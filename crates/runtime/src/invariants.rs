@@ -231,12 +231,14 @@ pub(crate) const COMMIT: Invariant = slow(
         "Storing a record takes longer than it should",
     )),
 );
-/// Nothing in this build can measure these two: it has no crate for the disk, and the clock of
-/// somebody else needs the network. So neither has a value, and none is ever called healthy.
+/// The less is free, the worse, so `health/disk` judges the value by the limits of the table and not
+/// by `limits` (25 §9).
 pub(crate) const DISK: Invariant = Invariant {
     target: "> 2,048",
     ..count("disk_free_mb", Scope, Some("2,048"), "512", (None, 1))
 };
+/// Nothing in this build can measure it: the clock of somebody else needs the network. So it has no
+/// value, and it is never called healthy.
 pub(crate) const CLOCK: Invariant = Invariant {
     target: "< 100",
     ..count(
@@ -302,6 +304,13 @@ impl Invariant {
         }
     }
 
+    /// A value whose level was judged elsewhere.
+    pub(crate) fn found_at(&'static self, level: Level, value: u64) -> Found {
+        Found {
+            level,
+            ..self.found(value)
+        }
+    }
     pub(crate) fn without_value(&'static self, level: Level) -> Found {
         Found {
             of: self,

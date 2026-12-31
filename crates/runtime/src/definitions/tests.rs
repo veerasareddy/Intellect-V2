@@ -15,6 +15,7 @@ mod studio;
 use super::*;
 use crate::engine::Engine;
 use crate::engine::tests::on_the_definitions;
+use crate::mode_controller::blocks::Disk;
 use crate::owner::session::SharedSession;
 use api::ops::session::{Reauth, Secret};
 use api::types::studio::{CreateBlank, CreateFromTemplate, DefinitionKind};
@@ -195,6 +196,8 @@ impl Desk {
             false,
         );
         let modes = modes.unwrap();
+        // Nothing measures the disk here, so a Resume after a failed journal is not held up by it.
+        modes.disk(Disk::Passes);
         let own = Definitions::start(
             &folder.dir(),
             Arc::clone(&journal),

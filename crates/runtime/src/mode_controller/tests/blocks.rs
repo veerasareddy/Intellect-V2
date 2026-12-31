@@ -209,7 +209,7 @@ fn t_saf_003_a_broker_that_is_not_linked_raises_no_block() {
 /// question, and its reason says that positions stay open. Its release is refused with
 /// `CONFIRMATION_REQUIRED`, which names the environment, the Auto chip and the active strategies,
 /// and the confirmed one is taken without a password. Each page reaches it through the top bar
-/// (M1-70). The half about the disk waits for its measurement (unit `m1-56-disk-measure`).
+/// (M1-70). The half about the disk stands in `health/tests/disk.rs`, beside its measurement.
 #[test]
 fn scenario_102_the_kill_switch_acts_at_once_in_every_mode_and_its_release_asks() {
     let temps = ["102-starting", "102-ready", "102-halted", "102-stopping"].map(Temp::new);

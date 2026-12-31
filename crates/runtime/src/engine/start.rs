@@ -10,6 +10,7 @@ use super::{
 use crate::boot::Linked;
 use crate::boot::failed::{self, Failed};
 use crate::config_authority::InForce;
+use crate::health::disk::FreeSpace;
 use crate::health::{self, Health, ToHealth};
 use crate::integrity::Integrity;
 use crate::log;
@@ -41,6 +42,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use storage::disk;
 use storage::instance::{InstanceLock, LockLook};
 use storage::journal::{JournalError, JournalWriter};
 use storage::paths::{BUILD, COMMIT, DataDir, build_name};
@@ -417,6 +419,11 @@ impl Shared<'_> {
         in_doubt: Vec<Fault>,
     ) -> Result<(ToHealth, JoinHandle<()>), StartError> {
         let (to_health, jobs) = health::way();
+        let free_space = FreeSpace::start(
+            Box::new(disk::free_bytes),
+            self.dir.path().to_owned(),
+            self.modes.clone(),
+        );
         let health = Health::new(health::Parts {
             journal: Arc::clone(&self.journal),
             reader,
@@ -432,6 +439,7 @@ impl Shared<'_> {
             registry: Arc::clone(&self.registry),
             data: self.dir.path().to_owned(),
             lock: LockLook::of(self.dir),
+            free_space: free_space.map_err(StartError::Thread)?,
         });
         let thread = health.start(jobs).map_err(StartError::Thread)?;
         Ok((to_health, thread))

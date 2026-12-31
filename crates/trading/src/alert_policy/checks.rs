@@ -15,8 +15,8 @@ pub enum Checked {
     /// How long an order takes on its way.
     Pace,
     Doctor,
-    /// The free space of the disk is at the critical limit, or not measured (17 §3). While nothing
-    /// refuses an entry for it, the text may not say that one is refused.
+    /// The free space of the disk is at the critical limit, or not measured, and so no new entry is
+    /// taken (17 §3, ADR-0058).
     DiskFails,
 }
 
@@ -60,7 +60,10 @@ pub fn of_a_check(
             "Stops and exits go on. Look whether this computer is busy with something else"
         }
         Checked::Doctor => "Trading goes on as before. Doctor in Diagnostics checks it again",
-        Checked::DiskFails => "Stops and exits go on. Doctor in Diagnostics checks it again",
+        Checked::DiskFails => {
+            "No new trade is opened, and stops and exits go on. Doctor in Diagnostics checks it \
+             again"
+        }
     };
     let (of, scope) = match exposure {
         Some(exposure) => (

@@ -184,11 +184,11 @@ pub struct Harness {
     has_a_shield: bool,
     /// How long an entry of a strategy waits for its fill, in seconds.
     entry_timeout_s: u32,
+    /// What the market thread says of the feed of SPY.
+    feed: FeedQuality,
     /// What the VIX is at, and how its feed is, when a strategy proposes. `None`: the market has no
     /// VIX.
     pub vix: Option<(&'static str, FeedQuality)>,
-    /// What the market thread says of the feed of SPY.
-    feed: FeedQuality,
     core: ByHand,
     changes: BTreeMap<String, SettingValue>,
     store: Store,
@@ -344,8 +344,8 @@ impl Harness {
             above_since: None,
             has_a_shield: false,
             entry_timeout_s: 300,
-            vix: None,
             feed: FeedQuality::Live,
+            vix: None,
             core,
             changes,
             store,
@@ -366,15 +366,10 @@ impl Harness {
     /// core sees the feed as the market thread says it now.
     pub fn propose(&mut self, bid: &str, then: &str) -> Proposed {
         let above = |bid: &str| Px::from_micros(px(bid).micros() + 20_000).to_string();
-        let mut market = spy_at(&self.registry, bid, &above(bid), self.at());
-        let mut seen = self.spy(bid, &above(bid));
-        if let Some((value, feed)) = self.vix {
-            let vix = Arc::new(vix_at(value, feed, self.at()));
-            market.instruments.push(Arc::clone(&vix));
-            seen.instruments.push(vix);
-        }
-        let market = Arc::new(market);
-        self.core.to_core().market(Arc::new(seen));
+        let market = Arc::new(self.spy(bid, &above(bid), FeedQuality::Live));
+        self.core
+            .to_core()
+            .market(Arc::new(self.spy(bid, &above(bid), self.feed)));
         self.laps();
         let now = MonoNs(self.now);
         let offer = offer(&mut self.ids, &market, now, self.core.config());
@@ -396,11 +391,16 @@ impl Harness {
         }
     }
 
-    /// The option on SPY at this bid, on the feed that the market thread says.
-    fn spy(&self, bid: &str, ask: &str) -> MarketSnapshot {
+    /// The option on SPY at this bid, on this feed, and the VIX if the market has one.
+    fn spy(&self, bid: &str, ask: &str, feed: FeedQuality) -> MarketSnapshot {
         let mut market = spy_at(&self.registry, bid, ask, self.at());
         for state in &mut market.instruments {
-            Arc::make_mut(state).feed = self.feed;
+            Arc::make_mut(state).feed = feed;
+        }
+        if let Some((value, feed)) = self.vix {
+            market
+                .instruments
+                .push(Arc::new(vix_at(value, feed, self.at())));
         }
         market
     }
@@ -408,13 +408,13 @@ impl Harness {
     /// says STALE (T-FSM-087).
     pub fn feed_is(&mut self, feed: FeedQuality) {
         self.feed = feed;
-        let market = self.spy("1.20", "1.22");
+        let market = self.spy("1.20", "1.22", self.feed);
         self.core.to_core().market(Arc::new(market));
         self.laps();
     }
     /// What the strategy makes of a signal whose bar closes now, on the feed as it is.
     pub fn judges(&mut self) -> Result<Passed, Box<Decision>> {
-        let market = self.spy("1.20", "1.22");
+        let market = self.spy("1.20", "1.22", self.feed);
         judge(&mut self.ids, &market, &self.core.config())
     }
     /// Orders an approved buy, and waits until it works at the broker. One that a crash has kept

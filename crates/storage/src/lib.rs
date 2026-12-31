@@ -11,6 +11,7 @@
 pub mod boot;
 pub mod checks;
 pub mod copy;
+pub mod disk;
 pub mod emergency;
 pub mod instance;
 pub mod journal;

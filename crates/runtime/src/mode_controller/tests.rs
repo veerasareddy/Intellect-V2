@@ -6,6 +6,7 @@ mod one_place;
 mod stopping;
 mod table;
 
+use super::blocks::Disk;
 use super::*;
 use crate::config_authority::InForce;
 use intellect_core::enums::FeedQuality;
@@ -80,8 +81,9 @@ impl Temp {
             false,
         );
         let modes = modes.unwrap();
-        // Every feed is live, unless a test says otherwise.
+        // Every feed is live and the disk has room, unless a test says otherwise.
         modes.feeds(feeds(FeedQuality::Live));
+        modes.disk(Disk::Passes);
         Run {
             modes,
             journal,

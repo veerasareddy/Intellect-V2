@@ -1261,7 +1261,8 @@ fn is_summary(found: &Value) -> Result<(), Failure> {
     are_invariants(part(found, "/invariants"))
 }
 
-/// Each has its limits, and one that nothing measures says so and has no value.
+/// Each has its limits, and one that nothing measures says so and has no value. The free disk space
+/// is that of the computer that runs the test, so only its form is known (25 §9).
 fn are_invariants(found: &Value) -> Result<(), Failure> {
     let rows = found.as_array().filter(|rows| !rows.is_empty());
     let rows = rows.ok_or_else(|| different("the invariants", found))?;
@@ -1275,7 +1276,19 @@ fn are_invariants(found: &Value) -> Result<(), Failure> {
         let reading = row.map_or(&Value::Null, |row| part(row, "/reading"));
         same(reading, json!({"level": "NOT_MEASURED"}))
     };
-    unmeasured("disk_free_mb")?;
+    let disk = rows
+        .iter()
+        .find(|row| part(row, "/invariant") == "disk_free_mb");
+    let disk = disk.map_or(&Value::Null, |row| part(row, "/reading"));
+    if part(disk, "/level") != "NOT_MEASURED" {
+        let levels = ["ON_TARGET", "WARNING", "CRITICAL"];
+        let level = is_text(part(disk, "/level"))?;
+        is_text(part(disk, "/value"))?;
+        levels
+            .contains(&level)
+            .then_some(())
+            .ok_or_else(|| different("the level of the free disk space", disk))?;
+    }
     unmeasured("clock_drift_ms")
 }
 
@@ -1316,12 +1329,15 @@ pub fn t_api_083_doctor_report<T: Transport>() -> Result<(), Failure> {
     is_report(&page.doctor_has_run()?)
 }
 
-/// The rows of 25 §9 that need no broker. What this build cannot measure has not passed.
+/// The rows of 25 §9 that need no broker. What this build cannot measure has not passed. The free
+/// disk space is that of the computer that runs the test, which has room for it.
 fn is_report(found: &Value) -> Result<(), Failure> {
     is_text(part(found, "/ran"))?;
+    let disk = part(found, "/checks/1/result");
+    let room = if disk == "WARN" { "WARN" } else { "PASS" };
     let rows = [
         ("CLOCK_DRIFT", "FAIL"),
-        ("DISK_FREE", "FAIL"),
+        ("DISK_FREE", room),
         ("SECRET_STORE", "PASS"),
         ("POWER", "FAIL"),
     ];

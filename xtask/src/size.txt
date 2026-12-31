@@ -9,7 +9,7 @@ crates/api/src/types/studio.rs 1149
 crates/api/src/types/studio.rs::declarations 118
 crates/api/src/types/trading.rs 1140
 crates/api/src/types/trading.rs::declarations 110
-crates/core/src/reason.rs 880
+crates/core/src/reason.rs 849
 crates/market/src/registry/files.rs 574
 crates/runtime/src/config_authority.rs 772
 crates/runtime/src/config_authority/stored.rs::bring_over 84
@@ -57,5 +57,5 @@ crates/trading/src/signal/confirm.rs::confirm 123
 crates/trading/src/signal/eval/rules.rs 503
 desktop/src/lifecycle.rs::run 99
 desktop/src/self_check.rs 554
-xtask/src/arch.rs 602
+xtask/src/arch.rs 537
 xtask/src/smoke.rs 622
