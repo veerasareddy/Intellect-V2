@@ -7,6 +7,7 @@ import { CONTRACT_VERSION } from '../../src/contract/version'
 import { dashboardAfterTheDay, playedDay } from '../playedDay'
 import { BUSY, openPositions } from '../positionsPage'
 import type { test } from '../replay/engine'
+import { buildTheScanner, make, upToThePreview } from '../studioBuilderPage'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
 
 type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
@@ -186,5 +187,21 @@ export const PAGES: readonly Moved[] = [
       await signInToStudio(page)
       await expect(page.getByRole('list', { name: 'Scanners' }).getByRole('listitem')).toHaveCount(2)
     },
+  },
+  {
+    // A blank scanner built in the builder, saved, checked and previewed (M1-83). The builder has no
+    // faint text of its own: these are the approved greys (CR-159) of the section list, of the id
+    // beside the name and of the history's line, as on config-studio.
+    name: 'config-studio-builder',
+    faint: [['#64748b', '#0b1424']],
+    faintAtSomeSizes: [['#64748b', '#1e2328']],
+    open: async (page, engine) => {
+      await engine.play('studio-builder')
+      await signInToStudio(page)
+      const scanner = await make(page, 'scanner', 'My scanner')
+      await buildTheScanner(scanner)
+      await upToThePreview(scanner, 'sc_rq6ycvsn 22')
+    },
+    pictured: (page) => page.getByRole('region', { name: 'Preview result' }),
   },
 ]
