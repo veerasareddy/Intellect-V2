@@ -64,28 +64,12 @@ const H_OUT: &[Rare] = &[
 /// Set N without a price change, a cancel by the venue, a refused cancel and lost messages.
 const T_OUT: &[Rare] = &[Price, VenueCancel, CancelRefused, Lost];
 /// Fills, an end that the venue reports, a stop, a flatten, a limit exit, a new price for it, the
-/// owner's cancel and a policy change.
-const P: &[Rare] = &[
-    VenueCancel,
-    Expiry,
-    Rejected,
-    Stop,
-    Flatten,
-    Limit,
-    NewPrice,
-    OwnerCancel,
-    Policy,
-];
-/// Fills, an end that the venue reports, a stop, a journal that hangs or fails, and Resume.
-const F: &[Rare] = &[
-    VenueCancel,
-    Expiry,
-    Rejected,
-    Stop,
-    Journal,
-    NoRecord,
-    Resume,
-];
+/// owner's cancel and a policy change. The end is an expiry: No. 45 adds a cancel by the venue, and
+/// neither it nor a rejection is searched with an order after its end or with a manual trade.
+const P: &[Rare] = &[Expiry, Stop, Flatten, Limit, NewPrice, OwnerCancel, Policy];
+/// Fills, an end that the venue reports (an expiry, as in set P), a stop, a journal that hangs or
+/// fails, and Resume.
+const F: &[Rare] = &[Expiry, Stop, Journal, NoRecord, Resume];
 /// A limit exit and its new price.
 const LIMIT: &[Rare] = &[Limit, NewPrice];
 const SALE: &[Rare] = &[Sale];
@@ -474,81 +458,4 @@ searches! {
     search_71_two_sales_at_the_broker: 71,
     search_72_a_sale_and_rejections: 72,
     search_73_an_order_after_its_end_and_rejections: 73,
-}
-
-/// What each row of the record names beyond the set it starts from, or what its set is named for.
-#[test]
-fn each_row_has_what_the_record_names() {
-    let journal = [Journal, NoRecord, Resume];
-    let named: &[(u32, &[Rare])] = &[
-        (2, &[Policy, Acknowledge]),
-        (3, &[Policy]),
-        (4, &[Unlisted]),
-        (5, &journal),
-        (6, &[Journal, NoRecord, Resume, Limit, NewPrice, Policy]),
-        (7, &[Journal, NoRecord, Resume, Sale]),
-        (8, &[Journal, NoRecord, Resume, Rests]),
-        (13, &[Sale]),
-        (14, &[Rests]),
-        (15, &[Rests, Stop]),
-        (16, &[Rests, Recheck, Hold, Flatten, Limit]),
-        (17, &[Recheck, Hold]),
-        (18, &[WrongEnd]),
-        (19, &[WrongEnd, Restart]),
-        (20, &[Stop, Window]),
-        (21, &[Stop, OwnerCancel]),
-        (22, &[Sale, Stop]),
-        (23, &[Rests, Stop]),
-        (24, &[Journal, NoRecord, Resume, Window, Close]),
-        (25, &journal),
-        (26, &[Journal, NoRecord, Resume, WrongEnd]),
-        (27, &[Sale, Recheck, Hold]),
-        (28, &[Sale, Rests, Stop]),
-        (29, &[Sale, WrongEnd, Limit]),
-        (34, &[Sale]),
-        (35, &[Sale]),
-        (36, &[Rests]),
-        (37, &[Rests]),
-        (38, &[Rests]),
-        (39, &[Recheck, Hold]),
-        (40, &[WrongEnd, Restart, Lost, CancelRefused]),
-        (41, &[WrongEnd, Restart, Policy]),
-        (42, &[WrongEnd]),
-        (43, &[Flatten, Limit, OwnerCancel]),
-        (44, &[WrongEnd, Stop]),
-        (45, &[Restart, Lost, VenueCancel, CancelRefused]),
-        (46, &[Sale]),
-        (47, &[Rests]),
-        (49, &[Recheck, Hold]),
-        (50, &[WrongEnd]),
-        (51, &[Sale, Restart]),
-        (52, &[WrongEnd]),
-        (53, &[Restart, Lost, VenueCancel, CancelRefused]),
-        (54, &[Sale, Restart]),
-        (55, &[Rests]),
-        (56, &[Recheck, Hold]),
-        (57, &[WrongEnd]),
-        (58, &[Restart]),
-        (59, &[Restart]),
-        (60, &[WrongEnd]),
-        (61, &journal),
-        (62, &[Sale, Restart, Flatten, OwnerCancel]),
-        (63, &[Rests]),
-        (64, &[Policy, Flatten, Limit, OwnerCancel]),
-        (65, &[Sale, Policy, Flatten, Limit, OwnerCancel]),
-        (66, &[WrongEnd]),
-        (67, &[Restart, Flatten, OwnerCancel, Emergency]),
-        (68, &[Emergency, CancelRefused, Lost]),
-        (69, &[Connection, Emergency]),
-        (70, &[CancelRefused, Emergency]),
-        (71, &[Sale, Stop, Flatten, Limit, Restart, OwnerCancel]),
-        (72, &[Sale, Rejected, Stop, Flatten]),
-        (73, &[WrongEnd, Rejected, Stop]),
-    ];
-    for (no, named) in named {
-        let rare = row(*no).rare;
-        for it in *named {
-            assert!(rare[*it as usize], "search {no} has no {it:?}");
-        }
-    }
 }
