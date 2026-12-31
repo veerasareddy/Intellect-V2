@@ -133,10 +133,11 @@ pub(super) fn resume(state: &State) -> Result<(), Reason> {
         let evidence = [("kind", text("halt")), ("id", text("HALTED"))];
         return Err(Reason::new(ReasonCode::UnknownId, evidence));
     }
-    if state.unhealthy.is_empty() {
+    let unhealthy = state.still_unhealthy();
+    if unhealthy.is_empty() {
         return Ok(());
     }
-    let conditions = state.unhealthy.iter().map(ToString::to_string).collect();
+    let conditions = unhealthy.iter().map(ToString::to_string).collect();
     let evidence = [("conditions", EvidenceValue::Texts(conditions))];
     Err(Reason::new(ReasonCode::HaltConditionUnhealthy, evidence))
 }

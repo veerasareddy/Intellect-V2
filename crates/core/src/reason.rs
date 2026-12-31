@@ -1,15 +1,15 @@
 //! The reason registry (05 §5): every reason code a refusal may carry (REQ-A-018).
 
-use crate::num::{CurrencyCode, Money, Pct, Px, Reading};
+use crate::num::{Money, Pct, Px, Reading};
 use crate::stored::stored_as_text;
 use crate::time::TsNs;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 mod error;
+mod json;
 pub use error::ReasonError;
 
 /// The registry's entry of one code.
@@ -150,48 +150,6 @@ fn fits(schema: &[Field], evidence: &Evidence) -> bool {
         }
     };
     evidence.len() == schema.len() && schema.iter().all(value_fits)
-}
-
-impl Serialize for EvidenceValue {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        /// The two texts of an amount (05 §2).
-        #[derive(Serialize)]
-        struct Amount {
-            amount: String,
-            currency: CurrencyCode,
-        }
-
-        if !to.is_human_readable() {
-            return Self::serialize(self, to);
-        }
-        match self {
-            Self::Text(text) => to.serialize_str(text),
-            Self::Integer(number) => to.serialize_i64(*number),
-            Self::Money(money) => Amount {
-                amount: money.amount_text(),
-                currency: money.currency(),
-            }
-            .serialize(to),
-            Self::Price(price) => to.collect_str(price),
-            Self::Percent(percent) => to.collect_str(percent),
-            Self::Reading(reading) => to.collect_str(reading),
-            Self::At(time) => time.serialize(to),
-            Self::Flag(flag) => to.serialize_bool(*flag),
-            Self::Absent => to.serialize_none(),
-            Self::Texts(texts) => texts.serialize(to),
-            Self::Items(items) => items.serialize(to),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for EvidenceValue {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        if from.is_human_readable() {
-            // The text "4.25" can be a price or a word.
-            return Err(D::Error::custom("evidence in JSON does not say its kinds"));
-        }
-        Self::deserialize(from)
-    }
 }
 
 /// Makes the codes and their entries from one list, so that no code can lack its entry.
@@ -349,11 +307,20 @@ registry! {
         "Intellect is stopping, so this is not possible now. If its window asks whether to quit or \
          to keep running, answer there; otherwise there is nothing to do",
         &[field("began_ts_ns", Kind::Integer)];
+    // `answer` is what the row of Doctor found, in words that name the folder (25 §9, ADR-0058).
+    // `folder` is the data folder of Intellect, missing only while nothing has named it yet, and
+    // `free_mb` is missing when the system did not answer with a number.
     DiskSpaceLow: "DISK_SPACE_LOW", System,
-        "Only {free_mb} MB are free on the disk that holds Intellect's data. At {limit_mb} MB or \
-         less no new entry is taken, so that every order can still be recorded; exits go on. Free \
-         some disk space",
-        &[field("free_mb", Kind::Integer), field("limit_mb", Kind::Integer)];
+        "{answer}. While {limit_mb} MB or less are free on the disk that holds Intellect's data, or \
+         this is not known, no new entry is taken, so that every order can still be recorded; \
+         exits go on. Free some disk space, or look at the disk; Doctor in Diagnostics measures it \
+         again",
+        &[
+            Field { name: "free_mb", kind: Kind::Integer, may_be_absent: true },
+            field("limit_mb", Kind::Integer),
+            Field { name: "folder", kind: Kind::Text("text"), may_be_absent: true },
+            text("answer"),
+        ];
     // `venue` is the broker's name, or "The paper account" when a paper setting needs one (16 §4a).
     // `state` says in plain words where the connection stands.
     VenueNotReady: "VENUE_NOT_READY", Venue,
@@ -993,6 +960,7 @@ impl fmt::Display for Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::num::CurrencyCode;
 
     /// 05 §5.
     fn section() -> &'static str {

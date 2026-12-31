@@ -1,6 +1,8 @@
 //! The invariants on a real journal, each broken once at its source, without the rest of the
 //! engine. No test here starts the thread: it calls each look itself.
 
+mod disk;
+use super::disk::{FreeSpace, Measure};
 use super::latency::tests::trace;
 use super::*;
 use crate::config_authority::InForce;
@@ -17,6 +19,7 @@ use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{OrderPurpose, StandingExits};
 use serde_json::{Value, json, to_value};
 use std::fs;
+use std::path::Path;
 use storage::journal::CHECKPOINT_THRESHOLD;
 use storage::paths::DataDir;
 use storage::sql_for_tests;
@@ -38,7 +41,11 @@ struct Bench {
 }
 
 impl Bench {
+    /// A disk with room.
     fn new(test: &str) -> Self {
+        Self::with(test, Box::new(|_: &Path| Ok(10 << 30)))
+    }
+    fn with(test: &str, disk: Measure) -> Self {
         let name = format!("intellect-health-{}-{test}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         fs::create_dir(&folder).unwrap();
@@ -70,6 +77,7 @@ impl Bench {
         .unwrap();
         let (notify, told) = ToNotify::new();
         let core = ToCore::default();
+        let free_space = FreeSpace::start(disk, folder.clone(), modes.clone()).unwrap();
         let health = Health::new(Parts {
             journal: Arc::clone(&journal),
             reader: Reader::open(&dir).unwrap(),
@@ -85,6 +93,7 @@ impl Bench {
             registry,
             data: folder,
             lock: LockLook::of(&dir),
+            free_space,
         });
         Self {
             dir,
@@ -211,7 +220,6 @@ fn an_engine_with_nothing_wrong_breaks_nothing_and_calls_nothing_healthy_that_it
             ("fill_to_protection_p999", "NOT_MEASURED"),
             ("signal_to_handoff_p999", "NOT_MEASURED"),
             ("journal_commit_p999_ms", "NOT_MEASURED"),
-            ("disk_free_mb", "NOT_MEASURED"),
             ("clock_drift_ms", "NOT_MEASURED"),
         ]
     );
@@ -630,13 +638,7 @@ fn doctor_runs_once_for_a_key_and_its_alerts_end_with_the_next_run_that_passes()
     assert!(!bench.health.may_run(key(2)));
     bench.health.doctor_has_found(Err(StoreError::Locked));
     bench.looks();
-    let states = [
-        "clock_drift",
-        "disk_free",
-        "secret_store",
-        "power",
-        "engine",
-    ];
+    let states = ["clock_drift", "secret_store", "power", "engine"];
     assert_eq!(bench.told(), states);
     assert!(!bench.health.may_run(key(1)), "it was answered");
     assert!(bench.health.may_run(key(3)));

@@ -522,9 +522,10 @@ impl State {
                 causes.push(cause);
             }
         }
+        let unhealthy = self.still_unhealthy();
         let conditions = causes.into_iter().map(|cause| HaltCondition {
             invariant: Word(cause),
-            healthy: !self.unhealthy.contains(&cause),
+            healthy: !unhealthy.contains(&cause),
         });
         Some(Halt {
             cause: Word(cause),

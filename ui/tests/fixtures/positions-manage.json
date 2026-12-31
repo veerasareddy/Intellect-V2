@@ -37,7 +37,7 @@
  "events":[]},
 {"line":{"op":"subscribe","topics":["safety"]},
  "answer":null,
- "events":[{"v":1,"topic":"safety","kind":"snapshot","seq":1,"ts_ns":1804697458000000000,"data":{"state":"NORMAL","blocks":[],"halt":null}}]},
+ "events":[{"v":1,"topic":"safety","kind":"snapshot","seq":6,"ts_ns":1804697458000000000,"data":{"state":"DEGRADED","blocks":[{"scope":"INSTRUMENT","key":"SPY","reason_code":"FEED_STALE","message":"The market data of SPY is not live: it is DOWN. So no new trade is made on it. Stops and exits go on. This is the rule working. Nothing to do: entries go on when the data is live again. If it lasts, look at the connection in Config, Brokers & Routing"},{"scope":"INSTRUMENT","key":"QQQ","reason_code":"FEED_STALE","message":"The market data of QQQ is not live: it is DOWN. So no new trade is made on it. Stops and exits go on. This is the rule working. Nothing to do: entries go on when the data is live again. If it lasts, look at the connection in Config, Brokers & Routing"},{"scope":"INSTRUMENT","key":"SPY","reason_code":"HISTORY_NOT_READY","message":"The price history of the options of SPY is not complete enough for a new trade. Stops and exits go on. This is the rule working. Nothing to do"},{"scope":"INSTRUMENT","key":"QQQ","reason_code":"HISTORY_NOT_READY","message":"The price history of the options of QQQ is not complete enough for a new trade. Stops and exits go on. This is the rule working. Nothing to do"}],"halt":null}}]},
 {"line":{"op":"unsubscribe","topics":["safety"]},
  "answer":null,
  "events":[]},

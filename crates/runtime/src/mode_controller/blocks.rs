@@ -10,8 +10,9 @@ use api::types::system::{Safety, SafetyBlock, SafetyScope};
 use api::types::text::{Masked, Text, Word};
 use intellect_core::contract::{ContractId, ExposureKey};
 use intellect_core::enums::{FeedQuality, SafetyState};
-use intellect_core::reason::{Reason, ReasonCode};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::InstrumentId;
+use intellect_core::trading_types::HaltCause;
 use market::registry::Registry;
 use std::path::Path;
 
@@ -30,6 +31,40 @@ impl Default for Feeds {
     }
 }
 
+/// The critical limit of `disk_free_mb` (20): from here down no new entry is taken.
+pub(crate) const DISK_CRITICAL_MB: u64 = 512;
+/// What the free disk space allows (25 §9, ADR-0058).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Disk {
+    /// It has been measured since the start, and it is above the critical limit. A warning blocks
+    /// nothing (20).
+    Passes,
+    /// Not measured since the start, at or below the critical limit, an error of the system, or no
+    /// answer: why no new entry is taken, and why the Resume after a failed journal is refused.
+    Blocks(Reason),
+}
+impl Default for Disk {
+    /// Nothing has measured it yet, and nobody has named the folder.
+    fn default() -> Self {
+        Self::Blocks(disk_space_low(None, None, NOT_MEASURED))
+    }
+}
+/// The answer of `DISK_SPACE_LOW` before anything has named the folder.
+const NOT_MEASURED: &str = "The free space on the disk that holds Intellect's data has not been measured since Intellect \
+     started";
+/// `DISK_SPACE_LOW` (05 §5): in which folder, how many MB are free when that is known, and in
+/// words what the system answered, as the row of Doctor says it.
+pub(crate) fn disk_space_low(folder: Option<&Path>, free_mb: Option<u64>, answer: &str) -> Reason {
+    let mb = |mb: u64| EvidenceValue::Integer(i64::try_from(mb).unwrap_or(i64::MAX));
+    let folder = folder.map(|it| text(&it.display().to_string()));
+    let evidence = [
+        ("free_mb", free_mb.map_or(EvidenceValue::Absent, mb)),
+        ("limit_mb", mb(DISK_CRITICAL_MB)),
+        ("folder", folder.unwrap_or(EvidenceValue::Absent)),
+        ("answer", text(answer)),
+    ];
+    Reason::new(ReasonCode::DiskSpaceLow, evidence)
+}
 /// What the other parts of the engine have found that blocks entries. None of it is stored: each
 /// is judged where it is held, and it says it again when it changes.
 #[derive(Default)]
@@ -44,6 +79,7 @@ pub(super) struct Seen {
     unqualified: Vec<(ExposureKey, Reason)>,
     /// Why the lock file is no longer the one that this process holds. Until the next start.
     lock_lost: Option<Reason>,
+    disk: Disk,
 }
 
 /// Where a block that is narrower than the platform holds.
@@ -115,6 +151,10 @@ impl ModeController {
         self.sees(|seen| seen.lock_lost.is_none() && changes(&mut seen.lock_lost, Some(lost)));
     }
 
+    /// What the newest measurement of the free disk space found, or that it has not answered.
+    pub(crate) fn disk(&self, found: Disk) {
+        self.sees(|seen| changes(&mut seen.disk, found));
+    }
     /// Most news changes nothing, and then nothing is published.
     fn sees(&self, change: impl FnOnce(&mut Seen) -> bool) {
         let mut state = self.lock();
@@ -136,6 +176,15 @@ impl ModeController {
 }
 
 impl State {
+    /// A played session begins as if its disk had room. So a run that nothing measures for, a
+    /// backtest or a preview, decides as the same day played in the Player, whose engine measures
+    /// the disk all the same (25 §9, T-TEST-014).
+    pub fn played(mut self, is_played: bool) -> Self {
+        if is_played {
+            self.seen.disk = Disk::Passes;
+        }
+        self
+    }
     pub fn safety_state(&self) -> SafetyState {
         if !self.effective().halts.is_empty() {
             SafetyState::Halted
@@ -158,8 +207,25 @@ impl State {
         let others = codes.into_iter().flatten().map(reason);
         let lost = self.seen.lock_lost.iter().cloned();
         let over = self.seen.over_capital.iter().cloned();
+        let disk = match &self.seen.disk {
+            Disk::Passes => None,
+            Disk::Blocks(reason) => Some(reason.clone()),
+        };
         let stopping = self.stopping().into_iter();
-        stopping.chain(others).chain(over).chain(lost).collect()
+        let all = stopping.chain(others).chain(over).chain(disk);
+        all.chain(lost).collect()
+    }
+    /// The causes of the halt that are not healthy again. A failed journal is healthy again only
+    /// when the check of the disk passes too (10 §2, ADR-0058).
+    pub fn still_unhealthy(&self) -> Vec<HaltCause> {
+        let journal = HaltCause::JournalAppendFailures;
+        let halts = self.effective().halts;
+        let has_failed = halts.iter().any(|(cause, _)| *cause == journal);
+        let mut causes = self.unhealthy.clone();
+        if has_failed && self.seen.disk != Disk::Passes && !causes.contains(&journal) {
+            causes.push(journal);
+        }
+        causes
     }
 
     /// Why no new entry is taken in a scope narrower than the platform: on each instrument whose

@@ -124,7 +124,7 @@ impl ModeController {
             true => Modes::of_a_played_session(),
             false => Modes::of(reader.modes()?, reader.first_run_ended()?),
         };
-        let mut state = State::new(modes, journal, ids);
+        let mut state = State::new(modes, journal, ids).played(is_played);
         state.shown = state.in_words(&registry);
         Ok(Self(Arc::new(Shared {
             clock,

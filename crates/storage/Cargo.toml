@@ -5,6 +5,7 @@ edition.workspace = true
 [dependencies]
 core = { path = "../core" }
 crc32c.workspace = true
+fs4.workspace = true
 postcard.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true

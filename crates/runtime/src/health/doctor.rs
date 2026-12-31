@@ -17,6 +17,8 @@ pub(super) struct Asked<'a> {
     pub store: Result<(), StoreError>,
     /// How many bytes the owner's data has. `None`: nobody could count them.
     pub kept: Option<u64>,
+    /// What the newest measurement of the free disk space found.
+    pub disk: (DoctorResult, String),
     pub started: TsNs,
     pub now: TsNs,
     pub registry: &'a Registry,
@@ -39,7 +41,7 @@ pub(super) fn report(asked: &Asked) -> DoctorReport {
                 DoctorItem::ClockDrift,
                 "whether the clock of this computer is right",
             ),
-            disk(asked.kept, not_measured),
+            disk(asked.kept, asked.disk.clone()),
             secret_store(asked.store),
             not_measured(
                 DoctorItem::Power,
@@ -51,21 +53,15 @@ pub(super) fn report(asked: &Asked) -> DoctorReport {
 }
 
 /// 10 §5: beside what is free it says what Intellect keeps itself.
-fn disk(
-    kept: Option<u64>,
-    not_measured: impl FnOnce(DoctorItem, &str) -> DoctorCheck,
-) -> DoctorCheck {
-    let of_disk = not_measured(
-        DoctorItem::DiskFree,
-        "how much space is free on the disk of this computer",
-    );
+fn disk(kept: Option<u64>, (result, found): (DoctorResult, String)) -> DoctorCheck {
     let kept = match kept {
         Some(bytes) => format!("The data of Intellect takes {} MB", bytes.div_ceil(1 << 20)),
         None => "How much the data of Intellect takes is not known".to_owned(),
     };
     DoctorCheck {
-        found: format!("{}. {kept}", of_disk.found),
-        ..of_disk
+        check: DoctorItem::DiskFree,
+        result,
+        found: format!("{found}. {kept}"),
     }
 }
 
@@ -117,8 +113,8 @@ fn engine(asked: &Asked, started: &str) -> DoctorCheck {
     }
 }
 
-/// The states for the inbox: one for each check that did not pass (17 §8). The disk has two, because
-/// its FAIL is a cause of its own beside its WARN (17 §3, ADR-0058).
+/// The states for the inbox: one for each check that did not pass (17 §8). That of the disk follows
+/// its measurement and not the run (`disk::FreeSpace::alert`).
 pub(super) fn alerts(report: &DoctorReport) -> Vec<Raise> {
     let raise = |check: &DoctorCheck| {
         let weight = match check.result {
@@ -126,16 +122,15 @@ pub(super) fn alerts(report: &DoctorReport) -> Vec<Raise> {
             DoctorResult::Warn => 1,
             DoctorResult::Fail => 2,
         };
-        let (checked, name) = match (&check.check, &check.result) {
-            (DoctorItem::ClockDrift, _) => (Checked::Doctor, "clock_drift"),
-            (DoctorItem::DiskFree, DoctorResult::Fail) => (Checked::DiskFails, "disk_free"),
-            (DoctorItem::DiskFree, _) => (Checked::Doctor, "disk_free_low"),
-            (DoctorItem::SecretStore, _) => (Checked::Doctor, "secret_store"),
-            (DoctorItem::Power, _) => (Checked::Doctor, "power"),
-            (DoctorItem::Engine, _) => (Checked::Doctor, "engine"),
+        let name = match check.check {
+            DoctorItem::ClockDrift => "clock_drift",
+            DoctorItem::DiskFree => return None,
+            DoctorItem::SecretStore => "secret_store",
+            DoctorItem::Power => "power",
+            DoctorItem::Engine => "engine",
         };
         let found = format!("A check of Doctor did not pass. {}", check.found);
-        Some(of_a_check(checked, name, None, &found, weight))
+        Some(of_a_check(Checked::Doctor, name, None, &found, weight))
     };
     report.checks.iter().filter_map(raise).collect()
 }
@@ -153,6 +148,7 @@ mod tests {
         report(&Asked {
             store,
             kept: Some(3 << 20),
+            disk: (DoctorResult::Pass, "9 MB are free".to_owned()),
             started: TsNs(started),
             now: TsNs(NOW),
             registry: &registry,
@@ -173,7 +169,7 @@ mod tests {
         let report = found(Ok(()), NOW - 2 * DAY);
         let expected = [
             ("CLOCK_DRIFT", "FAIL"),
-            ("DISK_FREE", "FAIL"),
+            ("DISK_FREE", "PASS"),
             ("SECRET_STORE", "PASS"),
             ("POWER", "FAIL"),
             ("ENGINE", "PASS"),
@@ -185,32 +181,14 @@ mod tests {
             assert_eq!(check.found.starts_with("Not measured."), is_failed);
         }
         let disk = &report.checks[1].found;
-        assert!(disk.ends_with("The data of Intellect takes 3 MB"), "{disk}");
-        // Each that did not pass is one state, which the next run can end.
+        assert_eq!(disk, "9 MB are free. The data of Intellect takes 3 MB");
+        // Each that did not pass is one state, which the next run can end. That of the disk follows
+        // its measurement.
+        let mut report = report;
+        report.checks[1].result = DoctorResult::Fail;
         let states = alerts(&report).into_iter().map(|it| it.state.unwrap());
         let states: Vec<_> = states.collect();
-        assert_eq!(states, ["clock_drift", "disk_free", "power"]);
-    }
-
-    /// 17 §3: a disk that is nearly full and one that is full are two causes, so the second is news.
-    #[test]
-    fn t_rel_009_a_full_disk_is_another_alert_than_one_that_fills_up() {
-        let mut report = found(Ok(()), NOW - 2 * DAY);
-        let of_disk = |report: &DoctorReport| {
-            let all = alerts(report).into_iter();
-            let mut own = all.filter(|it| it.state.as_ref().unwrap().starts_with("disk"));
-            let raise = own.next().unwrap();
-            assert!(own.next().is_none());
-            (raise.state.unwrap(), raise.text)
-        };
-        let (state, text) = of_disk(&report);
-        assert_eq!(state, "disk_free");
-        assert!(text.contains("Stops and exits go on"), "{text}");
-        assert!(!text.contains("as before"), "{text}");
-        report.checks[1].result = DoctorResult::Warn;
-        let (state, text) = of_disk(&report);
-        assert_eq!(state, "disk_free_low");
-        assert!(text.contains("Trading goes on as before"), "{text}");
+        assert_eq!(states, ["clock_drift", "power"]);
     }
 
     #[test]
