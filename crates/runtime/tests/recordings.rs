@@ -91,6 +91,10 @@ enum Before {
 type Script = fn(&mut Recorder);
 
 const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
+/// It only turns a wait for records that never come into a failure.
+const LIMIT: Duration = Duration::from_secs(60);
+/// How long one look waits for the next record.
+const LOOK: Duration = Duration::from_millis(10);
 
 /// Every query of the market, for the sample day.
 const MARKET: [&str; 12] = [
@@ -1176,10 +1180,18 @@ impl Recorder {
         self.later(ns);
         let open = &self.subscriptions[&Topic::Events].messages;
         let all = self.told.len() + count;
-        for _ in 0..1_000 {
+        // The records come as fast as this computer plays and commits them. Only a wait in which
+        // none comes fails.
+        let mut quiet = Duration::ZERO;
+        while quiet < LIMIT {
             self.engine.dispatch(FEEDS).unwrap();
-            self.told
-                .extend(open.recv_timeout(Duration::from_millis(10)));
+            match open.recv_timeout(LOOK) {
+                Ok(message) => {
+                    self.told.push(message);
+                    quiet = Duration::ZERO;
+                }
+                Err(_) => quiet += LOOK,
+            }
             if self.told.len() == all {
                 return;
             }
