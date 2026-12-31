@@ -867,4 +867,6 @@ fn a_search_has_one_false_end_of_an_order() {
         "{} states, {most} after their end",
         found.states
     );
+    // The false end must still happen, or the rows that ask for it would no longer search it.
+    assert_eq!(most, 1, "{} states", found.states);
 }
