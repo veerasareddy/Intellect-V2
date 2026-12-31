@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Position } from '@/contract/types'
-import { order } from '../testData'
+import { order } from '@/shared/positions/testData'
 import { exitWords } from './exit'
 
 type Exit = NonNullable<Position['exit']>

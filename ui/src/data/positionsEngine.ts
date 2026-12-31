@@ -186,6 +186,9 @@ export function positionsEngine(inside: () => boolean = insideApp, transport?: T
     cancelAll: () => bridge.command('orders.cancel_all', {}, ACCEPTED).send(),
     limitExit: (tradeId: string, limit: string) =>
       bridge.command('positions.limit_exit', { trade_id: tradeId, price: { limit_px: limit } }, ACCEPTED).send(),
+    /** A limit sell that earns this share over what the position cost; the engine works the price out. */
+    limitExitOverCost: (tradeId: string, share: string) =>
+      bridge.command('positions.limit_exit', { trade_id: tradeId, price: { over_cost_pct: share } }, ACCEPTED).send(),
     flatten: (tradeId: string, unconfirmed: boolean) =>
       bridge.command('positions.flatten', { trade_id: tradeId, ...(unconfirmed ? { position_unconfirmed: true } : {}) }, ACCEPTED).send(),
     flattenAll: (unconfirmed: readonly string[]) =>

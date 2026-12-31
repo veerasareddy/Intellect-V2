@@ -1,6 +1,6 @@
 import { formatHold } from '@/shared/duration'
 import { Panel } from '@/shared/Panel'
-import { books } from '../logic/session'
+import { books } from '@/shared/positions/books'
 import styles from './SessionPulse.module.css'
 
 function Tile({ label, value }: { label: string; value: string }) {

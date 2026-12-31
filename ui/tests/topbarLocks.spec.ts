@@ -4,7 +4,8 @@
 import { expect, type Page } from '@playwright/test'
 import { PAGES } from '../src/app/route'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { chart, open as openManual, ticket } from './manualPage'
+import { chain, chart, ticket } from './manualPage'
+import { CALL_5990, openTicket } from './manualTicket'
 import { test } from './replay/engine'
 import { book, followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
@@ -36,15 +37,18 @@ async function signedIn(page: Page, engine: { play: (recording: object) => Promi
 }
 
 test('T-UI-058 with the link lost no key arms or sends an order, and the tabs still work', async ({ page, engine }) => {
-  await openManual(page, engine)
-  await expect(ticket(page).getByLabel('Loaded contract')).toBeVisible()
+  await openTicket(page, engine)
+  await chain(page).getByRole('button', { name: CALL_5990 }).click()
+  await ticket(page).getByRole('button', { name: '25%' }).click()
+  const buy = ticket(page).locator('button[data-tone]')
+  await expect(buy).toBeEnabled()
   await silence(page)
   await page.keyboard.press('b')
   await page.waitForTimeout(1000)
   for (const key of ['Enter', 'x', 'Shift+X', 'Shift+F']) await page.keyboard.press(key)
   await expect(ticket(page)).not.toContainText('ARMED')
   await expect(page.locator('dialog[open]')).toHaveCount(0)
-  await expect(ticket(page).getByRole('button', { name: /^BUY/ }).first()).toBeDisabled()
+  await expect(buy).toBeDisabled()
   const fiveMinutes = chart(page).getByRole('button', { name: '5m', exact: true })
   await fiveMinutes.click()
   await expect(fiveMinutes).toHaveAttribute('aria-pressed', 'true')

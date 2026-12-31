@@ -1,8 +1,8 @@
 // The upper half of the Manual page on the engine's own answers (REQ-UI-057): the tabs' prices, the
 // chart, the chain, the chart of a strike, the VIX ring and the fill state (REQ-UI-015, -016, -053).
-// The ticket below and beside it still runs on the old sample data.
+// The ticket and the strip below have their own tests in `manual.spec.ts`.
 import { expect, type Page } from '@playwright/test'
-import { changeStub, readApi, signIn, stubApi } from './helpers'
+import { signIn } from './helpers'
 import { chain, changed, chart, large, open, strikeRow, tabs, ticket } from './manualPage'
 import { test } from './replay/engine'
 
@@ -13,14 +13,13 @@ const CALL_5990 = 'Call 5990, ask 18.90: load it'
 
 test.describe('the upper half of Manual in the afternoon of the sample day', () => {
   test.beforeEach(async ({ page, engine }) => {
-    await stubApi(page, { '/api/manual': 'passthrough' })
     await show(page, engine, 'afternoon')
     await expect(chain(page).getByRole('grid')).toBeVisible()
   })
 
   test('has a tab for each instrument that can be traded, with the price and the change of the engine, and says the figures are invented', async ({ page }) => {
     await expect(tabs(page).getByRole('tab')).toHaveCount(3)
-    await expect(tabs(page).getByRole('tab', { name: /SPX/ })).toContainText('$6,006.14')
+    await expect(tabs(page).getByRole('tab', { name: /SPX/ })).toContainText('6,006.14')
     await expect(tabs(page).getByRole('tab', { name: /SPX/ })).toContainText('+0.26%')
     await expect(tabs(page).getByRole('tab', { name: /SPY/ })).toContainText('—')
     await expect(tabs(page).getByRole('tab', { name: /SPY/ }).getByRole('img', { name: 'Feed Down' })).toBeVisible()
@@ -44,21 +43,11 @@ test.describe('the upper half of Manual in the afternoon of the sample day', () 
     await expect(chart(page).getByRole('img', { name: 'Candles, 41 bars' })).toBeVisible()
   })
 
-  test('chooses a strike by a click, gives the ticket the strike and the side and no price, and says the ticket is old', async ({ page }) => {
+  test('chooses a strike by a click and gives the ticket that contract with the bid and the ask of the chain', async ({ page }) => {
     await chain(page).getByRole('button', { name: CALL_5990 }).click()
-    await expect(ticket(page)).toContainText('SPX 5990C')
-    await expect(ticket(page)).toContainText('The prices in this ticket are old sample prices, not the ones in the option chain. The ticket moves to the engine in a later step.')
-    for (const price of ['18.40', '18.90', '18.65']) await expect(ticket(page)).not.toContainText(price)
+    const loaded = ticket(page).getByLabel('Loaded contract')
+    for (const text of ['SPX 5990 Call', 'bid 18.40', 'ask 18.90']) await expect(loaded).toContainText(text)
     await expect(strikeRow(page, 5990)).toHaveAttribute('data-chosen', 'true')
-  })
-
-  test('says that the ticket has no price for a strike that the old sample data lacks, and shows none of another', async ({ page }) => {
-    const wire = await readApi<{ chain: { rows: { strike: number }[] } }>(page, '/api/manual')
-    await changeStub(page, '/api/manual', { json: { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.filter((r) => r.strike !== 5990) } } })
-    await chain(page).getByRole('button', { name: CALL_5990 }).click()
-    await expect(ticket(page)).toContainText('The old sample data has no price for this strike.')
-    await expect(ticket(page)).toContainText('SPX 5990')
-    await expect(ticket(page)).not.toContainText(/BID\s*\d/)
   })
 
   test('draws the chosen contract, in the page and large, from the bars of that contract alone', async ({ page }) => {
@@ -78,7 +67,6 @@ test.describe('the upper half of Manual in the afternoon of the sample day', () 
 
   test('says of an instrument without options that there is no chain and no bars, and shows no figure of another', async ({ page }) => {
     await tabs(page).getByRole('tab', { name: /SPY/ }).click()
-    await page.getByRole('dialog', { name: 'Switch to SPY?' }).getByRole('button', { name: 'Switch anyway' }).click()
     await expect(chain(page)).toContainText('No SPY options that expire today are loaded, so there is no chain.')
     await expect(chart(page)).toContainText('There are no bars of SPY yet.')
     await expect(page.getByRole('status').filter({ hasText: 'No SPY options are loaded right now. New SPY entries wait for them.' })).toBeVisible()
@@ -157,12 +145,9 @@ test('shows no figure while nobody knows where the figures come from', async ({ 
   await expect(page.getByRole('img', { name: /^Candles/ })).toHaveCount(0)
 })
 
-test('in a plain browser the upper half says that it needs the app, and the ticket still works', async ({ page }) => {
+test('in a plain browser the page says that it needs the app, and shows no ticket and no figure', async ({ page }) => {
   await signIn(page)
   await page.goto('/#manual-orders')
   await expect(page.getByRole('status').filter({ hasText: 'needs the Intellect app' })).toBeVisible()
-  await expect(tabs(page).getByRole('tab')).toHaveCount(3)
-  await expect(ticket(page)).toContainText(/SPX \d+[CP]/)
-  await expect(ticket(page)).not.toContainText('old sample prices')
-  await expect(page.getByRole('grid')).toHaveCount(0)
+  for (const part of [ticket(page), tabs(page), page.getByRole('grid'), page.getByRole('table')]) await expect(part).toHaveCount(0)
 })

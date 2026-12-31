@@ -11,6 +11,6 @@
 .venue[data-state='DOWN'] { border-color: var(--tone-bad); }
 .venue b { font-weight: 800; color: #e5edf7; }
 .venue[data-linked='false'] b { color: #64748b; }
-.venue i { padding: 0 5px; border-radius: 3px; font: 800 8px var(--font-mono); font-style: normal; letter-spacing: 1px; color: #0b1220; background: var(--gold); }
+.book { display: contents; }
 .venue em { font-style: normal; color: #94a3b8; font-variant-numeric: tabular-nums; }
 .split { margin: 0; font: 10px var(--font-mono); color: #64748b; }

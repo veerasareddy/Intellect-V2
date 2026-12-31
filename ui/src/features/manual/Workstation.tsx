@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import type { Manual } from '@/data/manual'
-import type { Positions } from '@/data/positions'
-import { NeedsApp } from '@/shared/NeedsApp'
+import type { TicketEngine } from '@/data/ticketEngine'
+import type { Actions } from '@/shared/positions/useActions'
 import { isOld } from '@/shared/useAsked'
-import { atStrike, TRADED } from './logic/market'
+import { followOrder } from './logic/follow'
+import { atStrike } from './logic/market'
 import { Banners } from './parts/Banners'
 import { ChainPanel } from './parts/ChainPanel'
 import { InstrumentTabs } from './parts/InstrumentTabs'
@@ -13,15 +13,25 @@ import { SpreadLine } from './parts/SpreadLine'
 import { StripArea } from './parts/StripArea'
 import { TicketPanel } from './parts/TicketPanel'
 import { WorkstationDialogs } from './parts/WorkstationDialogs'
+import type { Book } from './useBook'
+import type { Entry } from './useEntry'
 import { useManualKeys } from './useManualKeys'
 import { CONTEXT_MS, useChain, useVix, type Market } from './useMarket'
-import { useStripActions } from './useStripActions'
-import { useStripView } from './useStripView'
-import { useSwitch } from './useSwitch'
 import { useTicketSession } from './useTicketSession'
 import styles from './Workstation.module.css'
 
-interface WorkstationProps { readonly data: Manual; readonly market: Market; readonly stale: boolean; readonly strip: Positions | null; readonly reload: () => void; readonly reloadStrip: () => void; readonly legend: boolean; readonly onLegend: (open: boolean) => void }
+interface WorkstationProps {
+  readonly symbol: string
+  readonly market: Market
+  /** The commands on what is held live above the instrument, so a change of it forgets none. */
+  readonly actions: Actions
+  readonly orders: TicketEngine
+  readonly book: Book
+  readonly entry: Entry
+  readonly onInstrument: (symbol: string) => void
+  readonly legend: boolean
+  readonly onLegend: (open: boolean) => void
+}
 
 /** The VIX for the gauge, and the word on how current it is. */
 function vixShown(market: Market, vix: ReturnType<typeof useVix>) {
@@ -30,35 +40,34 @@ function vixShown(market: Market, vix: ReturnType<typeof useVix>) {
 }
 
 /** The whole Manual workstation for one instrument. Remounted when the instrument changes, so nothing carries over from the last one. */
-export function Workstation({ data, market, stale, strip, reload, reloadStrip, legend, onLegend }: WorkstationProps) {
-  const session = useTicketSession(data, strip, reloadStrip)
+export function Workstation({ symbol, market, actions, orders,book, entry, onInstrument, legend, onLegend }: WorkstationProps) {
+  const chain = useChain(market.engine, symbol)
+  // Nothing of a chain whose source is not known is shown, so nothing of it can be ordered.
+  const known = market.known ? chain.data : null
+  const session = useTicketSession({ symbol, chain: known, engine: orders, route: book.route, entry })
   const [strikeChart, setStrikeChart] = useState(false)
-  const sw = useSwitch(data.symbol, reload)
-  const actions = useStripActions(reloadStrip)
-  const view = useStripView(strip, data.symbol, session.contractId)
-  const chain = useChain(market.engine, data.symbol)
+  const [picked, setPicked] = useState<string | null>(null)
+  const mine = book.positions.filter((p) => p.contract?.instrument === symbol)
+  // The row the keys exit: the one the owner clicked, else the one of the contract on the ticket, else the only one.
+  const selected = mine.find((p) => p.trade_id === picked) ?? mine.find((p) => p.contract?.contract_id === session.contract?.contractId) ?? (mine.length === 1 ? mine[0] : undefined) ?? null
   const vix = useVix(market.engine)
-  // The engine's contract at the strike and side of the ticket, for the charts. No price of it goes into the ticket.
-  const contract = atStrike(market.known ? chain.data : null, session.ticket.strike, session.ticket.right)
-  useManualKeys({ data, session, selectedRow: view.selected, legend, onLegend, onInstrument: sw.request, onAsk: actions.ask })
+  const contract = atStrike(known, session.ticket.strike, session.ticket.right)
+  const followed = entry.placed === null ? null : followOrder(entry.placed, book.orders ?? [], book.positions, book.old)
+  useManualKeys({ symbol, session, selectedRow: selected, pending: actions.pending, legend, onLegend, onInstrument, onAsk: actions.ask })
   const openChart = (): void => { setStrikeChart(true) }
   return (
     <div className={styles.body}>
-      <MetricsStrip data={data} strip={strip} inApp={market.engine !== null} {...vixShown(market, vix)} />
-      <Banners data={data} inApp={market.engine !== null} stale={stale} switching={sw.switching} switchError={sw.error} />
-      <InstrumentTabs instruments={data.instruments.filter((i) => TRADED.includes(i.symbol))} market={market} switching={sw.switching} onSelect={sw.request} />
+      <MetricsStrip book={book} {...vixShown(market, vix)} />
+      <Banners book={book} />
+      <InstrumentTabs selected={symbol} market={market} onSelect={onInstrument} />
       <div className={styles.grid}>
-        {market.engine === null ? <div className={styles.need}><NeedsApp title="Chart and option chain" /></div> : (
-          <>
-            <PriceChart market={market} symbol={data.symbol} currency={data.currency} contract={contract} onOpenStrike={openChart} />
-            <ChainPanel symbol={data.symbol} feed={chain} known={market.known} sourceProblem={market.readiness.problem} strike={session.ticket.strike} right={session.ticket.right} positions={view.positions} orders={view.orders} onLoad={(right, strike, entry) => { session.dispatch({ kind: 'load', right, strike, ...(entry === undefined ? {} : { entry }) }) }} onChart={(right, strike) => { session.dispatch({ kind: 'load', right, strike }); openChart() }} />
-          </>
-        )}
-        <TicketPanel data={data} session={session} oldPrices={market.engine !== null} onChart={openChart} />
+        <PriceChart market={market} symbol={symbol} currency="USD" contract={contract} onOpenStrike={openChart} />
+        <ChainPanel symbol={symbol} feed={chain} known={market.known} sourceProblem={market.readiness.problem} strike={session.ticket.strike} right={session.ticket.right} positions={book.positions} orders={book.orders ?? []} onLoad={(right, strike, entryKey) => { session.dispatch({ kind: 'load', right, strike, ...(entryKey === undefined ? {} : { entry: entryKey }) }) }} onChart={(right, strike) => { session.dispatch({ kind: 'load', right, strike }); openChart() }} />
+        <TicketPanel symbol={symbol} session={session} route={book.route} entry={entry} followed={followed} onChart={openChart} />
       </div>
-      <StripArea symbol={data.symbol} strip={strip} view={view} actions={actions} />
-      <SpreadLine open={data.spreads_open} />
-      <WorkstationDialogs data={data} market={market} chain={chain} contract={contract}strip={strip} session={session} sw={sw} actions={actions} legend={legend} onLegend={onLegend} strikeChart={strikeChart} onStrikeChart={setStrikeChart} />
+      <StripArea symbol={symbol} book={book} actions={actions} selected={selected?.trade_id ?? null} onSelect={setPicked} />
+      <SpreadLine />
+      <WorkstationDialogs symbol={symbol} market={market} chain={chain} route={book.route} entry={entry} session={session} legend={legend} onLegend={onLegend} strikeChart={strikeChart} onStrikeChart={setStrikeChart} />
     </div>
   )
 }

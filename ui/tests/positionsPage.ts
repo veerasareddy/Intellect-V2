@@ -1,11 +1,11 @@
 // The Positions page on the engine's own recordings (`openRecorded`), and TEST MESSAGES for what a
 // played day never brings: a gap, a stuck exit, a short, a refusal by the broker, a lost answer.
-// Those are built on the contract types (`features/positions/testData.ts`).
+// Those are built on the contract types (`shared/positions/testData.ts`).
 import { readFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import type { Order, Positions, Venue } from '../src/contract/types'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { held, order, position, sale, totals } from '../src/features/positions/testData'
+import { held, order, position, sale, totals } from '../src/shared/positions/testData'
 import type { test } from './replay/engine'
 import { followed, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'

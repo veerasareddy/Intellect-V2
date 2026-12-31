@@ -1,22 +1,26 @@
-import type { Manual } from '@/data/manual'
+import type { Route } from '../logic/route'
 import styles from './RouteChips.module.css'
-interface Props { readonly data: Manual; readonly onBroker: (id: string | null) => void; readonly onLegend: () => void }
+
+interface Props { readonly route: Route; readonly onPick: (account: string) => void; readonly onLegend: () => void }
+
+const BOOK = (route: Route): string => (route.environment === null ? '—' : route.simulated ? 'Simulator' : route.environment === 'live' ? 'LIVE' : 'PAPER')
+
 /**
- * Where a manual order goes (REQ-UI-050), in the page header: any connected broker can be chosen for this order (the order broker set in
- * Config is the starting choice, and the engine's own orders always use it), LIVE in red when it is real money. Dry Run is in the top bar.
+ * Where a manual order goes (REQ-UI-050), in the page header: the accounts the engine names, LIVE in red when it is real
+ * money. Dry Run is in the top bar.
  */
-export function RouteChips({ data, onBroker, onLegend }: Props) {
-  const r = data.route
+export function RouteChips({ route, onPick, onLegend }: Props) {
   return (
     <>
-      <span className={styles.route} data-real={r.real_money} data-ready={r.broker_connected}>
+      <span className={styles.route} data-real={route.real} data-ready={route.account !== null}>
         <b>Send to</b>
-        <select className={styles.pick} aria-label="Send this order to" value={r.venue_id} onChange={(e) => { onBroker(r.choices.find((c) => c.id === e.target.value)?.is_default ? null : e.target.value) }}>
-          {r.choices.map((c) => <option key={c.id} value={c.id}>{c.label}{c.account === null ? '' : ` ${c.account}`} · {c.environment}{c.is_default ? ' (your order broker)' : ''}</option>)}
+        <select className={styles.pick} aria-label="Send this order to" value={route.account ?? ''} disabled={route.choices.length === 0} onChange={(e) => { onPick(e.target.value) }}>
+          {route.account === null ? <option value="">{route.choices.length === 0 ? '—' : 'Choose an account'}</option> : null}
+          {route.choices.map((c) => <option key={c.account} value={c.account}>{c.label}</option>)}
         </select>
-        {r.real_money ? <em>REAL MONEY</em> : null}{r.broker_connected ? null : <em>BROKER {r.venue_state}</em>}
+        <em>{BOOK(route)}{route.real ? ' · REAL MONEY' : ''}</em>
       </span>
-      <button type="button" className={styles.keys} onClick={onLegend} aria-label="Show keyboard shortcuts">⌨ Keys <kbd>?</kbd></button>
+      <button type="button" className={styles.keys} onClick={onLegend} title="Show keyboard shortcuts">⌨ Keys <kbd>?</kbd></button>
     </>
   )
 }

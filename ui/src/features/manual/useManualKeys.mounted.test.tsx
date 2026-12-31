@@ -11,12 +11,14 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const ends: (() => void)[] = []
 afterEach(() => { ends.splice(0).forEach((end) => { end() }) })
 
+interface Asked { readonly command?: string | null; readonly side?: 'LONG' | 'SHORT'; readonly waiting?: readonly string[] }
+
 /** The questions the three keys ask: exit the selected row, cancel all, close all. */
-function pressed(command: string | null): string[] {
+function pressed({ command = null, side = 'LONG', waiting = [] }: Asked = {}): string[] {
   const asked: string[] = []
   const deps = {
-    selectedRow: { trade_id: 'tr_1' }, legend: false, onLegend: vi.fn(), onInstrument: vi.fn(),
-    session: { flow: {} }, data: { instruments: [] }, onAsk: (a: { kind: string }) => { asked.push(a.kind) },
+    selectedRow: { trade_id: 'tr_1', side }, legend: false, onLegend: vi.fn(), onInstrument: vi.fn(),
+    session: { flow: {} }, symbol: 'SPX', pending: (subject: string) => waiting.includes(subject), onAsk: (a: { kind: string }) => { asked.push(a.kind) },
   } as unknown as Parameters<typeof useManualKeys>[0]
   function Keys() {
     useManualKeys(deps)
@@ -31,12 +33,20 @@ function pressed(command: string | null): string[] {
   return asked
 }
 
-describe('the keys of Manual under a lock', () => {
+describe('the keys of Manual that sell or cancel', () => {
   it('ask where the buttons may be pressed', () => {
-    expect(pressed(null)).toEqual(['exit', 'cancel-all', 'flatten-all'])
+    expect(pressed()).toEqual(['sell', 'cancel-all', 'sell-all'])
   })
 
   it('ask nothing where the buttons are off', () => {
-    expect(pressed('The engine link is lost.')).toEqual([])
+    expect(pressed({ command: 'The engine link is lost.' })).toEqual([])
+  })
+
+  it('ask nothing about a subject whose answer is waited for', () => {
+    expect(pressed({ waiting: ['tr_1', 'sell-all'] })).toEqual(['cancel-all'])
+  })
+
+  it('never offer to sell a short position', () => {
+    expect(pressed({ side: 'SHORT' })).toEqual(['cancel-all', 'sell-all'])
   })
 })

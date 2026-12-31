@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import { dashboardAfterTheDay, playedDay } from '../playedDay'
+import { held, order, position } from '../../src/shared/positions/testData'
+import { chain, ticket } from '../manualPage'
+import { CALL_5990, openTicket } from '../manualTicket'
 import { BUSY, openPositions } from '../positionsPage'
 import type { test } from '../replay/engine'
 import { buildTheScanner, make, upToThePreview } from '../studioBuilderPage'
@@ -158,6 +161,25 @@ export const PAGES: readonly Moved[] = [
     open: async (page, engine) => {
       await openPositions(page, engine, BUSY)
       await expect(page.getByRole('region', { name: 'Working orders' })).toContainText('no position yet')
+    },
+  },
+  {
+    // The whole page with a checked ticket, a position and its sell order. TEST MESSAGES for the ticket
+    // and the strip; the chain and the chart are the engine's recording.
+    name: 'manual',
+    // The approved small grey (CR-159): the word "Spreads" of the line at the foot, and the line
+    // under the bid on its green tint.
+    faint: [['#64748b', '#0c1423']],
+    faintAtSomeSizes: [['#64748b', '#0c1e24']],
+    pictured: (page) => page.getByRole('heading', { name: 'Manual Orders' }),
+    open: async (page, engine) => {
+      await openTicket(page, engine, { positions: held([position()]), orders: [order()] })
+      await chain(page).getByRole('button', { name: CALL_5990 }).click()
+      await ticket(page).getByRole('button', { name: '25%' }).click()
+      await expect(ticket(page).locator('button[data-tone]')).toHaveText(/^BUY 1 SPX 5990 Call/)
+      await expect(page.getByRole('table', { name: 'Working orders on SPX' })).toBeVisible()
+      // The click on "25%" scrolls the ticket's fields; the picture shows them from the top, under the ticket's name.
+      await ticket(page).evaluate((panel) => { for (const one of panel.querySelectorAll('*')) one.scrollTop = 0 })
     },
   },
   {

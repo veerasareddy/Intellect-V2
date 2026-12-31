@@ -1,7 +1,7 @@
 // The Positions page in a browser (REQ-UI-048, T-UI-026): `openRecorded` plays what the engine
 // answered in a played day, `openPositions` TEST MESSAGES for what such a day never brings.
 import { expect, type Page } from '@playwright/test'
-import { held, order, position, totals, waiting } from '../src/features/positions/testData'
+import { held, order, position, totals, waiting } from '../src/shared/positions/testData'
 import { BUSY, command, ENTRY, openPositions, openRecorded } from './positionsPage'
 import { test } from './replay/engine'
 

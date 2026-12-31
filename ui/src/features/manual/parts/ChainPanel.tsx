@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { OptionChain } from '@/contract/types'
-import type { PositionRow, WorkingOrder } from '@/data/positions'
+import type { OptionChain, Order, Position } from '@/contract/types'
 import { dateWritten, percentWritten, written } from '@/shared/decimal'
 import { Panel } from '@/shared/Panel'
 import { Stale } from '@/shared/Stale'
@@ -22,8 +21,8 @@ interface ChainProps {
   readonly sourceProblem: string | null
   readonly strike: number | null
   readonly right: Right
-  readonly positions: readonly PositionRow[]
-  readonly orders: readonly WorkingOrder[]
+  readonly positions: readonly Position[]
+  readonly orders: readonly Order[]
   readonly onLoad: (right: Right, strike: number, entry?: EntryKey) => void
   readonly onChart: (right: Right, strike: number) => void
 }
