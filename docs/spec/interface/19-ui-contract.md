@@ -370,7 +370,8 @@ the only ones about the owner, the brokers and the market that a locked app is g
 
 ```json
 { "data_state": "CHECKING" | "UPDATING" | "READY",
-  "owner": { "state": "NONE" | "PRESENT" | "SECRET_MISSING", "totp": false, "earlier_install": false },
+  "owner": { "state": "NONE" | "PRESENT" | "SECRET_MISSING", "totp": false, "earlier_install": false,
+             "setup_due": true },
   "stops": { "running": true, "not_connected": ["ibkr"], "not_watched": false },
   "alerts_waiting": 2,
   "session": { "session": "sample-day", "kind": "RECORDED" | "SYNTHETIC" },
@@ -392,6 +393,11 @@ the only ones about the owner, the brokers and the market that a locked app is g
   Otherwise it is absent (ADR-0056).
 - `state` of the owner is `NONE` on a first run and `SECRET_MISSING` when the code of the same meaning (§3)
   would be the answer to a sign-in. `earlier_install` is true when a first run finds the marker of 21 §2.
+- `setup_due` says whether the set-up list of 25 §2 is shown after sign-in. It is true while the owner's `state` is
+  `PRESENT`, no session is loaded, no `owner.finish_setup` since the owner was created carried `"show_again": false`,
+  and none has been accepted since the engine's last start (04 §6); otherwise false. So an `owner.finish_setup` hides
+  the list for the rest of that start, and with `"show_again": true` it is shown again at the next. The page follows
+  the field and stores nothing about the list (T-API-178, ADR-0063).
 - `stops` is what the locked page says about stops (21 §5). `running` is false until the start has
   finished, while the trading core stalls (04 §7a), and while neither the journal nor `emergency.log` takes
   a record. `not_connected` lists the linked and enabled brokers that are not connected. `not_watched` is
