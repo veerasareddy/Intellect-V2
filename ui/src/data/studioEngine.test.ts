@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Transport } from './bridge'
 import { studioEngine, type StudioEngine } from './studioEngine'
 
-interface Body { readonly id?: string; readonly name?: string; readonly version?: number }
+interface Body { readonly id?: string; readonly name?: string; readonly version?: number; readonly draft_version?: number; readonly draft_hash?: string; readonly base_version?: number | null }
 interface Request { readonly body?: Body; readonly id?: string }
 interface Exchange {
   readonly line: { readonly op: string; readonly request?: Request }
@@ -28,6 +28,11 @@ const CALLS: Readonly<Record<string, (engine: StudioEngine, request: Request) =>
   'studio.resume': (e, r) => e.resume(r.body?.id ?? '', r.body?.version ?? 0),
   'studio.archive': (e, r) => e.archive(r.body?.id ?? ''),
   'studio.restore': (e, r) => e.restore(r.body?.id ?? '', 'typed'),
+  'studio.catalogue': (e) => e.catalogue(),
+  'studio.save_draft': (e, r) => e.saveDraft(r.body as never),
+  'studio.validate': (e, r) => e.validate(r.body?.id ?? '', r.body?.draft_version ?? 0),
+  'studio.preview': (e, r) => e.preview(r.body?.id ?? ''),
+  'studio.apply': (e, r) => e.apply(r.body?.id ?? '', r.body?.draft_hash ?? '', r.body?.base_version ?? null),
 }
 
 function transport(reply: unknown) {
@@ -56,7 +61,7 @@ function asked({ op, request }: Exchange['line']): unknown {
   return request?.body ?? request
 }
 
-const NAMES = ['studio-drafts', 'studio-in-force-first-records-by-the-test', 'studio-not-readable-first-records-by-the-test', 'studio-preview-and-apply']
+const NAMES = ['studio-drafts', 'studio-in-force-first-records-by-the-test', 'studio-not-readable-first-records-by-the-test', 'studio-preview-and-apply', 'studio-builder']
 
 describe.each(NAMES)('the recording %s', (name) => {
   const calls = recorded(name).filter((one) => one.line.op in CALLS)

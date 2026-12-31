@@ -79,7 +79,7 @@ function Loaded({ studio, state, rows, old }: LoadedProps) {
   return (
     <>
       {open !== undefined ? (
-        <Detail key={open.id} studio={studio} row={open} state={state} disabled={locked(open.id)} onSelect={made} onBack={() => { setKind(open.kind); setLeft(open.id); setPicked(null) }} />
+        <Detail key={open.id} studio={studio} row={open} state={state} rows={rows} disabled={locked(open.id)} onSelect={made} onBack={() => { setKind(open.kind); setLeft(open.id); setPicked(null) }} />
       ) : (
         <>
           <Bar rows={rows} kind={kind} show={show} query={query} disabled={locked(NEW)} onKind={setKind} onShow={setShow} onQuery={setQuery} onNew={() => { remember(); setMaking(kind) }} />

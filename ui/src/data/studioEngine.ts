@@ -1,13 +1,15 @@
 // What the Rust engine serves of the Scanner and Strategy Studio (19 §4), inside the app only: the
-// list, one definition, what an archive affects, the lifecycle commands and the topic `studio`.
+// list, one definition, what an archive affects, the catalogue, the lifecycle commands, the steps of
+// a draft and the topic `studio`.
 // Answers are passed on as the engine sent them; whether something may run is never decided here.
 import { z } from 'zod'
 import type {
-  Accepted, AppliedVersion, ArchiveImpact, ConditionGroup, ConditionNode, DefinitionBody,
-  DefinitionDetail, DefinitionProblem, DefinitionRow, Definitions, RuleGate, StudioChange,
-  StudioCreate, StudioCreated, StudioTemplate, StudioTemplates,
+  Accepted, AppliedVersion, ArchiveImpact, DefinitionBody, DefinitionDetail, DefinitionProblem, DefinitionRow,
+  Definitions, RuleGate, StudioCatalogue, StudioChange, StudioCreate, StudioCreated, StudioPreviewed,
+  StudioSaveDraft, StudioTemplate, StudioTemplates,
 } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type TopicEvent, type Transport } from './bridge'
+import { CATALOGUE, group, PREVIEWED } from './studioBuild'
 
 const text = z.string()
 const word = text.nullable()
@@ -25,12 +27,7 @@ const rowFields = {
 const row = contractSchema<DefinitionRow>()(z.strictObject(rowFields))
 export const DEFINITIONS = contractSchema<Definitions>()(z.strictObject({ definitions: z.array(row) }))
 
-// The bodies are what the editor of M1-83 opens. The list shows none of them, but an answer is
-// checked whole.
-const condition = z.object({ type: text, look_at: text, time_frame: z.enum(['1m', '2m', '5m', '10m', '15m', '30m', '1h', '1d']) })
-  .catchall(z.union([z.number(), text]))
-const node: z.ZodType<ConditionNode> = z.lazy(() => z.union([group, condition]))
-const group: z.ZodType<ConditionGroup> = z.lazy(() => z.strictObject({ group: z.enum(['ALL', 'ANY', 'NOT']), members: z.array(node) }))
+// The bodies are what the builder opens and sends back.
 const gate = contractSchema<RuleGate>()(z.strictObject({ preset: z.enum(['OFF', 'STANDARD', 'STRICT', 'CUSTOM']), condition: group.nullable() }))
 const scannerFields = {
   kind: z.literal('SCANNER'), name: text, catalogue_version: count, instrument: word, direction: side.nullable(),
@@ -92,6 +89,7 @@ export interface StudioEngine {
   readonly list: () => Promise<Answer<Definitions>>
   readonly detail: (id: string) => Promise<Answer<DefinitionDetail>>
   readonly templates: () => Promise<Answer<StudioTemplates>>
+  readonly catalogue: () => Promise<Answer<StudioCatalogue>>
   readonly impact: (id: string) => Promise<Answer<ArchiveImpact>>
   readonly create: (body: StudioCreate) => Promise<Answer<StudioCreated>>
   readonly duplicate: (id: string) => Promise<Answer<StudioCreated>>
@@ -99,6 +97,11 @@ export interface StudioEngine {
   readonly pause: (id: string, version: number) => Promise<Answer<Accepted>>
   readonly resume: (id: string, version: number) => Promise<Answer<Accepted>>
   readonly archive: (id: string) => Promise<Answer<Accepted>>
+  readonly saveDraft: (draft: StudioSaveDraft) => Promise<Answer<Accepted>>
+  readonly validate: (id: string, draftVersion: number) => Promise<Answer<Accepted>>
+  /** Replays the saved draft over stored sessions, read-only, and answers with what it would have done. */
+  readonly preview: (id: string) => Promise<Answer<StudioPreviewed>>
+  readonly apply: (id: string, draftHash: string, baseVersion: number | null) => Promise<Answer<Accepted>>
   /** The password goes with this one call and is kept nowhere. */
   readonly restore: (id: string, password: string) => Promise<Answer<Accepted>>
   /** Returns the function that unsubscribes. */
@@ -113,6 +116,7 @@ export function studioEngine(inside: () => boolean = insideApp, transport?: Tran
     list: () => bridge.query('studio.definitions', { kind: null, state: null }, DEFINITIONS),
     detail: (id) => bridge.query('studio.definition', { id }, detail),
     templates: () => bridge.query('studio.templates', {}, templates),
+    catalogue: () => bridge.query('studio.catalogue', {}, CATALOGUE),
     impact: (id) => bridge.query('studio.archive_impact', { id }, impact),
     create: (what) => bridge.command('studio.create', what, created).send(),
     duplicate: (id) => bridge.command('studio.duplicate', { id }, created).send(),
@@ -120,6 +124,10 @@ export function studioEngine(inside: () => boolean = insideApp, transport?: Tran
     pause: (id, at) => bridge.command('studio.pause', { id, version: at }, ACCEPTED).send(),
     resume: (id, at) => bridge.command('studio.resume', { id, version: at }, ACCEPTED).send(),
     archive: (id) => bridge.command('studio.archive', { id }, ACCEPTED).send(),
+    saveDraft: (draft) => bridge.command('studio.save_draft', draft, ACCEPTED).send(),
+    validate: (id, draftVersion) => bridge.command('studio.validate', { id, draft_version: draftVersion }, ACCEPTED).send(),
+    preview: (id) => bridge.command('studio.preview', { id }, PREVIEWED).send(),
+    apply: (id, draftHash, baseVersion) => bridge.command('studio.apply', { id, draft_hash: draftHash, base_version: baseVersion }, ACCEPTED).send(),
     restore: (id, password) => bridge.command('studio.restore', { id, reauth: { password } }, ACCEPTED).send(),
     watch: (listener) => bridge.subscribe('studio', { snapshot: DEFINITIONS, delta: STUDIO_CHANGE }, listener),
   }

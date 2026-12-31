@@ -32,7 +32,7 @@ export interface StudioState {
 }
 
 /** The state that the topic tells when a command is done. */
-type Done = 'PAUSED' | 'ACTIVE' | 'RENAMED' | 'ARCHIVED' | 'DRAFT'
+type Done = 'PAUSED' | 'ACTIVE' | 'RENAMED' | 'ARCHIVED' | 'DRAFT' | 'VALIDATED' | 'APPLIED'
 
 interface Command {
   /** The definition it is for, or `NEW`. */
@@ -46,14 +46,15 @@ interface Command {
   readonly shows?: (row: DefinitionRow) => boolean
 }
 
-type Outcome = { readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly text: string }
+/** `data` is the answer, or the message of the topic that said it was done; `change` the one that refused it. */
+type Outcome = { readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly text: string; readonly change?: StudioChange }
 
 interface Waiting {
   readonly command: Command
   accepted: boolean
   data: unknown
   /** What the topic said of it; it can be faster than the answer. */
-  heard: { readonly ok: boolean; readonly text: string } | null
+  heard: { readonly ok: boolean; readonly text: string; readonly change: StudioChange } | null
   /** What it came to, once that is known; nothing replaces it. */
   known: Outcome | null
   readonly end: (outcome: Outcome) => void
@@ -131,7 +132,7 @@ function commands(store: Cell, read: () => Promise<void>) {
   const settle = (one: Waiting): void => {
     if (!one.accepted) return
     if (one.command.until === null) finish(one, { ok: true, data: one.data })
-    else if (one.heard !== null) finish(one, one.heard.ok ? { ok: true, data: one.data } : { ok: false, text: one.heard.text })
+    else if (one.heard !== null) finish(one, one.heard.ok ? { ok: true, data: one.heard.change } : { ok: false, text: one.heard.text, change: one.heard.change })
   }
   /** Ends the wait now: with what is known already, else with this. */
   const give = (one: Waiting, outcome: Outcome): void => {
@@ -164,8 +165,8 @@ function commands(store: Cell, read: () => Promise<void>) {
   const heard = (change: StudioChange): void => {
     const one = waiting.get(change.id)
     if (one === undefined) return
-    if (change.state === one.command.until) one.heard = { ok: true, text: '' }
-    else if (change.state === 'REJECTED') one.heard = { ok: false, text: refusedByTopic(change.reason_code) }
+    if (change.state === one.command.until) one.heard = { ok: true, text: '', change }
+    else if (change.state === 'REJECTED') one.heard = { ok: false, text: refusedByTopic(change.reason_code), change }
     settle(one)
   }
   return { run, heard, missed: (rows: readonly DefinitionRow[]) => { snapshot(waiting, rows, give) } }

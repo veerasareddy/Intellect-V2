@@ -290,7 +290,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 36] = [
+const RECORDINGS: [(&str, Before, Script); 37] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -524,6 +524,25 @@ const RECORDINGS: [(&str, Before, Script); 36] = [
             engine.send(STUDIO[1]);
         },
     ),
+    // From an empty list to a scanner and a strategy that run: each is made blank, built in the
+    // builder, saved, checked, previewed and applied, as the page sends it.
+    ("studio-builder.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        engine.send_all(&[STUDIO[0], DEFINITIONS]);
+        let scanner = engine.builds(r#"{"kind":"SCANNER","name":"My scanner"}"#, |body| {
+            body["instrument"] = "SPX".into();
+            body["direction"] = "CALL".into();
+            body["condition"] = serde_json::json!({"group": "ALL", "members": [{
+                "type": "ema_cross", "look_at": "SPX", "time_frame": "2m",
+                "fast": 9, "slow": 21, "direction": "above",
+            }]});
+        });
+        engine.builds(r#"{"kind":"STRATEGY","name":"My strategy"}"#, |body| {
+            body["scanner_ids"] = serde_json::json!([scanner]);
+            body["strike_from_signal"] = true.into();
+        });
+    }),
     // What runs is edited, paused, resumed, archived and brought back.
     (
         "studio-in-force-first-records-by-the-test.json",
@@ -1095,6 +1114,34 @@ impl Recorder {
         self.command(op, &format!(r#"{{"id":"{id}"}}"#))
     }
 
+    /// What the Studio reads after a command while one definition is open: the list, and the
+    /// definition with its history.
+    fn reads(&mut self, id: &str) -> Value {
+        self.send(DEFINITIONS);
+        self.about("studio.definition", id)
+    }
+    /// A blank definition made in the dialog, opened in the builder, changed by `edit` and taken
+    /// through save, check, preview and apply. Gives its id.
+    fn builds(&mut self, blank: &str, edit: impl FnOnce(&mut Value)) -> String {
+        self.send(STUDIO[2]);
+        let made = self.command("studio.create", blank);
+        let id = made["id"].as_str().unwrap().to_owned();
+        let mut body = self.reads(&id)["body"].clone();
+        self.send(STUDIO[3]);
+        edit(&mut body);
+        let draft = format!(r#"{{"id":"{id}","base_version":null,"body":{body}}}"#);
+        self.command("studio.save_draft", &draft);
+        let draft = self.reads(&id)["draft_version"].as_u64().unwrap();
+        self.validate(&id, u32::try_from(draft).unwrap());
+        self.reads(&id);
+        let hash = self.of_it("studio.preview", &id)["draft_hash"].clone();
+        assert!(hash.is_string(), "{id} was not previewed");
+        self.reads(&id);
+        let apply = format!(r#"{{"id":"{id}","draft_hash":{hash},"base_version":null}}"#);
+        self.command("studio.apply", &apply);
+        self.reads(&id);
+        id
+    }
     /// A query about one definition.
     fn about(&mut self, op: &str, id: &str) -> Value {
         self.send(&format!(r#"{{"op":"{op}","request":{{"id":"{id}"}}}}"#))

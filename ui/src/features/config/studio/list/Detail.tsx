@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import type { DefinitionRow } from '@/contract/types'
 import { useCommandLock } from '@/shared/locks'
+import { Build } from '../edit/Build'
 import styles from '../Studio.module.css'
 import { ArchiveDialog } from './ArchiveDialog'
 import { History } from './History'
@@ -69,12 +70,14 @@ function Actions({ studio, row, disabled, onSelect, heading }: ActionsProps) {
 
 interface Props extends Common {
   readonly state: StudioState
+  /** Every row, for the scanners that a strategy can listen to. */
+  readonly rows: readonly DefinitionRow[]
   readonly onSelect: (id: string) => void
   readonly onBack: () => void
 }
 
 /** One definition across the whole width: what it does, what can be asked of it, its history. */
-export function Detail({ studio, row, state, disabled, onSelect, onBack }: Props) {
+export function Detail({ studio, row, state, rows, disabled, onSelect, onBack }: Props) {
   const line = standing(row)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { studio.refresh() }, [studio, row.id])
@@ -92,7 +95,7 @@ export function Detail({ studio, row, state, disabled, onSelect, onBack }: Props
       {line === '' ? null : <p className={styles.note}>{line}</p>}
       {row.live_approved === false ? <p className={styles.note}>Runs with simulated orders only. Live use needs your approval of this version.</p> : null}
       {row.problem === null ? null : <p className={styles.problem} role="alert">{row.problem.message}</p>}
-      {row.state === 'ARCHIVED' ? null : <p className={styles.note}>The editor is not ready in this version. A draft cannot be applied yet.</p>}
+      {row.state === 'ARCHIVED' ? null : <Build studio={studio} row={row} rows={rows} disabled={disabled} />}
       <History studio={studio} row={row} />
     </article>
   )
