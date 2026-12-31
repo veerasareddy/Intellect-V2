@@ -1209,10 +1209,18 @@ impl Recorder {
 }
 
 /// The text of every file, by its name, and every recovery code that was given out while they
-/// were recorded. Each file has an engine of its own, so they are recorded side by side.
+/// were recorded. Each file has an engine of its own, so they are recorded side by side, but no
+/// more at once than the machine has cores: a starved engine misses the planned stop's `NO_ANSWER`
+/// and its session is not loaded.
 fn recorded() -> (BTreeMap<String, String>, Vec<String>) {
-    let recordings = RECORDINGS.map(|it| thread::spawn(move || record(it)));
-    let recorded = recordings.map(|it| it.join().unwrap());
+    let width = thread::available_parallelism().map_or(1, |it| it.get());
+    let lanes = (0..width).map(|lane| {
+        let files = RECORDINGS.into_iter().skip(lane).step_by(width);
+        thread::spawn(move || files.map(record).collect::<Vec<_>>())
+    });
+    let lanes: Vec<_> = lanes.collect();
+    let recorded = lanes.into_iter().flat_map(|it| it.join().unwrap());
+    let recorded: Vec<_> = recorded.collect();
     let codes = recorded.iter().flat_map(|(_, codes)| codes.clone());
     let codes = codes.collect();
     (recorded.into_iter().map(|(file, _)| file).collect(), codes)
