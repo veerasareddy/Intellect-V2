@@ -36,7 +36,7 @@ crates/storage/src/read/trading.rs 618
 crates/storage/src/recording.rs 723
 crates/storage/src/recording.rs::add 103
 crates/storage/src/recording.rs::messages 104
-crates/trading/src/account.rs 839
+crates/trading/src/account.rs 833
 crates/trading/src/account.rs::step 96
 crates/trading/src/account/ladder.rs 1138
 crates/trading/src/account/ledger.rs 1249

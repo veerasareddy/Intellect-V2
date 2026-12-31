@@ -95,6 +95,7 @@ impl Desk {
             can_record: true,
             only_less_risk: false,
             is_replaying: false,
+            hang_limit: Duration::ZERO,
             waits: Waits {
                 ack_timeout: wait,
                 replace_gap: wait,

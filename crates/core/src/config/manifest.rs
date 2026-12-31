@@ -13,6 +13,27 @@ use std::time::Duration;
 /// Every setting of this build, in the order of 18.
 pub const MANIFEST: &[Entry] = &[
     Entry {
+        id: "journal.hang_limit_ms",
+        section: "Brokers & Routing",
+        label: "Longest wait for a stored record",
+        help: "Before an order leaves, Intellect writes a record of it to the disk of this \
+               computer. When that takes longer than this, the write counts as failed: new trades \
+               stop until you press Resume, and stops go out by a second way. With a shorter time \
+               a stop gets out sooner when the disk hangs; with a longer one a slow moment of the \
+               computer stops trading less often.",
+        level: Level::Advanced,
+        value_type: ValueType::Ms(Range {
+            min: 1,
+            max: None,
+            default: Shipped::One(1_000),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000)),
+        scope: Scope::Global,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
         id: "md.exec_quote_max_age_ms",
         section: "Instruments",
         label: "Oldest price a new trade may use",
@@ -1268,6 +1289,8 @@ pub const LANE_MAX_CONCURRENT: u32 = 1;
 /// The values of one version of the configuration, each as its type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// `journal.hang_limit_ms`
+    pub journal_hang_limit_ms: Duration,
     /// `md.exec_quote_max_age_ms`
     pub md_exec_quote_max_age_ms: Duration,
     /// `md.history.entry_gate_coverage_pct`
@@ -1362,6 +1385,7 @@ impl Settings {
     /// `None` when a value is missing or is not of the type of its setting.
     pub fn of(values: &BTreeMap<String, SettingValue>) -> Option<Self> {
         Some(Self {
+            journal_hang_limit_ms: millis(values, "journal.hang_limit_ms")?,
             md_exec_quote_max_age_ms: millis(values, "md.exec_quote_max_age_ms")?,
             md_history_entry_gate_coverage_pct: percent(
                 values,

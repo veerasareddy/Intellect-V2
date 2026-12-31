@@ -218,7 +218,7 @@ fn without_cover(share: &Allocation, bound: Bound, turn: &Turn) -> Option<OpenGa
     }
     let sells = bound.every_sell_of(share);
     let covered = sells.fold(0, |sum: u32, order| {
-        sum.saturating_add(cover_of(order, held, &share.management))
+        sum.saturating_add(cover_of(order, held, &share.management, turn))
     });
     let uncovered = held.saturating_sub(covered);
     (uncovered > 0).then(|| OpenGap {
@@ -229,13 +229,13 @@ fn without_cover(share: &Allocation, bound: Bound, turn: &Turn) -> Option<OpenGa
     })
 }
 
-/// The table of 13 §6. An order that has not left covers nothing as long as
-/// `journal.hang_limit_ms` has no value: nobody has said how long it may be believed.
-fn cover_of(order: &Order, held: u32, management: &Management) -> u32 {
+/// The table of 13 §6.
+fn cover_of(order: &Order, held: u32, management: &Management, turn: &Turn) -> u32 {
     if order.is_imported() || order.came_back() {
         return 0;
     }
     let left = match order.state() {
+        OrderState::Created if is_believed(order, turn) => order.open_qty(),
         OrderState::Submitting => order.open_qty(),
         OrderState::CancelPending if !is_exit(order) => 0,
         _ => order.working_qty(),
@@ -243,6 +243,14 @@ fn cover_of(order: &Order, held: u32, management: &Management) -> u32 {
     let is_small = is_the_owners(order.created().purpose) && !closes_by_itself(management);
     let sells_all = is_exit(order) && !is_small;
     if sells_all && left > 0 { held } else { left }
+}
+
+/// An order that has not left is believed for `journal.hang_limit_ms` from its record on, by the
+/// clock of the wall. A clock that was set back since then gives it nothing.
+fn is_believed(order: &Order, turn: &Turn) -> bool {
+    let since = turn.ts_ns.0.saturating_sub(order.created_at().0);
+    let limit = i64::try_from(turn.wiring.hang_limit.as_nanos()).unwrap_or(i64::MAX);
+    (0..limit).contains(&since)
 }
 
 impl Told {

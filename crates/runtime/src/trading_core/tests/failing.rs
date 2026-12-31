@@ -1222,6 +1222,8 @@ fn req_prt_013_the_net_does_not_count_the_time_of_a_resume() {
         let account = both.bench.core.seats[0].account();
         account.longest_without_cover()
     };
+    // The sell in CREATED is believed for `journal.hang_limit_ms`, 1 s.
+    both.goes_on(10);
     let bare = without_cover(&both);
     both.goes_on(1);
     assert_eq!(without_cover(&both), bare + TICK);

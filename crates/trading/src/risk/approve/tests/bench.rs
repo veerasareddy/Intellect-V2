@@ -986,6 +986,7 @@ fn with_wiring<T>(
         can_record: true,
         only_less_risk: false,
         is_replaying: false,
+        hang_limit: Duration::ZERO,
         waits: Waits {
             ack_timeout: world.ack_timeout,
             replace_gap: hour,

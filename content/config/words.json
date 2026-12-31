@@ -16,6 +16,14 @@
       "ui_widget": "number",
       "unit": "minutes"
     },
+    "journal.hang_limit_ms": {
+      "factor": "0.001",
+      "help": "Before an order leaves, Intellect writes a record of it to the disk of this computer. When that takes longer than this, the write counts as failed: new trades stop until you press Resume, and stops go out by a second way. With a shorter time a stop gets out sooner when the disk hangs; with a longer one a slow moment of the computer stops trading less often.",
+      "label": "Longest wait for a stored record",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
     "ladder.reprices": {
       "factor": "1",
       "help": "When the sell order of a stop does not fill, Intellect lowers it at most this many times and then sells at the market price. At 0 the market order follows the first sell order. More times keep a limit on the price for longer, and that can cost more while the market falls.",

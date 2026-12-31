@@ -820,6 +820,7 @@ fn the_reference_page_shows_each_value_as_the_owner_sees_it() {
         "`a.daily` | time | 17:05 | read in `a.zone` | HOT | R-5",
         "`venue.{venue}.on` | bool | false / true | — | HOT | R-6",
         "`a.cap` | money or unset | unset | 1–5 | HOT | R-7",
+        "`a.once_ms` | ms | 1000 | > 0 | HOT | R-8",
     ];
     let words =
         |unit: &str, factor: &str| entry(&[("unit", json!(unit)), ("factor", json!(factor))]);
@@ -838,6 +839,7 @@ fn the_reference_page_shows_each_value_as_the_owner_sees_it() {
         "a.wait_ms": words("seconds", "0.001"), "a.share": words("%", "100"),
         "a.on": of_type("toggle"), "a.price": price, "a.daily": of_type("time"),
         "venue.{venue}.on": of_type("toggle"), "a.cap": words("USD", "1"),
+        "a.once_ms": words("seconds", "0.001"),
     });
     let spec = tables(&rows);
     let rows = table::rows(&spec).unwrap();
@@ -859,6 +861,7 @@ fn the_reference_page_shows_each_value_as_the_owner_sees_it() {
         "17:05 | a time of day in the zone of `a.zone` | At once | `a.daily` | R-5",
         "ibkr: off, tastytrade: on | on or off | At once | `venue.{venue}.on` | R-6",
         "not set | 1 to 5 USD | At once | `a.cap` | R-7",
+        "1 second | 0.001 seconds or more | At once | `a.once_ms` | R-8",
     ];
     let expected = expected.iter().enumerate();
     let expected = expected.map(|(at, line)| format!("| Name {at} | It is late. | {line} |\n"));

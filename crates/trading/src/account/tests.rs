@@ -241,6 +241,8 @@ struct Desk {
     identity: Option<NativeOrderIdentity>,
     capabilities: VenueCapabilities,
     replace_gap: i64,
+    /// `journal.hang_limit_ms`. Only the tests of the net give a sell in CREATED any time.
+    hang_limit: i64,
     fee_report: i64,
     /// The fee table of the broker for the underlying of `contract`, when a test needs one.
     fees: Option<FeeSchedule>,
@@ -357,6 +359,7 @@ impl Desk {
                 ],
             },
             replace_gap: 2_000 * MS,
+            hang_limit: 0,
             fee_report: FEE_REPORT,
             fees: None,
             official_close: None,
@@ -501,6 +504,7 @@ impl Desk {
             can_record: self.can_record,
             only_less_risk: self.only_less_risk,
             is_replaying: self.is_replaying,
+            hang_limit: ns(self.hang_limit),
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),
