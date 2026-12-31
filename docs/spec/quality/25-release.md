@@ -51,7 +51,8 @@ What a first run is, and what a password and the recovery code are, is defined o
 - Each line reads served state. A line whose milestone is not built yet is not shown.
 - "Go to the Dashboard" works with every line open. It sends `owner.finish_setup`, which also says whether
   the owner ticked "Do not show this again". Until that is ticked, every start shows the list after
-  sign-in, also when the app was closed half way through a first run.
+  sign-in, also when the app was closed half way through a first run. The page reads this from `setup_due` of
+  `system.status` (19 §4, ADR-0063).
 - The first `owner.finish_setup`, or the first session that is loaded, ends the first run. If no paper
   account is linked then, paper Dry Run is set ON and the paper manual route SIM (16 §4a).
 - While a session is played the list is not shown. It comes back with the normal start after it.
