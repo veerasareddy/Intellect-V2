@@ -14,10 +14,8 @@ test.describe('analytics on the engine', () => {
     await playedDay(page)
   })
 
-  // Portfolio first: the recording holds no leaving of the three topics that Analytics follows.
+  // Analytics first: the recording holds its leaving of the three topics it follows.
   test('shows the same figures as Portfolio for the same trade, with the sample size', async ({ page }) => {
-    await page.goto('/#portfolio-risk')
-    await expect(page.getByRole('complementary', { name: 'Trade results and statistics' })).toContainText('Total P/L+$116.70')
     await open(page)
     const kpis = page.getByRole('region', { name: 'Headline statistics' })
     await expect(kpis).toContainText('+$116.70Net P&L1 trade')
@@ -25,6 +23,8 @@ test.describe('analytics on the engine', () => {
     await expect(kpis).toContainText('no lossesProfit factor')
     await expect(page.getByText(/Counts final and revised receipts, in USD/)).toBeVisible()
     await expect(page.getByText(/Dry-run trades are simulated/)).toBeVisible()
+    await page.goto('/#portfolio-risk')
+    await expect(page.getByRole('complementary', { name: 'Trade results and statistics' })).toContainText('Total P/L+$116.70')
   })
 
   test('shows the three sections, and no figure for a wealth plan', async ({ page }) => {

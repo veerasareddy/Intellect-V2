@@ -186,6 +186,41 @@ fn t_stu_027_the_engine_corrects_a_state_and_does_not_start_on_another_version()
     assert!(error.to_string().starts_with(text), "{error}");
 }
 
+/// T-STU-020 (M1-106): what is archived stays out of the plan after a restart, a start on the journal
+/// alone in another folder, a start after a crash that lost the plan of the archive, and the start of
+/// a new build. The rollback and the import stand in `back.rs`.
+#[test]
+fn t_stu_020_an_archived_strategy_runs_after_no_start() {
+    let mut desk = with_a_strategy("t-stu-020");
+    desk.archive(BOTH).unwrap();
+    let is_out = |desk: &Desk| {
+        assert_eq!(desk.stands(BOTH).0, Archived);
+        let members = json!([[CALL, 2, false], [PUT, 2, false]]);
+        assert_eq!(desk.members(), members);
+        assert_eq!(desk.own.plan().strategies().len(), 0);
+    };
+    is_out(&desk);
+    let desk = desk.restarted();
+    is_out(&desk);
+    let mut records = desk.records();
+    is_out(&Desk::with("t-stu-020-replayed", &records));
+    let plan = records.pop().unwrap();
+    assert!(matches!(plan.event, Event::PlanActivated(_)));
+    is_out(&Desk::with("t-stu-020-crashed", &records));
+
+    let clock = Arc::clone(&desk.clock);
+    let (folder, _) = desk.stopped();
+    let dir = folder.dir();
+    let build = Some("2.1.0 0123abc".to_owned());
+    let store = Arc::new(MemoryStore::default());
+    let engine = Engine::start_as(build, &dir, clock, Box::new(RandomIds), store).unwrap();
+    let runs = on_the_definitions(&engine, |own| {
+        let state = own.registry().get(BOTH).map(|one| one.state);
+        (state, own.plan().strategies().len())
+    });
+    assert_eq!(runs, (Some(Archived), 0));
+    engine.shutdown().unwrap();
+}
 /// Each time the last record of the journal is missing: that of the plan.
 #[test]
 fn an_install_can_repair_its_plan_more_than_once() {

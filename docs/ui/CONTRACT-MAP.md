@@ -24,6 +24,7 @@ current; the UI does not poll for data that a topic carries (REQ-API-004).
 | UI call | Used by (page) | Kind today | Replaced by (operation) | Note |
 |---|---|---|---|---|
 | `POST /api/auth/login` | Login | one-off | `COMMAND session.login` | Today the reply's token is kept in `localStorage` for 12 hours (`data/session.ts`, prototype only). With the app there is nothing to store |
+| — (new in the app) | Login | one-off | `COMMAND owner.recover` | The way back in with the recovery code (21 §5, M1-108): the code and a new password typed twice. It opens no session, so the card goes back to the password |
 | `GET /api/config/meta` | Login | poll 2.5–5 s | `QUERY system.status`, `EVENT topic.system` | Environment and readiness for the Login screen |
 | `GET /api/auth/tws-status` | Login | poll 2.5–5 s | no operation: not needed | Login no longer probes a broker port. Broker state is `QUERY venues.list` after login |
 | `GET /api/system/app-version` | Login, Dashboard | one-off | `QUERY system.version` | Also carries the contract version |

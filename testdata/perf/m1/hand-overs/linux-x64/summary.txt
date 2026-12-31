@@ -1,0 +1,24 @@
+1 open, entered, built: middle 210 µs, p99.9 313 µs, longest 324 µs
+1 open, entered, durable: middle 1064 µs, p99.9 4969 µs, longest 15710 µs
+1 open, entered, handed over: middle 1197 µs, p99.9 5114 µs, longest 15958 µs
+1 open, protected, built: middle 5212 µs, p99.9 13454 µs, longest 13469 µs
+1 open, protected, durable: middle 5213 µs, p99.9 13454 µs, longest 13469 µs
+1 open, protected, handed over: middle 8169 µs, p99.9 20338 µs, longest 21776 µs
+5 open, entered, built: middle 359 µs, p99.9 566 µs, longest 712 µs
+5 open, entered, durable: middle 1236 µs, p99.9 2621 µs, longest 5417 µs
+5 open, entered, handed over: middle 1508 µs, p99.9 2973 µs, longest 5797 µs
+5 open, protected, built: middle 7054 µs, p99.9 16182 µs, longest 16450 µs
+5 open, protected, durable: middle 7055 µs, p99.9 16182 µs, longest 16450 µs
+5 open, protected, handed over: middle 10278 µs, p99.9 23744 µs, longest 23833 µs
+50 open, entered, built: middle 13933 µs, p99.9 21023 µs, longest 21400 µs
+50 open, entered, durable: middle 15066 µs, p99.9 22437 µs, longest 26835 µs
+50 open, entered, handed over: middle 28603 µs, p99.9 40904 µs, longest 41950 µs
+50 open, protected, built: middle 156218 µs, p99.9 196117 µs, longest 196165 µs
+50 open, protected, durable: middle 156218 µs, p99.9 196118 µs, longest 196166 µs
+50 open, protected, handed over: middle 184953 µs, p99.9 234168 µs, longest 238586 µs
+100 open, entered, built: middle 80963 µs, p99.9 106146 µs, longest 107949 µs
+100 open, entered, durable: middle 81972 µs, p99.9 107303 µs, longest 111840 µs
+100 open, entered, handed over: middle 161439 µs, p99.9 211283 µs, longest 211859 µs
+100 open, protected, built: middle 771539 µs, p99.9 920331 µs, longest 927319 µs
+100 open, protected, durable: middle 771540 µs, p99.9 920332 µs, longest 927320 µs
+100 open, protected, handed over: middle 903830 µs, p99.9 1077817 µs, longest 1085902 µs

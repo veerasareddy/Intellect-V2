@@ -1,7 +1,7 @@
 import type { Position } from '@/contract/types'
 import { Bar } from '@/shared/Bar'
 import { Panel } from '@/shared/Panel'
-import { contractName, money, price } from '../logic/words'
+import { contractName, money, price } from '@/shared/positions/words'
 import styles from './TargetDistance.module.css'
 
 /** How far each position is from its target: the bar fills as the bid climbs from the entry toward the target. */

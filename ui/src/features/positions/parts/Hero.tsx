@@ -1,8 +1,8 @@
 import type { PositionTotals } from '@/contract/types'
 import { useCommandLock } from '@/shared/locks'
 import { MetricTile } from '@/shared/MetricTile'
-import { books } from '../logic/session'
-import { money, toneOf } from '../logic/words'
+import { books } from '@/shared/positions/books'
+import { money, toneOf } from '@/shared/positions/words'
 import styles from './Hero.module.css'
 
 interface HeroProps {

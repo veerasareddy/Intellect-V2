@@ -2,8 +2,6 @@
 // V2 engine's own commands, so every rule (preflight, protection, ledger, wealth) is the V2 one.
 import * as A from './adapter'
 import { positionsWire } from './positions'
-import { handlePositionCommand } from './positionCommands'
-import { handleManual } from './manualCommands'
 import { handleSpreads } from './spreadCommands'
 import { handleConnect } from './connectCommands'
 import { handleStudio } from './studioCommands'
@@ -22,11 +20,10 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   if (POST && path === '/api/auth/login') return ok({ token: btoa(JSON.stringify({ sub: 'veera', role: 'owner' })), username: 'veera', display_name: 'Veera', environment: 'paper' })
   // ── system ──
   if (GET && path === '/api/system/app-version') return ok(A.envelope({ version: 'v2.0 · mock engine', git_sha: 'mock', boot_id: 'mock', in_docker: false, seed_date: 'unknown' }))
-  // ── manual orders ──
   // ── spreads ──
   // ── portfolio, wealth, trades ──
   if (GET && path === '/api/positions') return ok(positionsWire())
-  const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleConnect(method, path, b) ?? handleStudio(method, path, q, b)
+  const command = handleWealth(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleConnect(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command
   return undefined
 }

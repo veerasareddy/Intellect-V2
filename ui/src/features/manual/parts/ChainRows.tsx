@@ -1,6 +1,6 @@
-import type { ChainOption, ChainStrike, OptionChain } from '@/contract/types'
-import type { PositionRow, WorkingOrder } from '@/data/positions'
+import type { ChainOption, ChainStrike, OptionChain, Order, Position } from '@/contract/types'
 import { written } from '@/shared/decimal'
+import { isWorking } from '@/shared/positions/orders'
 import { inTheMoney, sideName } from '../logic/market'
 import type { EntryKey, Right } from '../logic/ticket'
 import { ChainSide, type Marks } from './ChainSide'
@@ -10,15 +10,17 @@ interface RowsProps {
   readonly chain: OptionChain
   readonly strike: number | null
   readonly right: Right
-  readonly positions: readonly PositionRow[]
-  readonly orders: readonly WorkingOrder[]
+  readonly positions: readonly Position[]
+  readonly orders: readonly Order[]
   readonly onLoad: (right: Right, strike: number, entry?: EntryKey) => void
   readonly onChart: (right: Right, strike: number) => void
 }
-const NONE: Marks = { qty: 0, working: 0 }
-function marksFor(option: ChainOption | null, positions: readonly PositionRow[], orders: readonly WorkingOrder[]): Marks {
+const NONE: Marks = { held: null, working: 0 }
+function marksFor(option: ChainOption | null, positions: readonly Position[], orders: readonly Order[]): Marks {
   if (option === null) return NONE
-  return { qty: positions.filter((p) => p.contract_id === option.contract_id).reduce((n, p) => n + p.qty, 0), working: orders.filter((o) => o.contract_id === option.contract_id).length }
+  const here = (row: { readonly contract: Position['contract'] }): boolean => row.contract?.contract_id === option.contract_id
+  const held = positions.filter(here).map((p) => p.qty)
+  return { held: held.length === 0 ? null : held.join('+'), working: orders.filter((o) => here(o) && isWorking(o)).length }
 }
 
 function Side({ row, right, p }: { row: ChainStrike; right: Right; p: RowsProps }) {

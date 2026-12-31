@@ -1,6 +1,6 @@
 // What the Positions page sends to the engine, and how its two topics are kept.
 import { describe, expect, it } from 'vitest'
-import { held, order, position, sale } from '../features/positions/testData'
+import { held, order, position, sale } from '../shared/positions/testData'
 import type { Transport } from './bridge'
 import { changedOrders, changedPositions, positionsCopy, positionsEngine, POSITIONS } from './positionsEngine'
 

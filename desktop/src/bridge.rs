@@ -17,9 +17,9 @@
 
 mod pages;
 
+use crate::start_screen::Quit;
 use api::envelope::{Refusal, read_request};
 use api::ops::OPERATIONS;
-use api::ops::system::StartFailure;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use api::types::text::NoFields;
 use pages::{Pages, ToPage};
@@ -164,6 +164,8 @@ pub struct Bridge {
     early: Weak<dyn Backend>,
     /// What answers from then on, to ask it for the halts when a call comes.
     running: Arc<OnceLock<Weak<dyn Backend>>>,
+    /// What ends the app where the engine did not start.
+    quit: Quit,
 }
 
 impl Bridge {
@@ -201,12 +203,15 @@ impl Bridge {
         let reading = Arc::clone(&pages);
         let running = Arc::new(OnceLock::new());
         let runs = Arc::clone(&running);
+        let quit = Quit::default();
+        let ends = quit.clone();
         thread::spawn(move || {
             let engine = start();
             if let Ok(engine) = &engine {
                 let _ = runs.set(Arc::downgrade(engine));
             }
             let mut worker = Worker::new(engine, &reading);
+            worker.quit = ends;
             for job in queue {
                 job(&mut worker);
             }
@@ -216,7 +221,13 @@ impl Bridge {
             pages,
             early,
             running,
+            quit,
         }
+    }
+
+    /// What ends the app where the engine did not start: a Quit of the page ends the process at once there.
+    pub fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
+        self.quit.set(end);
     }
 
     /// Registers the handlers, and ends the subscriptions of a page that is loaded again.
@@ -381,6 +392,7 @@ struct Worker {
     /// for the end of these threads: the store can hold them for as long as it likes.
     entries: Option<SyncSender<Entry>>,
     changes: Option<SyncSender<Entry>>,
+    quit: Quit,
 }
 
 /// The thread that hands the messages of one subscription to its page.
@@ -398,6 +410,7 @@ impl Worker {
             pages: Arc::clone(pages),
             entries: None,
             changes: None,
+            quit: Quit::default(),
         }
     }
 
@@ -458,12 +471,9 @@ impl Worker {
         command: Command,
         message: &InvokeMessage<R>,
     ) -> Result<String, Value> {
-        let failed = |why: &String| {
-            json!(StartFailure {
-                start_failed: why.clone()
-            })
-        };
-        let engine = Arc::clone(self.engine.as_ref().map_err(failed)?);
+        let engine = self.engine.as_ref();
+        let engine = engine.map_err(|why| self.quit.rejects(command.name(), why))?;
+        let engine = Arc::clone(engine);
         told(self.call(&engine, command, message))
     }
 

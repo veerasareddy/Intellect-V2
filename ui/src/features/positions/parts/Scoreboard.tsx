@@ -2,8 +2,8 @@ import type { PositionTotals } from '@/contract/types'
 import { Bar } from '@/shared/Bar'
 import { written } from '@/shared/decimal'
 import { Panel } from '@/shared/Panel'
-import { books } from '../logic/session'
-import { money } from '../logic/words'
+import { books } from '@/shared/positions/books'
+import { money } from '@/shared/positions/words'
 import styles from './Scoreboard.module.css'
 
 function Cell({ label, value, tone }: { label: string; value: string; tone: 'good' | 'bad' | 'neutral' }) {

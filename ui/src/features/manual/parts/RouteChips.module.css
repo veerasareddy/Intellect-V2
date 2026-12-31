@@ -2,8 +2,10 @@
 .route b { font: 700 8px var(--font-mono); text-transform: uppercase; letter-spacing: 1.2px; color: #64748b; }
 .pick { background: transparent; color: #e5edf7; border: 0; font: 11px var(--font-mono); cursor: pointer; }
 .pick option { background: #0b1322; }
-.route em { padding: 1px 6px; border-radius: 4px; font: 800 8px var(--font-mono); font-style: normal; letter-spacing: 1px; color: #fff; background: #b91c1c; }
+.route em { padding: 1px 6px; border-radius: 4px; font: 800 8px var(--font-mono); font-style: normal; letter-spacing: 1px; color: #cbd5e1; background: #1e293b; }
+/* Red is for real money alone. */
 .route[data-real='true'] { border-color: #b91c1c; background: rgba(127, 29, 29, 0.25); }
+.route[data-real='true'] em { color: #fff; background: #b91c1c; }
 .route[data-ready='false'] { border-color: var(--tone-bad); }
 .keys { padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; font: 600 10px var(--font-ui); color: #94a3b8; cursor: pointer; }
 .keys kbd { margin-left: 4px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--border-strong); font: 700 9px var(--font-mono); }

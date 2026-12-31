@@ -1,17 +1,27 @@
-// What the BUY button says and whether it can be pressed (REQ-UI-018). It is enabled only when every check passes; otherwise
-// its label names the first check that fails, so the owner never has to guess why it is grey.
-import type { Preflight } from '@/data/manual'
+// What the BUY button says and whether it can be pressed (REQ-UI-018): its label names what is in the way.
+import type { CheckState } from '../usePreflight'
+import { firstFailed } from './checks'
 import type { Built } from './request'
-import type { PreflightState } from '../usePreflight'
+
 export interface BuyState { readonly label: string; readonly enabled: boolean; readonly tone: 'ready' | 'wait' | 'blocked' }
-interface BuyInput { readonly built: Built; readonly state: PreflightState; readonly contract: string | null; readonly busy: boolean; readonly bid: number | null }
-const entryText = (r: Preflight['resolved'], market: boolean): string => (market ? 'at market' : `@ ${r.price}`)
-export function buyState({ built, state, contract, busy, bid }: BuyInput): BuyState {
-  if (busy) return { label: 'Sending…', enabled: false, tone: 'wait' }
-  if (!built.ok) return { label: contract === null ? 'Choose a contract' : 'Complete the ticket', enabled: false, tone: 'blocked' }
-  if (state.status === 'idle' || state.status === 'checking') return { label: 'Checking…', enabled: false, tone: 'wait' }
-  if (state.status === 'failed') return { label: 'Could not check the order', enabled: false, tone: 'blocked' }
-  if (!state.result.can_submit) return { label: `Blocked: ${state.result.blocking?.label ?? 'a check failed'}`, enabled: false, tone: 'blocked' }
-  if (bid === null) return { label: 'Waiting for a quote', enabled: false, tone: 'wait' }
-  return { label: `BUY ${String(state.result.resolved.qty)} ${contract ?? ''} ${entryText(state.result.resolved, built.request.order_type === 'MKT')}`, enabled: true, tone: 'ready' }
+
+interface BuyInput {
+  readonly built: Built
+  readonly state: CheckState
+  /** The last check is older than a check counts for. */
+  readonly old: boolean
+  readonly contract: string | null
+  readonly busy: boolean
+}
+
+const off = (label: string, tone: BuyState['tone']): BuyState => ({ label, enabled: false, tone })
+
+export function buyState({ built, state, old, contract, busy }: BuyInput): BuyState {
+  if (busy) return off('Sending…', 'wait')
+  if (!built.ok) return off(contract === null ? 'Choose a contract' : 'Complete the ticket', 'blocked')
+  if (state.status === 'idle' || state.status === 'checking') return off('Checking…', 'wait')
+  if (state.status === 'failed') return off('Could not check the order', 'blocked')
+  if (old) return off('The check is old', 'wait')
+  if (!state.result.can_submit) return off(`Blocked: ${firstFailed(state.result.checks)}`, 'blocked')
+  return { label: `BUY ${built.ticket.qty} ${contract ?? ''} @ ${built.ticket.limit_px ?? '—'}`, enabled: true, tone: 'ready' }
 }

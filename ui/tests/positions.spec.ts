@@ -1,10 +1,9 @@
-// The Positions page in a browser (REQ-UI-048, T-UI-026). Every exchange here is a TEST MESSAGE
-// (see `positionsPage.ts`): no recording of the engine holds these moments yet.
+// The Positions page in a browser (REQ-UI-048, T-UI-026): `openRecorded` plays what the engine
+// answered in a played day, `openPositions` TEST MESSAGES for what such a day never brings.
 import { expect, type Page } from '@playwright/test'
-import { held, order, position, totals, waiting } from '../src/features/positions/testData'
-import { BUSY, command, ENTRY, openPositions } from './positionsPage'
+import { held, order, position, totals, waiting } from '../src/shared/positions/testData'
+import { BUSY, command, ENTRY, openPositions, openRecorded } from './positionsPage'
 import { test } from './replay/engine'
-import { message } from './replay/withBar'
 
 const panel = (page: Page) => page.getByRole('region', { name: 'Working orders' })
 const table = (page: Page) => page.getByRole('table', { name: /Open positions/ }).or(page.getByRole('group', { name: 'Open positions table' }))
@@ -12,7 +11,6 @@ const row = (page: Page, id: string) => table(page).getByRole('row').filter({ ha
 const dialog = (page: Page, name: RegExp) => page.getByRole('dialog', { name })
 const ACCEPTED = 'accepted by Intellect'
 const ONE = { positions: held([position()]), orders: [order()] }
-const change = (positions: object) => [message('positions', positions, 1, 'delta')]
 
 test('protection shows its real state, a stuck exit its step and cause, and the panel stands above the positions', async ({ page, engine }) => {
   const problems: string[] = []
@@ -50,15 +48,34 @@ test('nothing open reads as nothing open', async ({ page, engine }) => {
 })
 
 test('one press of Sell sends one command after a confirmation, and the list follows the engine', async ({ page, engine }) => {
-  const gone = { upsert: [], remove: ['T-A'], totals: held([]).totals, unassigned: [] }
-  const replay = await openPositions(page, engine, ONE, [command('positions.flatten', { trade_id: 'T-A' }, undefined, change(gone))])
-  await row(page, 'T-A').getByRole('button', { name: 'Sell' }).click()
+  const { replay, strategy } = await openRecorded(page, engine, 'positions-flatten')
+  await expect(row(page, strategy)).toContainText('Covered')
+  await row(page, strategy).getByRole('button', { name: 'Sell' }).click()
   const asked = dialog(page, /Sell at market\?/)
-  await expect(asked).toContainText('Sell all 2 contracts of SPX 5970 Call (#T-A)')
+  await expect(asked).toContainText(`Sell all 4 contracts of SPX 6015 Call (#${strategy})`)
   await asked.getByRole('button', { name: 'Sell at market' }).dblclick()
   await expect(page.getByText(ACCEPTED)).toBeVisible()
   await expect(page.getByText('No open positions', { exact: true })).toBeVisible()
   expect(replay.misses).toEqual([])
+})
+
+test('Close all names both positions, and one command sells them', async ({ page, engine }) => {
+  const { strategy, manual } = await openRecorded(page, engine, 'positions-flatten-all')
+  await page.getByRole('button', { name: /Close all/ }).click()
+  const asked = dialog(page, /Close every position\?/)
+  for (const id of [strategy, manual]) await expect(asked).toContainText(`SPX 6015 Call (#${id})`)
+  await asked.getByRole('button', { name: 'Close all positions' }).click()
+  await expect(page.getByText('No open positions', { exact: true })).toBeVisible()
+  await expect(panel(page)).toContainText('No working orders.')
+})
+
+test('an entry that filled in part shows both numbers, and what is held is covered', async ({ page, engine }) => {
+  const { manual } = await openRecorded(page, engine, 'positions-partial-fill')
+  const entry = panel(page).getByRole('row').filter({ hasText: 'BUY' })
+  await expect(entry).toContainText(`#${manual}`)
+  await expect(entry).toContainText('×20')
+  await expect(entry).toContainText('12 filled')
+  await expect(row(page, manual)).toContainText('Covered')
 })
 
 test('a close that waits for the broker is asked again by the page, and only the yes sends it with the flag', async ({ page, engine }) => {
@@ -119,51 +136,51 @@ test('a refusal stays, naming its trade, when another sale is accepted, until it
   await expect(page.getByText(ACCEPTED)).toBeVisible()
 })
 
-test('an entry without a position can be changed and cancelled', async ({ page, engine }) => {
-  const called: string[] = []
-  await openPositions(page, engine, { positions: held([]), orders: [ENTRY] }, [
-    command('orders.modify', { order_id: 'o-2', limit_px: '4.6', qty: '2' }), command('orders.cancel', { order_id: 'o-2' }),
-  ], { options: { before: (name) => { called.push(name); return undefined } } })
+test('an entry without a position is cancelled, and the refusal of its change is shown', async ({ page, engine }) => {
+  const { manual } = await openRecorded(page, engine, 'positions-entry')
+  const entry = panel(page).getByRole('row').filter({ hasText: `#${manual}` })
+  await expect(entry).toContainText('no position yet')
+  await entry.getByRole('button', { name: 'Modify' }).click()
+  const form = dialog(page, /Change order on/)
+  await form.getByLabel('New limit price').fill('4.40')
+  await form.getByRole('button', { name: 'Change order' }).click()
+  await expect(page.getByRole('alert')).toContainText('(INVALID_SHAPE)')
+  await entry.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dialog(page, /Cancel this order\?/).getByRole('button', { name: 'Cancel order' }).click()
+  await expect(page.getByText(`Cancel of the BUY order on #${manual}: ${ACCEPTED}`)).toBeVisible()
+  await expect(entry).toHaveCount(0)
+})
+
+// The simulator changes no order that works, so an accepted change is a test message.
+test('an entry without a position can be changed', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([]), orders: [ENTRY] }, [command('orders.modify', { order_id: 'o-2', limit_px: '4.6', qty: '2' })])
   await panel(page).getByRole('button', { name: 'Modify' }).click()
   const form = dialog(page, /Change order on #T-N/)
   await form.getByLabel('New limit price').fill('4.60')
   await form.getByRole('button', { name: 'Change order' }).click()
-  // A failure below is then the page's answer; a failure here is that nothing was sent.
-  await expect.poll(() => called).toContain('orders_modify')
   await expect(page.getByText(ACCEPTED)).toBeVisible()
-  await panel(page).getByRole('button', { name: 'Cancel', exact: true }).click()
-  await dialog(page, /Cancel this order\?/).getByRole('button', { name: 'Cancel order' }).click()
-  await expect(page.getByText(`Cancel of the BUY order on #T-N: ${ACCEPTED}`)).toBeVisible()
 })
 
-test('a limit exit refuses a bad price and sends nothing, then sends the good one', async ({ page, engine }) => {
-  await openPositions(page, engine, ONE, [command('positions.limit_exit', { trade_id: 'T-A', price: { limit_px: '6.1' } })])
-  await row(page, 'T-A').getByRole('button', { name: 'Limit' }).click()
-  const form = dialog(page, /Limit exit for #T-A/)
+test('taking over and handing back are each confirmed, and a limit exit is sent only with a good price', async ({ page, engine }) => {
+  const { strategy } = await openRecorded(page, engine, 'positions-manage')
+  const who = page.getByRole('combobox', { name: `Management of ${strategy}` })
+  await who.selectOption('USER_MANAGED')
+  await dialog(page, /Manage .* yourself\?/).getByRole('button', { name: 'You manage it' }).click()
+  await expect(who).toHaveValue('USER_MANAGED')
+  await who.selectOption('SYSTEM_MANAGED')
+  await dialog(page, /Hand .* back to Intellect\?/).getByRole('button', { name: 'Hand it back' }).click()
+  await expect(page.getByText(`Intellect manages #${strategy}: ${ACCEPTED}`)).toBeVisible()
+  await expect(who).toHaveValue('SYSTEM_MANAGED')
+  await row(page, strategy).getByRole('button', { name: 'Limit' }).click()
+  const form = dialog(page, /Limit exit for/)
   await expect(form.getByLabel('Sell limit price')).toHaveValue('5.90')
   await form.getByLabel('Sell limit price').fill('0')
   await form.getByRole('button', { name: 'Place limit exit' }).click()
   await expect(form.getByRole('alert')).toBeVisible()
   await form.getByLabel('Sell limit price').fill('6.10')
   await form.getByRole('button', { name: 'Place limit exit' }).click()
-  await expect(page.getByText(ACCEPTED)).toBeVisible()
-})
-
-test('taking a position over and handing it back are each confirmed', async ({ page, engine }) => {
-  const mine = { upsert: [position({ policy: 'USER_MANAGED', hand_back: { due: 'HARD_STOP' } })], remove: [], totals: ONE.positions.totals, unassigned: [] }
-  await openPositions(page, engine, ONE, [
-    command('positions.set_policy', { policy: 'USER_MANAGED', trade_id: 'T-A', target_on: true }, undefined, change(mine)),
-    command('positions.set_policy', { policy: 'SYSTEM_MANAGED', trade_id: 'T-A' }),
-  ])
-  const who = page.getByRole('combobox', { name: 'Management of T-A' })
-  await who.selectOption('USER_MANAGED')
-  await dialog(page, /Manage #T-A yourself\?/).getByRole('button', { name: 'You manage it' }).click()
-  await expect(who).toHaveValue('USER_MANAGED')
-  await who.selectOption('SYSTEM_MANAGED')
-  const back = dialog(page, /Hand #T-A back to Intellect\?/)
-  await expect(back).toContainText('it can be sold right away')
-  await back.getByRole('button', { name: 'Hand it back' }).click()
-  await expect(page.getByText(`Intellect manages #T-A: ${ACCEPTED}`)).toBeVisible()
+  await expect(page.getByText(/Your own sell order is working/)).toBeVisible()
+  await expect(panel(page).getByRole('row').filter({ hasText: 'SELL' })).toContainText('$6.10')
 })
 
 test('orders that never came are unknown, not live and not none, and Cancel all stays', async ({ page, engine }) => {
@@ -185,12 +202,9 @@ test('the age of a quote counts on, and a refused entry is not called a position
 })
 
 test('the record of an order opens from its status', async ({ page, engine }) => {
-  const trace = {
-    order: order(), shown: { bid: '4.90', ask: '5.00', age_ms: 400 }, checked: null, native_contract: 'SPXW  270310C05970000', marketable: false, events: [],
-  }
-  await openPositions(page, engine, ONE, [], { reads: [{ line: { op: 'orders.trace', request: { order_id: 'o-1' } }, answer: trace, events: [] }] })
-  await panel(page).getByRole('button', { name: /open the record of the order on #T-A/ }).click()
-  await expect(dialog(page, /Order record/)).toContainText('SPXW  270310C05970000')
+  const { manual } = await openRecorded(page, engine, 'positions-entry')
+  await panel(page).getByRole('button', { name: `open the record of the order on #${manual}` }).click()
+  await expect(dialog(page, /Order record/)).toContainText('SPXW:SPX:20270310:6015:C')
 })
 
 test('a broker question that is no longer answered marks the page as old', async ({ page, engine }) => {

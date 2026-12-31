@@ -1,48 +1,53 @@
 import { useState } from 'react'
-import type { Manual } from '@/data/manual'
-import { SyntheticMark } from '@/shared/SyntheticMark'
-import { useMarket } from './useMarket'
-import { Chip } from '@/shared/Chip'
-import { etClock } from '@/shared/etTime'
+import { positionsEngine, type PositionsEngine } from '@/data/positionsEngine'
+import { ticketEngine, type TicketEngine } from '@/data/ticketEngine'
+import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
+import { useActions } from '@/shared/positions/useActions'
+import { SyntheticMark } from '@/shared/SyntheticMark'
+import { TRADED } from './logic/market'
 import { RouteChips } from './parts/RouteChips'
-import { useManual } from './useManual'
-import { useStrip } from './useStrip'
+import { useBook } from './useBook'
+import { useEntry } from './useEntry'
+import { useMarket } from './useMarket'
 import { Workstation } from './Workstation'
 import styles from './ManualPage.module.css'
-/** In the app the time of the old sample data would read as the time of the engine's figures, so only the instrument is named. */
-const subtitleOf = (data: Manual, inApp: boolean): string => (inApp ? data.symbol : `Updated ${etClock(data.generated_at)} · ${data.symbol}`)
 
-type Ready = Extract<ReturnType<typeof useManual>['feed'], { state: 'ready' }>
+interface Engines { readonly positions: PositionsEngine; readonly orders: TicketEngine }
 
-/** The chips of the header. The feed of the old sample data is nothing the app says anything about. */
-function Chips({ ready, inApp, onBroker, onLegend }: { readonly ready: Ready; readonly inApp: boolean; readonly onBroker: (broker: string | null) => void; readonly onLegend: () => void }) {
+function Desk({ positions, orders }: Engines) {
+  const [symbol, setSymbol] = useState(TRADED[0] ?? 'SPX')
+  const [legend, setLegend] = useState(false)
+  const market = useMarket()
+  const book = useBook(positions)
+  const entry = useEntry(positions, orders)
+  const actions = useActions(positions, book.seen)
   return (
     <>
-      {inApp ? null : <Chip tone={ready.stale ? 'warn' : 'live'}>{ready.stale ? 'Manual feed STALE' : 'Manual feed LIVE'}</Chip>}
-      <RouteChips data={ready.value} onBroker={onBroker} onLegend={onLegend} />
+      <PageHeader title="Manual Orders" subtitle={symbol}>
+        {market.synthetic ? <SyntheticMark /> : null}
+        <RouteChips route={book.route} onPick={book.pick} onLegend={() => { setLegend(true) }} />
+      </PageHeader>
+      <Workstation key={symbol} symbol={symbol} market={market} actions={actions} orders={orders} book={book} entry={entry} onInstrument={setSymbol} legend={legend} onLegend={setLegend} />
     </>
   )
 }
 
 /** Place a trade as fast and safely as possible: instrument, chart, option chain, ticket, and the working orders and positions of the instrument on screen. */
 export function ManualPage() {
-  const [broker, setBroker] = useState<string | null>(null)
-  const { feed, reload } = useManual(broker)
-  const strip = useStrip()
-  const market = useMarket()
-  const [legend, setLegend] = useState(false)
-  const ready = feed.state === 'ready' ? feed : null
-  const stripReady = strip.feed.state === 'ready' ? strip.feed.value : null
+  const [engines] = useState<Engines | null>(() => {
+    const positions = positionsEngine()
+    const orders = ticketEngine()
+    return positions === null || orders === null ? null : { positions, orders }
+  })
   return (
     <div className={styles.page}>
-      <PageHeader title="Manual Orders" subtitle={ready ? subtitleOf(ready.value, market.engine !== null) : 'Connecting…'}>
-        {market.synthetic ? <SyntheticMark /> : null}
-        {ready ? <Chips ready={ready} inApp={market.engine !== null} onBroker={setBroker} onLegend={() => { setLegend(true) }} /> : null}
-      </PageHeader>
-      {feed.state === 'failed' ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The order screen could not be loaded. Orders cannot be sent from it. The page tries again every second.</div> : null}
-      {feed.state === 'loading' ? <p className={styles.loading} role="status">Loading the instruments and the option chain…</p> : null}
-      {ready ? <Workstation key={ready.value.symbol} data={ready.value} market={market} stale={ready.stale} strip={stripReady} reload={reload} reloadStrip={strip.reload} legend={legend} onLegend={setLegend} /> : null}
+      {engines === null ? (
+        <>
+          <PageHeader title="Manual Orders" subtitle="—" />
+          <NeedsApp title="Manual Orders" />
+        </>
+      ) : <Desk {...engines} />}
     </div>
   )
 }
