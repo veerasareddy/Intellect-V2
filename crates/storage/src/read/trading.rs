@@ -136,6 +136,8 @@ pub struct OrderRow {
     pub book: Book,
     pub account: AccountRef,
     pub contract: ContractId,
+    /// That of its trade (19 §4, ADR-0060).
+    pub origin: TradeOrigin,
     pub role: OrderRole,
     pub mark: Option<OrderMark>,
     pub side: Side,
@@ -233,7 +235,7 @@ const ORDERS: &str = "SELECT * FROM (SELECT o.order_id, o.trade_id, n.venue, n.e
      iif(e.state = 'HELD', e.risk_amount, NULL), \
      o.state NOT IN ('NOT_SENT', 'FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'NOT_ACCEPTED') \
      AND (o.state <> 'OFF_PLATFORM_RESOLVED' OR e.state = 'HELD') AS is_live, o.updated_ts, \
-     o.cancel_code, o.cancel_text \
+     o.cancel_code, o.cancel_text, t.origin \
      FROM orders AS o \
      JOIN trades AS t ON t.trade_id = o.trade_id \
      JOIN order_contract_refs AS c ON c.order_id = o.order_id \
@@ -617,9 +619,7 @@ fn exposure_of(text: &str) -> Option<ExposureKey> {
 }
 
 fn order(row: &Row<'_>) -> rusqlite::Result<OrderRow> {
-    let rejected = reason(row, 18)?;
     let (class, text) = (super::word(row, 20)?, row.get::<_, Option<String>>(21)?);
-    let held: Option<i64> = row.get(22)?;
     Ok(OrderRow {
         order_id: id(row, 0, OrderId::from_bytes)?,
         trade_id: id(row, 1, TradeId::from_bytes)?,
@@ -636,14 +636,15 @@ fn order(row: &Row<'_>) -> rusqlite::Result<OrderRow> {
         created: TsNs(row.get(14)?),
         state: row.get(15)?,
         not_sent: reason(row, 16)?,
-        reject: rejected.map(|reason| RejectRow {
+        reject: reason(row, 18)?.map(|reason| RejectRow {
             reason,
             class,
             venue_text: text.map(VenueText),
         }),
         cancel_code: row.get(25)?,
         cancel_text: row.get::<_, Option<String>>(26)?.map(VenueText),
-        held: held.map(usd),
+        origin: word(row, 27)?,
+        held: row.get::<_, Option<i64>>(22)?.map(usd),
         is_live: row.get(23)?,
     })
 }

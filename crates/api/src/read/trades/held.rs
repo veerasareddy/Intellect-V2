@@ -125,6 +125,7 @@ impl Seen<'_> {
             trade_id: Id(row.trade_id),
             contract: row.contract.clone().into(),
             route: route_of(&row.account),
+            origin: Word(row.origin),
             purpose: match (row.role, row.mark) {
                 (OrderRole::Protect, Some(mark)) => OrderPurpose::Protect(Word(mark)),
                 (OrderRole::Exit, Some(mark)) => OrderPurpose::Exit(Word(mark)),
@@ -439,14 +440,11 @@ impl Seen<'_> {
             "GAP" => ProtectionState::Gap(wait()),
             "REPLACING" => ProtectionState::Replacing,
             "OVERLAP_DETECTED" => ProtectionState::OverlapDetected,
-            "SLOW_RETRY" => {
-                let next = share.next_try;
-                ProtectionState::SlowRetry(SlowRetry {
-                    failed: failed()?,
-                    next_try_ts_ns: next,
-                    next_try: next.map(|at| self.around.time(at)),
-                })
-            }
+            "SLOW_RETRY" => ProtectionState::SlowRetry(SlowRetry {
+                failed: failed()?,
+                next_try_ts_ns: share.next_try,
+                next_try: share.next_try.map(|at| self.around.time(at)),
+            }),
             "CANNOT_PLACE" => ProtectionState::CannotPlace(failed()?),
             "EXIT_MODE" => ProtectionState::ExitMode,
             other => return Err(TradesError::NoSuchState(other.to_owned())),

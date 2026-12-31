@@ -568,7 +568,7 @@ pub const MANIFEST: &[Entry] = &[
                loss. When it is off, the sell price is not lowered for such a loss, and the other \
                rules decide.",
         level: Level::Advanced,
-        value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", true), ("day", true)])),
+        value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", false), ("day", true)])),
         unit: None,
         factor: None,
         scope: Scope::Global,
@@ -1052,6 +1052,24 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "trade.cancel_entry_remainder_on_flat",
+        section: "Risk Rails",
+        label: "Cancel the rest of a buy once the trade is sold",
+        help: "When this is on and a trade has sold everything it bought while part of its buy \
+               order still waits, Intellect cancels the rest of that buy order, so you are not in \
+               the trade again after the move you wanted. Contracts that fill before the broker \
+               confirms the cancel still count and get their own sell. When it is off, the rest of \
+               the buy order works on, and each new fill opens the trade again with its own target \
+               and stop.",
+        level: Level::Advanced,
+        value_type: ValueType::Flag(Shipped::One(true)),
+        unit: None,
+        factor: None,
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Toggle,
+    },
+    Entry {
         id: "sim.slippage_ticks",
         section: "Mode",
         label: "Worse price of a simulated order",
@@ -1346,6 +1364,8 @@ pub struct Settings {
     pub risk_fat_finger_pct: Pct,
     /// `venue.{venue}.account_summary_max_age_s`
     pub venue_account_summary_max_age_s: [(VenueId, Duration); 2],
+    /// `trade.cancel_entry_remainder_on_flat`
+    pub trade_cancel_entry_remainder_on_flat: bool,
     /// `sim.slippage_ticks`
     pub sim_slippage_ticks: u32,
     /// `sim.latency_ms`
@@ -1454,6 +1474,10 @@ impl Settings {
             venue_account_summary_max_age_s: seconds_by_venue(
                 values,
                 "venue.{venue}.account_summary_max_age_s",
+            )?,
+            trade_cancel_entry_remainder_on_flat: flag(
+                values,
+                "trade.cancel_entry_remainder_on_flat",
             )?,
             sim_slippage_ticks: count(values, "sim.slippage_ticks")?,
             sim_latency_ms: millis(values, "sim.latency_ms")?,

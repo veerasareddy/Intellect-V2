@@ -225,13 +225,18 @@ describe('price forms', () => {
     for (const sell of [order(), order({ reason: 'OWNER_LIMIT_EXIT' })]) expect(modify(sell, [position()]).initialQty).toBeUndefined()
   })
 
-  it('keeps an automated entry to its size and limit, and says why (28)', () => {
-    const own = modify(ENTRY, [position()])
-    expect(own.atMost).toEqual({ price: 4.5, qty: 2, why: 'The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order.' })
-    expect(own.context).toContain(own.atMost?.why)
-    expect(modify(ENTRY, [position({ origin: 'MANUAL' })]).atMost).toBeUndefined()
-    // Without a position the order does not say who placed it.
-    expect(modify(ENTRY, []).context).toContain('If Intellect placed this entry itself')
+  it('keeps an automated entry to its size and limit, also before it holds anything, and says why (28, 16 §7)', () => {
+    const SIZED = 'The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order.'
+    for (const positions of [[position()], []]) {
+      const own = modify(ENTRY, positions)
+      expect(own.atMost).toEqual({ price: 4.5, qty: 2, why: SIZED })
+      expect(own.context).toContain(SIZED)
+    }
+    for (const origin of ['MANUAL', 'EXTERNAL'] as const) {
+      const theirs = modify({ ...ENTRY, origin }, [])
+      expect(theirs.atMost).toBeUndefined()
+      expect(theirs.context).not.toContain('sized')
+    }
   })
 
   it('says that a later stop replaces the owner’s limit, where Intellect’s stops run (19 §4)', () => {

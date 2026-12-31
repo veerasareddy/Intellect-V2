@@ -302,7 +302,7 @@ lock.
 | `time_stop_negative_trail_pct` | 0.01 | 0.02 |
 | `time_stop_extension_minutes` | 2 | 5 |
 | `extension_loss_enabled` / `extension_loss_pct` | off / 0.06 | off / 0.08 |
-| `soft_stop_enabled` / `soft_stop_pct` / `soft_stop_modify_pct` | on / 0.25 / 0.20 | on / 0.30 / 0.25 |
+| `soft_stop_enabled` / `soft_stop_pct` / `soft_stop_modify_pct` | off / 0.25 / 0.20 | on / 0.30 / 0.25 |
 | `max_hold_minutes` / `max_hold_action` / `max_hold_custom_pct` | 10 / market_sell / 0 | 60 / market_sell / 0 |
 | `stale_sell_enabled` / `stale_sell_gap_pct` | off / 0.20 | on / 0.20 |
 

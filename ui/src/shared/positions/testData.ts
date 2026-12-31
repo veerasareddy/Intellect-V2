@@ -12,7 +12,7 @@ export function position(over: Partial<Position> = {}): Position {
     opened: '2027-03-10T09:45:00-05:00', qty: '2', avg_cost: '4.70', cost: usd('940.00'), quote: { bid: '4.90', ask: '5.00', age_ms: 400 },
     value: usd('980.00'), pnl: usd('40.00'), pnl_pct: '0.0426', policy: 'SYSTEM_MANAGED',
     protection: { required: '2', working: '2', state: 'COVERED' }, hard_stop_armed: true,
-    shield: { shield: 'RAPID', state: 'ARMED', hard_stop_px: '3.00', next: { rule: 'SOFT_STOP', due_in_s: 45 } },
+    shield: { shield: 'RAPID', state: 'ARMED', hard_stop_px: '3.00', next: { rule: 'TIME_STOP_PROFIT_LOCK', due_in_s: 45 } },
     target: { px: '5.90', if_fills: usd('240.00'), to_go: '1.00', progress: '0.1667' }, exit: null, hand_back: null,
     entry_working: false, reconciling: false, contract: CONTRACT, other_contract: null,
     ...over,
@@ -21,7 +21,7 @@ export function position(over: Partial<Position> = {}): Position {
 
 export function order(over: Partial<Extract<Order, { role: 'PROTECT' }>> = {}): Order {
   return {
-    order_id: 'o-1', trade_id: 'T-A', contract: CONTRACT, route: { manual_route: 'SIM' }, role: 'PROTECT', reason: 'FILL_PROTECTION',
+    order_id: 'o-1', trade_id: 'T-A', contract: CONTRACT, route: { manual_route: 'SIM' }, origin: 'STRATEGY', role: 'PROTECT', reason: 'FILL_PROTECTION',
     side: 'SELL', qty: '2', filled_qty: '0', limit_px: '5.90', avg_px: null, created: '2027-03-10T09:45:01-05:00', state: 'ACKED',
     venue_status: 'Submitted', worst_case: null, not_sent: null, reject: null, quote: { bid: '4.90', ask: '5.00', age_ms: 400 },
     entry_px: '4.70', over_entry_pct: '0.2553', ...over,

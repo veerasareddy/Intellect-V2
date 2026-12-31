@@ -15,6 +15,8 @@ const text = z.string()
 const word = text.nullable()
 const count = z.number().int().nonnegative()
 const book = z.enum(['LIVE', 'PAPER', 'DRY'])
+/** That of the trade: who placed it (19 §4, ADR-0060). */
+const origin = z.enum(['STRATEGY', 'MANUAL', 'EXTERNAL'])
 const mark = z.enum([
   'FILL_PROTECTION', 'SHIELD_REPRICE', 'SOFT_STOP', 'TIME_STOP_PROFIT_LOCK', 'EXTENSION_LOSS', 'HARD_STOP', 'MAX_HOLD',
   'STALE_SELL_RESCUE', 'LIQUIDATION_WINDOW', 'OWNER_MODIFY', 'OWNER_FLATTEN', 'OWNER_LIMIT_EXIT',
@@ -54,7 +56,7 @@ const exit = z.strictObject({
 })
 
 const position = z.strictObject({
-  trade_id: text, side: z.enum(['LONG', 'SHORT']), route, book, origin: z.enum(['STRATEGY', 'MANUAL', 'EXTERNAL']),
+  trade_id: text, side: z.enum(['LONG', 'SHORT']), route, book, origin,
   strategy: z.strictObject({ id: text, version: count, name: text }).nullable(),
   opened: text, qty: text, avg_cost: word, cost: AMOUNT.nullable(), quote, value: AMOUNT.nullable(), pnl: AMOUNT.nullable(), pnl_pct: word,
   policy: z.enum(['SYSTEM_MANAGED', 'USER_MANAGED', 'PROTECTION_ONLY', 'UNRESOLVED']),
@@ -81,7 +83,7 @@ const POSITIONS_CHANGED = contractSchema<PositionsChanged>()(z.strictObject({
 }))
 
 const orderFields = {
-  order_id: text, trade_id: text, contract: CONTRACT, route, side: z.enum(['BUY', 'SELL']), qty: text, filled_qty: text,
+  order_id: text, trade_id: text, contract: CONTRACT, route, origin, side: z.enum(['BUY', 'SELL']), qty: text, filled_qty: text,
   limit_px: word, avg_px: word, created: text,
   state: z.enum([
     'CREATED', 'NOT_SENT', 'SUBMITTING', 'ACKED', 'PARTIAL', 'FILLED', 'REJECTED', 'CANCEL_PENDING', 'CANCELLED', 'REPLACE_PENDING',

@@ -212,6 +212,14 @@ impl Harness {
         Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), BTreeMap::new())
     }
 
+    /// The rest of an entry works on once its trade is flat (`trade.cancel_entry_remainder_on_flat`
+    /// off), as scenarios 2 and 27 of 26 §2 tell it.
+    pub fn keeping_the_rest(seed: u64, crash: Option<Crash>) -> Self {
+        let id = "trade.cancel_entry_remainder_on_flat".to_owned();
+        let changes = [(id, SettingValue::Flag(false))].into();
+        let mode = ReplaceMode::CancelThenPlace;
+        Self::of(CALL, 1_000_000, seed, crash, (mode, BY_ID), changes)
+    }
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
         Self::in_place_with_crash(seed, None)

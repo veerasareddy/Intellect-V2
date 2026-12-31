@@ -4,7 +4,7 @@ import { orderStatus } from '@/shared/orderStatus'
 import { Panel } from '@/shared/Panel'
 import { canCancel, isRefused, noModify, orderNotes } from '@/shared/positions/orders'
 import type { Action } from '@/shared/positions/plan'
-import { contractName, orderKind, price } from '@/shared/positions/words'
+import { contractName, orderKind, placedBy, price } from '@/shared/positions/words'
 import { TradeLink } from '@/shared/TradeLink'
 import styles from './Strip.module.css'
 
@@ -17,7 +17,7 @@ function Row({ o, pending, onAsk }: { o: Order } & Pick<OrdersProps, 'pending' |
   const refusedWhy = orderNotes(o).join(' ')
   return (
     <tr>
-      <td><TradeLink id={o.trade_id} /></td><td>{contractName({ contract: o.contract, other_contract: null })}</td><td data-side={o.side}>{o.side} <small>{orderKind(o)}</small></td>
+      <td><TradeLink id={o.trade_id} /></td><td>{contractName({ contract: o.contract, other_contract: null })}</td><td data-side={o.side}>{o.side} <small>{orderKind(o)}{o.role === 'ENTRY' ? ` · ${placedBy(o)}` : ''}</small></td>
       <td>{Number(o.filled_qty) > 0 ? `${o.filled_qty}/${o.qty}` : o.qty}</td><td>{price(o.limit_px)}</td>
       <td><span className={styles.status} data-tone={status.tone} title={refusedWhy === '' ? status.detail : refusedWhy}>{status.label}</span></td>
       <td className={styles.actions}>

@@ -134,6 +134,8 @@ export function protectionPlace(p: Position): string | null {
 }
 
 export const orderKind = (o: Order): string => ({ ENTRY: 'entry', PROTECT: 'target', EXIT: 'exit', UNKNOWN: 'purpose unknown' })[o.role]
+/** Who placed an order, by the origin of its trade (19 §4, ADR-0060). */
+export const placedBy = (o: Order): string => ({ STRATEGY: 'placed by Intellect', MANUAL: 'placed by you', EXTERNAL: 'placed outside Intellect' })[o.origin]
 /** An order that the engine placed for itself to sell; cancelling it hands the position to the owner (13 §5c). */
 export const isEnginesSell = (o: Order): boolean => (o.role === 'PROTECT' || o.role === 'EXIT') && o.reason !== 'OWNER_LIMIT_EXIT'
 export const isOwnersLimit = (o: Order): boolean => (o.role === 'PROTECT' || o.role === 'EXIT') && o.reason === 'OWNER_LIMIT_EXIT'
