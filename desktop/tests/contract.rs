@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fs;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody};
@@ -808,14 +808,22 @@ fn t_apireq_010_studio_validate_shell() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Shell>()
 }
 
+/// A preview replays a whole session on the caller's thread, which in a debug build takes about
+/// 40 s of a 4-core runner beside the other tests. Two or three at once would share those cores
+/// and keep an answer past `LIMIT`, so the tests that preview run one after the other.
+fn one_replay_at_a_time(test: fn() -> Result<(), Failure>) -> Result<(), Failure> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    test()
+}
 #[test]
 fn t_apireq_010_studio_preview_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_106_studio_preview::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_106_studio_preview::<Shell>)
 }
 
 #[test]
 fn t_apireq_010_studio_apply_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_107_studio_apply::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_107_studio_apply::<Shell>)
 }
 
 #[test]
@@ -825,7 +833,7 @@ fn t_apireq_010_studio_pause_shell() -> Result<(), Failure> {
 
 #[test]
 fn t_apireq_010_studio_resume_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_109_studio_resume::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_109_studio_resume::<Shell>)
 }
 
 #[test]

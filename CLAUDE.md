@@ -28,8 +28,8 @@ ADR-0050 (decision D-71), with ADR-0051 (decision D-73), with ADR-0052 (decision
 ADR-0053 and ADR-0054 (decision D-75) and with ADR-0055 (decision D-76), on 2026-12-26 with
 ADR-0056 (decision D-77), three times on 2026-12-27, with ADR-0057 and ADR-0058 (decision D-78),
 with ADR-0059 (decision D-80) and with ADR-0060 (decision D-84), on 2026-12-28 with ADR-0061
-(decision D-87), and on 2026-12-29 with ADR-0062 (decision D-91). A change to it needs an ADR, the
-owner's approval and a new freeze.
+(decision D-87), on 2026-12-29 with ADR-0062 (decision D-91), and on 2026-12-31 with ADR-0063
+(decision D-92). A change to it needs an ADR, the owner's approval and a new freeze.
 Two things are not such a change: a result written into a cell or a licence row of 31, which needs
 the strict review and the owner's merge (31 §2, §6), and the entry of a reason code whose name the
 specification reserves, which the task that builds its refusal path writes and its review judges
