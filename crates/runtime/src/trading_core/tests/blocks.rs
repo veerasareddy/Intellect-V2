@@ -122,7 +122,9 @@ fn t_saf_003_a_long_without_full_cover_too_long_degrades_its_exposure() {
     bench.core.waiting.clear();
     let is_net =
         |it: &String| it.starts_with("EXPOSURE ") && it.ends_with(" PROTECTION_STATE_UNKNOWN");
-    bench.goes_on(20);
+    // The lost sell stays in CREATED and covers for `journal.hang_limit_ms` (1 s) from its record
+    // (13 §6), so the 2 s of the critical limit begin then.
+    bench.goes_on(30);
     observes(&mut bench);
     assert!(!blocks(&bench).iter().any(is_net), "{:?}", blocks(&bench));
     bench.goes_on(10);
