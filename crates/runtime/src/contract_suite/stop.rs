@@ -6,25 +6,58 @@ use super::{
     Failure, PASSWORD, Page, Transport, accepted, command, different, is_event, is_invalid_shape,
     is_not_logged_in, is_one_of, is_text, list, numbered, part, same, subscribe, unknown,
 };
+use intellect_core::time::{Clock, SystemClock, TsNs};
+use market::registry::{self, Registry};
 use serde_json::{Value, json};
 
 const RESTART: &str = "system.restart";
 const SHUTDOWN: &str = "system.shutdown";
 const ANSWER: &str = "system.answer_stop";
+const MINUTE_NS: i64 = 60 * 1_000_000_000;
+
+/// Whether a stop at `now` lies in its window (REQ-API-007, 19 §4): from 45 minutes before the
+/// earliest regular open of the day to 15 minutes after the latest close, on the shipped calendars.
+/// A day that a calendar does not hold counts as inside. The suite reads it on its own, from the
+/// calendars and the clock of the computer that the engine reads too.
+fn is_in_window(registry: &Registry, now: TsNs) -> bool {
+    let mut hours: Option<(i64, i64)> = None;
+    for id in Registry::INSTRUMENTS {
+        let date = registry::date(registry.zone(id), now);
+        match registry.sessions(id).find(|it| Some(it.date) == date) {
+            Some(session) => {
+                let (open, close) = (session.regular.open.0, session.regular.close.0);
+                let (first, last) = hours.unwrap_or((open, close));
+                hours = Some((first.min(open), last.max(close)));
+            }
+            None if registry.session(id, now).is_ok() => {}
+            None => return true,
+        }
+    }
+    hours.is_some_and(|(open, close)| {
+        open.saturating_sub(45 * MINUTE_NS) <= now.0 && now.0 < close.saturating_add(15 * MINUTE_NS)
+    })
+}
 
 /// The token of the list, `None` when the engine does not ask. Nothing is open in this build. A Quit
 /// or a restart on an engine that has played no session comes before the end of the start, so its
-/// list says that the state is not known (19 §4); a LOAD does not wait for the start.
-fn token(found: &Value, is_known: bool) -> Result<Option<String>, Failure> {
+/// list says that the state is not known (19 §4); a LOAD does not wait for the start. So the engine
+/// asks outside the window of a stop too, and its list says where the time of the day stands.
+fn token(found: &Value, is_known: bool, window: Window) -> Result<Option<String>, Failure> {
     if part(found, "/reason_code").is_null() {
         return Ok(None);
     }
     let token = is_text(part(found, "/evidence/token"))?;
+    let (before, after) = window;
+    let in_window = if *part(found, "/evidence/in_session_window") == after {
+        after
+    } else {
+        before
+    };
     let message = "When Intellect closes, it no longer watches your positions, and only what rests \
                    at the broker stays. Check the list of what is open, then confirm, or let \
                    Intellect run on";
     let evidence = json!({
-        "token": token, "in_session_window": true, "state_known": is_known, "positions": [],
+        "token": token, "in_session_window": in_window, "state_known": is_known, "positions": [],
         "orders": [], "venues_not_ready": [], "halt": null, "fees_not_final": 0,
     });
     // Its lists can be empty, which the check of the other refusals takes for a fault. That these
@@ -35,7 +68,22 @@ fn token(found: &Value, is_known: bool) -> Result<Option<String>, Failure> {
     Ok(Some(token.to_owned()))
 }
 
+/// Whether the time of the computer lies in the window of a stop (19 §4) just before and just after
+/// an answer, on the shipped calendars. The engine reads the same clock and calendars, and the suite
+/// runs at any time of the day; at the edge of the window the answer may say either.
+type Window = (bool, bool);
+
 impl<T: Transport> Page<T> {
+    /// The answer to a command that ends the engine, and the window around it.
+    fn timed(&mut self, operation: &str, request: Value) -> Result<(Value, Window), Failure> {
+        let registry = Registry::shipped()
+            .map_err(|error| different("the shipped calendars", &error.to_string().into()))?;
+        let clock = SystemClock::start();
+        let before = is_in_window(&registry, clock.ts_ns());
+        let found = self.request(operation, request)?;
+        Ok((found, (before, is_in_window(&registry, clock.ts_ns()))))
+    }
+
     /// A command that ends the engine, confirmed when the engine asks. A token that is none of its
     /// own makes it ask again, and only the new one holds then.
     pub(super) fn confirmed(
@@ -52,12 +100,12 @@ impl<T: Transport> Page<T> {
             body
         };
         let is_known = operation == "player.control";
-        let found = self.request(operation, command(n, body.clone()))?;
-        let Some(first) = token(&found, is_known)? else {
+        let (found, window) = self.timed(operation, command(n, body.clone()))?;
+        let Some(first) = token(&found, is_known, window)? else {
             return same(&found, accepted(n));
         };
-        let found = self.request(operation, command(n + 1_000, with("none")))?;
-        let second = token(&found, is_known)?.filter(|second| *second != first);
+        let (found, window) = self.timed(operation, command(n + 1_000, with("none")))?;
+        let second = token(&found, is_known, window)?.filter(|second| *second != first);
         let second = second.ok_or_else(|| different("a new token", &found))?;
         let found = self.request(operation, command(n + 2_000, with(&second)))?;
         same(&found, accepted(n + 2_000))

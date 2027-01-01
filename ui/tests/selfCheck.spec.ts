@@ -61,6 +61,18 @@ test('the first step: it types, presses each button once and sees the pages and 
   expect(await ask(page, 'window.__selfCheck?.errors ?? null')).toEqual([])
 })
 
+test('where the set-up list is due, the pages open only once its button is pressed', async ({ page, engine }) => {
+  await engine.play('fresh-install')
+  await open(page)
+  await until(page, 'window.__selfCheck.fill(2, "a password of this test")')
+  await until(page, 'window.__selfCheck.press("create")')
+  await until(page, 'window.__selfCheck.press("written")')
+  await expect(page.getByRole('region', { name: 'Set up Intellect' })).toBeVisible()
+  expect(await ask(page, 'window.__selfCheck.signedIn()')).toBeNull()
+  await until(page, 'window.__selfCheck.press("dashboard")')
+  await until(page, 'window.__selfCheck.signedIn()')
+  expect(await ask(page, 'window.__selfCheck?.errors ?? null')).toEqual([])
+})
 test('the second step signs in, and another value or one half of the page is not the setting', async ({ page, engine }) => {
   await engine.play({ exchanges: withPages([version, ready('PRESENT'), command('session.login', { password: 'x' }, { command_id: 'x' }), ...config(14)]) })
   await open(page)

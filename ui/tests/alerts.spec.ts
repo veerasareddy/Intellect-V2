@@ -21,7 +21,7 @@ const LIST = {
 }
 const start = (alerts: number) => [
   { line: { op: 'system.version', request: {} }, answer: { build_version: 'x', build_commit: 'x', contract_version: CONTRACT_VERSION }, events: [] },
-  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false }, alerts_waiting: alerts }, events: [] },
+  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false }, alerts_waiting: alerts }, events: [] },
 ]
 const login = command('session.login', { password: 'not stored' }, accepted)
 const bars = () => [...followed('mode', PAPER), ...followed('safety', NORMAL)]

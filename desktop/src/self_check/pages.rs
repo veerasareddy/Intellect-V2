@@ -27,7 +27,8 @@ const CONFIG: [&str; 2] = ["config", "section"];
 
 impl Check {
     /// The first step makes the owner and says that the recovery code is written down; the second
-    /// signs in with the password of the first.
+    /// signs in with the password of the first. After each, the set-up list comes at every start
+    /// (25 §2, ADR-0063), and each leaves it by "Go to the Dashboard" without the tick.
     pub(super) fn enters(&self, page: &impl Page) -> Result<(), String> {
         let first = self.step == Step::First;
         let (password, fields) = if first {
@@ -43,6 +44,7 @@ impl Check {
         } else {
             self.press(page, "sign_in")?;
         }
+        self.press(page, "dashboard")?;
         let signed_in = self.value(page, SIGNED_IN);
         signed_in.map_err(|late| format!("the pages did not open {late}"))?;
         Ok(())
