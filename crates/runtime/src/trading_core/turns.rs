@@ -8,6 +8,7 @@
 //! place of the core ([`OnThisThread`], 33 §4).
 
 use super::inbox::{Inbox, Stopped};
+use super::release::Held;
 use super::{Core, End, Fault, Parts, TICK, ToCore};
 use crate::config_authority::SeenVenue;
 use intellect_core::market_types::MarketSnapshot;
@@ -155,6 +156,15 @@ impl Core {
         end.is_wanted = true;
     }
 
+    /// What waits for its record. A command that the core makes while it rests, for the kill switch,
+    /// a plan or the planned stop, holds the day as a request does (33 §5).
+    pub(super) fn hold(&mut self, held: impl Iterator<Item = Held>) {
+        let before = self.waiting.len();
+        self.waiting.extend(held);
+        if self.waiting.len() > before {
+            self.inbox.owes();
+        }
+    }
     /// One lap. `false`: until something comes in there is nothing to do.
     ///
     /// The word of the journal is taken when nothing else is left to do and it is about every
