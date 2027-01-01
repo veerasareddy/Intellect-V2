@@ -96,11 +96,8 @@ impl Window {
                     orders.no_longer_wanted(order_id, cause, turn);
                 }
             }
-            let state = ladder.running(trade_id).map(|exit| exit.state());
-            let has_ended_in_it =
-                self.ran_in_it.contains(&trade_id) && state == Some(LadderState::Ended);
             if is_sold {
-                if !has_ended_in_it {
+                if !self.has_ended_in_it(ladder, trade_id) {
                     let stop = StopExit::LiquidationWindow;
                     ladder.starts(trade_id, stop, None, orders, trades, turn);
                     decides = true;
@@ -116,6 +113,13 @@ impl Window {
         Ok(decides)
     }
 
+    /// Whether its exit ran while the window was open and has ended since: the window does not
+    /// start it again (08 T-FSM-288).
+    fn has_ended_in_it(&self, ladder: &Ladder, trade_id: TradeId) -> bool {
+        let state = ladder.exit(trade_id).map(|exit| exit.state());
+        self.ran_in_it.contains(&trade_id) && state == Some(LadderState::Ended)
+    }
+
     fn has_opened(&self, share: &Allocation, version: u64) -> bool {
         (self.opened).contains(&(share.id.exposure.clone(), version))
     }
@@ -126,14 +130,17 @@ impl Window {
         is_open && !closes_by_itself(&share.management)
     }
 
-    /// What the window would do to a position of the owner's that the engine managed.
+    /// What the window would do to a position of the owner's that the engine managed. Nothing is
+    /// said of one whose exit ended inside it, which it does not start again.
     pub(super) fn would_sell(
         &self,
         share: &Allocation,
         held: &Held,
+        ladder: &Ladder,
         turn: &Turn,
     ) -> Option<HandBack> {
         let is_open = self.has_opened(share, held.version) && !is_closed(share, turn);
+        let is_open = is_open && !self.has_ended_in_it(ladder, share.id.trade_id);
         let due = OrderMark::LiquidationWindow;
         (is_open && !held.is_held_to_settlement(turn)).then_some(HandBack { due: Some(due) })
     }
