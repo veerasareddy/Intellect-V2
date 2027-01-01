@@ -8,11 +8,15 @@ export interface Banner { readonly subject: string; readonly kind: 'ok' | 'error
 export type Sent =
   | {
     readonly kind: 'answer'
-    readonly data: { readonly command_id: string; readonly left_out?: readonly { readonly trade_id: string; readonly message: string }[] }
+    readonly data: { readonly command_id: string; readonly left_out?: readonly LeftOut[] }
   }
   | { readonly kind: 'refused'; readonly refusal: { readonly reason_code: string; readonly message: string } }
   | { readonly kind: 'bridge_error'; readonly message: string }
 
+/** A position that Close all did not sell, or an order that Cancel all did not cancel (19 §4). */
+type LeftOut = { readonly trade_id: string; readonly message: string } | { readonly order_id: string; readonly message: string }
+const leftOut = (one: LeftOut): string =>
+  'trade_id' in one ? ` Not sold: #${one.trade_id}: ${one.message}.` : ` Not cancelled: #${one.order_id}: ${one.message}.`
 interface Sending {
   /** Whether a command about this subject waits for its answer. It locks only that subject. */
   readonly pending: (subject: string) => boolean
@@ -34,7 +38,7 @@ const BUSY = 'nothing was sent, because an earlier command about this still wait
 function said(subject: string, label: string, sent: Sent): Banner {
   if (sent.kind === 'refused') return { subject, kind: 'error', text: `${label}: ${sent.refusal.message} (${sent.refusal.reason_code})` }
   if (sent.kind === 'bridge_error') return { subject, kind: 'error', text: `${label}: ${LOST}`, lost: true }
-  const left = (sent.data.left_out ?? []).map((one) => ` Not sold: #${one.trade_id}: ${one.message}.`).join('')
+  const left = (sent.data.left_out ?? []).map(leftOut).join('')
   return { subject, kind: 'ok', text: `${label}: accepted by Intellect. The list below shows what happens.${left}` }
 }
 

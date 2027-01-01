@@ -16,6 +16,7 @@ const MAIN_0003: &str = include_str!("../migrations/main/0003_decisions_definiti
 const MAIN_0004: &str = include_str!("../migrations/main/0004_trades_orders_and_ledger.sql");
 const MAIN_0005: &str = include_str!("../migrations/main/0005_orders_of_unknown_purpose.sql");
 const MAIN_0006: &str = include_str!("../migrations/main/0006_facts_of_orders_and_trades.sql");
+const MAIN_0007: &str = include_str!("../migrations/main/0007_an_exit_that_buys.sql");
 
 /// In the order of their numbers. The file holds in `user_version` how many it has.
 pub(crate) static MAIN: LazyLock<Vec<M<'static>>> = LazyLock::new(|| {
@@ -26,6 +27,7 @@ pub(crate) static MAIN: LazyLock<Vec<M<'static>>> = LazyLock::new(|| {
         M::up(MAIN_0004),
         M::up(MAIN_0005),
         M::up_with_hook(MAIN_0006, |tx: &Transaction| Ok(facts::fill(tx)?)),
+        M::up(MAIN_0007),
     ]
 });
 
@@ -309,11 +311,11 @@ mod tests {
         let of_0004 = "trades order_contract_refs native_order_ids native_host_ids executions \
                        lots broker_positions allocations ledger_entries ledger_lines receipts \
                        shield_state config_receipts";
-        let of_0005 = "orders exposure_reservations";
         let all = [
             (MAIN_0003, of_0003),
             (MAIN_0004, of_0004),
-            (MAIN_0005, of_0005),
+            (MAIN_0005, "orders"),
+            (MAIN_0007, "exposure_reservations"),
         ];
         let added = MAIN_0006.lines().filter(|line| line.starts_with("ALTER"));
         let mut added: Vec<_> = added.collect();
@@ -649,6 +651,12 @@ mod tests {
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
     }
 
+    /// A trade and its allocation in a file of the fourth schema version.
+    const A_TRADE: &str = "\
+        INSERT INTO trades VALUES ('t', 'PAPER', 'ibkr', 'paper', 'D', NULL, 'o', 'p', NULL, NULL, \
+            NULL, NULL, NULL, NULL, 'SPX', 'SINGLE', 's', NULL, NULL, 1, NULL, NULL, NULL, NULL, \
+            NULL, 1); \
+        INSERT INTO allocations VALUES ('a', 'k', 't', NULL, 'SINGLE', 'p', 0, NULL, 'n', 0, 0, 0);";
     /// The fifth migration builds two tables again. Every row of them, and every row that refers to
     /// one, stands afterwards, and the references are still checked.
     #[test]
@@ -657,12 +665,8 @@ mod tests {
         let mut db = writable(Connection::open(temp.file()).unwrap()).unwrap();
         let migrations = Migrations::from_slice(&MAIN);
         migrations.to_version(&mut db, 4).unwrap();
+        db.execute_batch(A_TRADE).unwrap();
         let fill = "\
-            INSERT INTO trades VALUES ('t', 'PAPER', 'ibkr', 'paper', 'D', NULL, 'o', 'p', NULL, \
-                NULL, NULL, NULL, NULL, NULL, 'SPX', 'SINGLE', 's', NULL, NULL, 1, NULL, NULL, \
-                NULL, NULL, NULL, 1); \
-            INSERT INTO allocations VALUES ('a', 'k', 't', NULL, 'SINGLE', 'p', 0, NULL, 'n', 0, \
-                0, 0); \
             INSERT INTO orders VALUES ('1', 't', 'k', 'a', 'ENTRY', 'BUY', 'LMT', 3, '1.5', 's', \
                 1, '1.4', 5, 6, 'r', 'e', 'v', 'w'); \
             INSERT INTO orders VALUES ('2', 't', 'k', 'a', 'EXIT', 'SELL', 'MKT', 2, NULL, 's', \
@@ -696,6 +700,39 @@ mod tests {
         }
     }
 
+    /// The seventh migration builds `exposure_reservations` again, so that an exit that buys has its
+    /// own word (10 §3, ADR-0060). The rows are those that a rebuild from the journal gives (10 §10).
+    #[test]
+    fn an_exit_that_buys_is_exit_buy_after_the_migration_and_nothing_else_changes() {
+        let temp = Temp::new("exit-buy");
+        let mut db = writable(Connection::open(temp.file()).unwrap()).unwrap();
+        let migrations = Migrations::from_slice(&MAIN);
+        migrations.to_version(&mut db, 4).unwrap();
+        db.execute_batch(A_TRADE).unwrap();
+        let fill = "\
+            INSERT INTO orders VALUES ('1', 't', 'k', 'a', 'ENTRY', 'BUY', 'LMT', 3, '1.5', 's', \
+                1, '1.4', 5, 6, NULL, NULL, NULL, NULL); \
+            INSERT INTO orders VALUES ('2', 't', 'k', 'a', 'EXIT', 'SELL', 'MKT', 2, NULL, 's', \
+                0, NULL, 7, 8, NULL, NULL, NULL, NULL); \
+            INSERT INTO orders VALUES ('3', 't', 'k', 'a', 'EXIT', 'BUY', 'LMT', 1, '0.5', 's', \
+                0, NULL, 7, 8, NULL, NULL, NULL, NULL); \
+            INSERT INTO exposure_reservations VALUES ('1', 'a', '1', 'ENTRY_BUY', 3, 9, 'HELD'); \
+            INSERT INTO exposure_reservations VALUES ('2', 'a', '2', 'EXIT_SELL', 2, 0, 'HELD'); \
+            INSERT INTO exposure_reservations VALUES ('3', 'a', '3', 'EXIT_SELL', 1, 0, \
+                'RELEASED');";
+        db.execute_batch(fill).unwrap();
+        migrations.to_version(&mut db, 6).unwrap();
+        let before = rows(&db, "exposure_reservations");
+        migrations.to_version(&mut db, 7).unwrap();
+        let mut expected = before;
+        expected[2][3] = Value::Text("EXIT_BUY".to_owned());
+        assert_eq!(rows(&db, "exposure_reservations"), expected);
+        assert_eq!(rows(&db, "pragma_foreign_key_check"), [[]; 0]);
+        let sql = "UPDATE exposure_reservations SET order_id = '4'";
+        assert!(refused(&db, sql, []).starts_with("FOREIGN KEY"));
+        let message = refused(&db, "UPDATE exposure_reservations SET kind = 'OTHER'", []);
+        assert!(message.starts_with("CHECK"), "{message}");
+    }
     #[test]
     fn there_is_one_installed_build_or_none() {
         let temp = Temp::new("installed");

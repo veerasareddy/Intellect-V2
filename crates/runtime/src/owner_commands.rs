@@ -12,6 +12,7 @@ use crate::trading_core::manual::{Consent, Order, Placed};
 use crate::trading_core::owner::{Settlement, Word};
 use crate::trading_core::{Stopped, ToCore};
 use api::envelope::{Accepted, CommandEnvelope, Refusal};
+use api::types::cancel_all::{AllCancelled, LeftOutOrder};
 use api::types::identity::Id;
 use api::types::text::NoFields;
 use api::types::trading::{
@@ -53,6 +54,8 @@ enum Done {
     Recorded,
     /// The positions that a flatten of all has left out.
     LeftOut(Vec<(TradeId, Refusal)>),
+    /// The orders that a cancel of all has left out.
+    NotCancelled(Vec<(OrderId, Refusal)>),
     Placed(Placed),
 }
 
@@ -87,7 +90,7 @@ impl OwnerCommands {
         let taken = self.take(id, key, Word::FlattenAll { confirmed }, Ok(()))?;
         let left_out = match taken.done {
             Done::LeftOut(left_out) => left_out,
-            Done::Recorded | Done::Placed(_) => self.left_out_by(&key)?,
+            Done::Recorded | Done::Placed(_) | Done::NotCancelled(_) => self.left_out_by(&key)?,
         };
         let left_out = left_out.into_iter().map(|(trade_id, refusal)| LeftOut {
             trade_id: Id(trade_id),
@@ -254,7 +257,7 @@ impl OwnerCommands {
         })?;
         let placed = match taken.done {
             Done::Placed(placed) => placed,
-            Done::Recorded | Done::LeftOut(_) => self.placed_by(&key)?,
+            Done::Recorded | Done::LeftOut(_) | Done::NotCancelled(_) => self.placed_by(&key)?,
         };
         Ok(OrderPlaced {
             accepted: Accepted {
@@ -349,22 +352,40 @@ impl OwnerCommands {
     }
 
     /// `orders.cancel_all`. Like the cancel of one order it runs also when nobody can look up its
-    /// key: an owner who wants every order gone must not be kept by a database that has failed.
+    /// key: an owner who wants every order gone must not be kept by a database that has failed. It
+    /// names each order that it left out (19 §4, ADR-0060). No record holds those, so of a key of an
+    /// earlier run the answer cannot be given again.
     pub(crate) fn cancel_all(
         &self,
         command: CommandEnvelope<NoFields>,
-    ) -> Result<Accepted, EngineError> {
+    ) -> Result<AllCancelled, EngineError> {
         let (id, key) = (command.command_id, command.idempotency_key);
         let taken = self.once((id, key), true, || {
             let Some(core) = &self.core else {
-                return Ok(Ok(Done::Recorded));
+                return Ok(Ok(Done::NotCancelled(Vec::new())));
             };
             let done = core.cancel_all(OwnerCommand { id, key });
             let done = done.map_err(|_| EngineError::Stopped)?;
-            Ok(done.map(|()| Done::Recorded).map_err(shown))
+            let shown_all = |left_out: Vec<_>| left_out.into_iter().map(|(id, it)| (id, shown(it)));
+            Ok(done
+                .map(|it| Done::NotCancelled(shown_all(it).collect()))
+                .map_err(shown))
         })?;
-        Ok(Accepted {
-            command_id: taken.command_id,
+        let Done::NotCancelled(left_out) = taken.done else {
+            let problem = "a run before the last start took it, and what it left out is not known";
+            return Err(Refusal::invalid_shape("idempotency_key", problem).into());
+        };
+        let left_out = left_out
+            .into_iter()
+            .map(|(order_id, refusal)| LeftOutOrder {
+                order_id: Id(order_id),
+                reason: refusal.into(),
+            });
+        Ok(AllCancelled {
+            accepted: Accepted {
+                command_id: taken.command_id,
+            },
+            left_out: left_out.collect(),
         })
     }
 

@@ -56,6 +56,8 @@ pub(crate) enum Settlement {
 
 /// The positions that a flatten of all does not sell, each with its refusal.
 pub(crate) type LeftOut = Vec<(TradeId, Refusal)>;
+/// The orders that could still fill and that a cancel of all did not cancel, each with its refusal.
+pub(crate) type NotCancelled = Vec<(OrderId, Refusal)>;
 
 impl Word {
     /// Whether it only sells what is held or closes a short. Such a one is judged as new when nobody
@@ -99,6 +101,13 @@ impl ToCore {
     /// What a flatten of all at that time has left out. It changes nothing.
     pub(crate) fn left_out_at(&self, at: TsNs) -> Result<LeftOut, Stopped> {
         self.ask(|answer| Request::LeftOut { at, answer })
+    }
+    /// `orders.cancel_all`.
+    pub(crate) fn cancel_all(
+        &self,
+        command: OwnerCommand,
+    ) -> Result<Result<NotCancelled, Refusal>, Stopped> {
+        self.ask(|answer| Request::CancelAll { command, answer })
     }
 }
 

@@ -831,6 +831,7 @@ pub fn option((contract, bid, ask): (&str, &str, &str)) -> OptionState {
         contract: contract.parse().unwrap(),
         quote,
         qualified: is_whole.then_some(()).ok_or(Unqualified::SideMissing),
+        bid_qualified: quote.bid.map(drop).ok_or(Unqualified::SideMissing),
         last: None,
         greeks: Some(timed(Greeks {
             delta: Some("0.30".parse().unwrap()),

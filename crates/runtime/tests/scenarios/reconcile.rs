@@ -243,6 +243,8 @@ fn scenario_115_without_the_list_an_exit_goes_after_the_time_of_an_answer() {
     run.wait(ANSWER - TICK);
     // Its own target is not cancelled before the wait is over.
     assert_eq!(run.resting(Side::Sell), one(4, "5.00"));
+    // The feed shows the bid again: a rung is priced only from one of now (REQ-MD-015).
+    run.bids("2.50");
     while run.resting(Side::Sell) != one(4, "2.40") {
         run.wait(TICK);
     }

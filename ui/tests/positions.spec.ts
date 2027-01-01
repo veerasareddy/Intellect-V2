@@ -99,6 +99,14 @@ test('Close all asks once for those that wait and sells them only with the tick'
   await expect(page.getByText('Not sold: #T-A: The broker has not said what is held.')).toBeVisible()
 })
 
+// 19 §4 (ADR-0060): Cancel all names each order it could not cancel, with the refusal of that order.
+test('Cancel all names the order that it could not cancel and why', async ({ page, engine }) => {
+  const left = { command_id: 'recorded-id', left_out: [{ order_id: 'o-1', reason_code: 'R', message: 'The broker has not answered the order yet' }] }
+  await openPositions(page, engine, ONE, [command('orders.cancel_all', {}, left)])
+  await panel(page).getByRole('button', { name: /Cancel all/ }).click()
+  await dialog(page, /Cancel every working order\?/).getByRole('button', { name: 'Cancel all orders' }).click()
+  await expect(page.getByText('Not cancelled: #o-1: The broker has not answered the order yet.')).toBeVisible()
+})
 test('after a lost answer the page says so, asks what stands and sends nothing again', async ({ page, engine }) => {
   const replay = await openPositions(page, engine, ONE)
   await row(page, 'T-A').getByRole('button', { name: 'Sell' }).click()

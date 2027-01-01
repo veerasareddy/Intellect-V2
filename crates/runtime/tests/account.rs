@@ -182,6 +182,7 @@ impl Station {
                 rung_interval: Duration::from_secs(1),
                 reprices: 3,
             },
+            qualified_bid: &|_, _, _| None,
             // The owner watches over these trades. They are asked for all the same, because the
             // owner reads what a hand-back would do.
             shield: &|_, _| a_shield(),
@@ -238,6 +239,7 @@ impl Station {
                 ask: side(ask),
             },
             qualified: Ok(()),
+            bid_qualified: Ok(()),
             last: None,
             greeks: None,
             open_interest: None,

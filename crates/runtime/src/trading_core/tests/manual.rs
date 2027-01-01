@@ -536,7 +536,7 @@ fn starts_again(before: &Bench) -> Bench {
 fn cancels_all(bench: &mut Bench, n: u32) {
     let command = bench::owner_command(n);
     let done = bench.answer(|core| core.cancel_all(command));
-    done.unwrap().unwrap();
+    assert_eq!(done.unwrap(), Ok(Vec::new()));
 }
 
 /// The new price of a target is a cancel and then another order. That one never comes when the owner
@@ -596,7 +596,8 @@ fn t_api_033_the_orders_of_every_account_are_cancelled() {
 }
 
 /// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
-/// after it is cancelled all the same.
+/// after it is cancelled all the same, and the answer names the first with the refusal that
+/// `orders.cancel` gives for it (19 §4, ADR-0060).
 #[test]
 fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
     let mut bench = Bench::new();
@@ -658,8 +659,10 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
     let open = bench.core.seats[0].account().can_be_cancelled();
     let open: Vec<_> = open.collect();
     assert_eq!(open, [first.order_id, next.order_id]);
-    bench.cancel(4, first.order_id).unwrap_err();
-    cancels_all(&mut bench, 5);
+    let refused = bench.cancel(4, first.order_id).unwrap_err();
+    let command = bench::owner_command(5);
+    let left_out = bench.answer(|core| core.cancel_all(command)).unwrap();
+    assert_eq!(left_out, Ok(vec![(first.order_id, refused)]));
     bench.finds_the_venue();
     bench.goes_on(20);
     let state = bench.state(next.order_id);
@@ -929,4 +932,36 @@ fn t_a_017_an_order_that_was_recorded_and_not_sent_is_never_sent_after_a_restart
     assert_eq!(created.count(), 1);
     let state = bench.state(placed.order_id.0);
     assert!(matches!(state, Some(OrderState::Unknown(_))), "{state:?}");
+}
+/// 12 §5 (ADR-0060): the gate `intent_valid` of a manual order holds `consent`, `TOKEN` or `QUICK`
+/// and no other value. That of an automated entry holds none.
+#[test]
+fn the_consent_of_a_manual_order_is_token_or_quick_and_an_automated_entry_has_none() {
+    // Each approved Decision in its order, with the value of its gate `intent_valid`.
+    let consents = |bench: &Bench| {
+        let records = bench.records().into_iter();
+        let decided = records.filter_map(|record| match record.event {
+            Event::DecisionRecorded(it) if it.outcome == Outcome::Approved => Some(it),
+            _ => None,
+        });
+        let intent = decided.map(|it| {
+            let mut gates = it
+                .gates
+                .into_iter()
+                .filter(|it| it.gate == Gate::IntentValid);
+            let gate = gates.next().unwrap();
+            assert!(gates.next().is_none());
+            gate.values.get("consent").cloned()
+        });
+        intent.collect::<Vec<_>>()
+    };
+    let mut bench = Bench::new();
+    let token = token(&mut bench, &ticket());
+    place(&mut bench, 1, &ticket(), token).unwrap();
+    bench.goes_on(3);
+    place(&mut bench, 2, &ticket(), Consent::Quick).unwrap();
+    bench.goes_on(3);
+    bench.approved(OTHER);
+    let text = |it: &str| Some(EvidenceValue::Text(it.to_owned()));
+    assert_eq!(consents(&bench), [text("TOKEN"), text("QUICK"), None]);
 }

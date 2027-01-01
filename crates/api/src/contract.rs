@@ -17,7 +17,7 @@ use crate::ops::system::{
     SystemStatusRequest, SystemVersion, SystemVersionRequest,
 };
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
-use crate::types::{market, studio, system, text, trading};
+use crate::types::{cancel_all, market, studio, system, text, trading};
 use intellect_core::id::PayloadHash;
 use std::fmt;
 use std::fs;
@@ -81,6 +81,7 @@ fn declarations() -> Vec<String> {
     all.extend(market::declarations(cfg));
     all.extend(studio::declarations(cfg));
     all.extend(trading::declarations(cfg));
+    all.extend(cancel_all::declarations(cfg));
     all.extend(system::declarations(cfg));
     all
 }

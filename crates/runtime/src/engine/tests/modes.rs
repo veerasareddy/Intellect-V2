@@ -361,7 +361,11 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 assert_eq!(code(&send(ticket)), "NO_EQUITY", "{}", operation.name);
                 continue;
             }
-            "orders.cancel_all" => send(json!({})),
+            "orders.cancel_all" => {
+                let found = send(json!({}));
+                assert_eq!(found["left_out"], json!([]));
+                json!({"command_id": found["command_id"]})
+            }
             // There is no position and no order. Each is looked for, so it is not held up.
             "orders.modify"
             | "orders.cancel"

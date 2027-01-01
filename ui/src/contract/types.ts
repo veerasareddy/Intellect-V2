@@ -636,6 +636,10 @@ export type StudyFill = { at: string, side: "BUY" | "SELL", qty: string, px: str
 
 export type StudyCharts = { instrument: ChartBars, option: ChartBars, };
 
+export type AllCancelled = { left_out: Array<LeftOutOrder>, command_id: string, };
+
+export type LeftOutOrder = { order_id: string, reason_code: string, message: string, };
+
 export type Mode = { environment: "paper" | "live", dry_run: PerEnvironment<boolean>, manual_route: PerEnvironment<"ACCOUNT" | "SIM">, kill_switch: boolean, automated_book: "LIVE" | "PAPER" | "DRY", };
 
 export type PerEnvironment<T> = { paper: T, live: T, };

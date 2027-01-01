@@ -86,6 +86,8 @@ fn clearing() -> Leaving {
 fn beside_an_unknown_target() -> Leaving {
     let mut trade = clearing();
     assert_eq!(trade.waits(ACK_TIMEOUT), [live_sell("RUNG0")]);
+    // A bid of now, so that the rung after the clearing has one (REQ-MD-015).
+    assert_eq!(trade.bids(50), NOTHING);
     trade
 }
 

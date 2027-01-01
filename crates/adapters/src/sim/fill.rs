@@ -164,6 +164,7 @@ mod tests {
             contract: "SPXW:SPX:20261224:5900:C".parse().unwrap(),
             quote: Quote { bid, ask },
             qualified: Ok(()),
+            bid_qualified: Ok(()),
             last: None,
             greeks: None,
             open_interest: None,

@@ -5,7 +5,7 @@ pub(super) mod watch;
 
 use super::entry::Offer;
 use super::manual::{Consent, Order, Placed};
-use super::owner::{LeftOut, Word};
+use super::owner::{LeftOut, NotCancelled, Word};
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use crate::failure::Resumed;
@@ -109,7 +109,7 @@ pub(super) enum Request {
     },
     CancelAll {
         command: OwnerCommand,
-        answer: SyncSender<Result<(), Refusal>>,
+        answer: SyncSender<Result<NotCancelled, Refusal>>,
     },
     /// What is open at every venue.
     Open(SyncSender<Vec<SeenVenue>>),

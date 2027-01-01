@@ -239,6 +239,25 @@ fn a_stop_right_after_the_first_fill_knows_the_newest_price() {
     assert_eq!(sells(&bench).last(), Some(&under_the_bid));
 }
 
+/// REQ-MD-015, 13 §5 (ADR-0060): the market thread has not said for longer than
+/// `md.exec_quote_max_age_ms` that the bid qualifies, so the stop sets no limit by it and sells at
+/// the market price at once. At the limit itself the bid prices the rung.
+#[test]
+fn t_fsm_069_a_stop_sells_at_the_market_without_a_bid_qualified_within_the_limit() {
+    for (waits, expected) in [
+        (2_000, OrderPrice::Limit(px("3.50"))),
+        (2_001, OrderPrice::Market),
+    ] {
+        let mut bench = Bench::new();
+        let order_id = bench.approved(CALL);
+        let trade_id = bench.last_created().trade_id;
+        bench.durable();
+        bench.lap();
+        bench.advance(Duration::from_millis(waits));
+        stopped(&mut bench, order_id, trade_id);
+        assert_eq!(sells(&bench).last(), Some(&expected), "{waits}");
+    }
+}
 /// The position was bought for the account itself. Dry Run comes on while its entry still works, and
 /// the target, the stop and the owner's own cancel leave as without it (REQ-DRY-005).
 #[test]

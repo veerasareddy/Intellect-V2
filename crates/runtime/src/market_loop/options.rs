@@ -26,7 +26,7 @@ use market::intelligence::{
     AggregateSide, BARS_NEEDED, Favours, GammaExposure, GammaRegime, Known, Lean, MoveCard,
     OptionNow, Unknown, Volatility, Watched, Zones, at_the_money, is_fillable,
 };
-use market::quotes::qualified;
+use market::quotes::{qualified, qualified_bid};
 use market::registry::Registry;
 use std::sync::Arc;
 
@@ -123,6 +123,7 @@ impl<'a> Options<'a> {
                 contract: it.contract.clone(),
                 quote: values.quote.unwrap_or_default(),
                 qualified: qualified(values, connection, self.now, max_age),
+                bid_qualified: qualified_bid(values, connection, self.now, max_age),
                 last: values.last,
                 greeks: values.greeks,
                 open_interest: values.open_interest,

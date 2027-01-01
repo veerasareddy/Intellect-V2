@@ -354,6 +354,23 @@ fn t_l_013_the_stop_reads_a_fresh_bid_then_the_mark_then_a_stale_bid() {
     assert_eq!(trade.bids(48), ["cancel 2 STOP_LADDER", "CLEARING RUNG0"]);
 }
 
+/// 13 §4 and §5 (ADR-0060): a bid older than `md.exec_quote_max_age_ms` still judges a breach, and
+/// the stop that it decides sets no limit by it: the market order follows the clearing.
+#[test]
+fn t_fsm_069_a_bid_that_judges_a_breach_is_too_old_for_a_rung() {
+    let mut trade = guarded(day);
+    is_at(&mut trade, SECOND);
+    let now = TsNs(START + trade.desk.now);
+    let old = bid_of(48, Some(TsNs(now.0 - EXEC - 1)), now);
+    assert_eq!(
+        trade.quotes(old),
+        ["cancel 2 STOP_LADDER", "CLEARING RUNG0"]
+    );
+    assert_eq!(exit(&trade), Some((StopExit::HardStop, true)));
+    assert_eq!(judged_at(&trade), Some((px(48), StopPriceSource::FreshBid)));
+    trade.leaves();
+    assert_eq!(trade.is_cancelled(2, 0), ["sell 10 at the market", "MKT"]);
+}
 /// A mark from before the entry says nothing about the trade, and neither does one that is gone.
 #[test]
 fn t_l_013_a_mark_counts_only_from_after_the_entry() {
