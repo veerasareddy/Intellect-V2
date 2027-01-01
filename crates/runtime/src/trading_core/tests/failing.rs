@@ -4,6 +4,7 @@
 
 mod by_hand;
 mod inbox;
+mod matrix;
 mod runs;
 mod watched;
 

@@ -353,3 +353,6 @@ mod tests {
         Reader(db.db).faults().unwrap_err();
     }
 }
+
+#[cfg(test)]
+mod model;

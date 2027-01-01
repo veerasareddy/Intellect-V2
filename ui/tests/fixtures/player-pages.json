@@ -1,6 +1,6 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"34e72a42afa345e7fbdb0065ee7870ce29d42ccc82fda1db7c1b3d72d7a8dd88"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"b7d996fdbc08d9575bed15e28ea403b4fd78835ea27dbfe55a6cfe23a183418e"},
  "events":[]},
 {"line":{"op":"system.status","request":{}},
  "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false},"alerts_waiting":0,"session":{"session":"sample-day","kind":"SYNTHETIC"},"sessions":{"now":"2027-03-10T09:29:00-05:00","instruments":[{"id":"SPX","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"SPY","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"QQQ","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"},{"id":"VIX","state":"CLOSED","reason":"OUTSIDE_HOURS","open":"2027-03-10T09:30:00-05:00","close":"2027-03-10T16:00:00-05:00","next_open":"2027-03-10T09:30:00-05:00"}]}},
@@ -186,6 +186,6 @@
  "answer":{"curves":[]},
  "events":[]},
 {"line":{"op":"venues.list","request":{}},
- "answer":{"venues":[{"id":"ibkr","state":null,"accounts":[]},{"id":"tastytrade","state":null,"accounts":[]}]},
+ "answer":{"venues":[{"id":"ibkr","state":null,"accounts":[]},{"id":"tastytrade","state":null,"accounts":[]},{"id":"sim","state":"READY","accounts":[{"account":"sim:paper:RUN1","shown":"sim:paper:••••"}]}]},
  "events":[]}
 ]}

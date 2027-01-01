@@ -6,7 +6,7 @@ use crate::engine::EngineError;
 use api::read::overview;
 use api::read::summary::Ended;
 use api::read::trades::TradesError;
-use api::types::system::{DashboardSummary, ReadinessItem, RiskSettings};
+use api::types::system::{DashboardSummary, ReadinessItem, RiskSettings, Venues};
 use api::types::text::NoFields;
 use api::types::trading::{Growth, Statistics, StatsRequest};
 use intellect_core::time::TsNs;
@@ -24,13 +24,23 @@ impl Trades {
         Ok(DashboardSummary { readiness, today })
     }
 
+    /// Until the core has said something, its accounts would look like none.
+    fn hears_the_core(&mut self) -> Result<(), EngineError> {
+        self.waits_until(|own| own.from.view.is_none() || own.now.view.is_some())
+    }
+
+    /// `venues.list`.
+    pub(crate) fn venues(&mut self, NoFields {}: NoFields) -> Result<Venues, EngineError> {
+        self.hears_the_core()?;
+        Ok(overview::venues(self.now.view.as_deref()))
+    }
+
     /// `risk.settings`.
     pub(crate) fn risk_settings(
         &mut self,
         NoFields {}: NoFields,
     ) -> Result<RiskSettings, EngineError> {
-        // Before that, no account would look like none.
-        self.waits_until(|own| own.from.view.is_none() || own.now.view.is_some())?;
+        self.hears_the_core()?;
         let config = self.from.in_force.now();
         let (view, environment) = (self.now.view.as_deref(), self.from.modes.environment());
         Ok(overview::risk_settings(

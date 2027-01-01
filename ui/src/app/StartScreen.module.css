@@ -12,3 +12,7 @@
 .row + .row { margin-top: var(--space-2); }
 .name { color: var(--text-muted); }
 .value { margin: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.quit {
+  padding: var(--space-2) var(--space-4); cursor: pointer; color: var(--text); background: var(--bg-panel-flat);
+  border: 1px solid var(--border); border-radius: var(--radius-card);
+}

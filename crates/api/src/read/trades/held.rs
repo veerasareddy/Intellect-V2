@@ -31,6 +31,8 @@ use storage::read::trading::{ExecutionRow, OrderRow, RejectRow, ShareRow, TradeR
 pub struct AccountView {
     /// The `seq` of the last record that was there. The tables have to know it first.
     pub seq: u64,
+    /// The venue of this core.
+    pub venue: Option<VenueId>,
     pub positions: BTreeMap<TradeId, LivePosition>,
     /// The executions that no trade owns, each with what is still open of it.
     pub unassigned: Vec<(ExecKey, NonZeroU32)>,
@@ -113,10 +115,7 @@ impl Seen<'_> {
         let trade = self.rows.trades.iter();
         let trade = trade.clone().find(|it| it.trade_id == row.trade_id);
         let lots = self.rows.lots_of(row.trade_id);
-        let entry = match trade {
-            Some(trade) => entry_px(trade, lots),
-            None => super::average_of(lots),
-        };
+        let entry = trade.map_or_else(|| super::average_of(lots), |trade| entry_px(trade, lots));
         let nobody_knows = matches!(
             row.state.as_str(),
             "UNKNOWN" | "UNKNOWN_OWNER_ACKNOWLEDGED" | "OFF_PLATFORM_RESOLVED"

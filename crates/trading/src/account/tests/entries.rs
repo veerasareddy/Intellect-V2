@@ -193,10 +193,10 @@ fn the_mark_of_the_engine_alone_changes_nothing_and_leads_to_one_question() {
         ids: marked(1),
         ..report(order_id, status, 0)
     };
+    // A venue whose lookup is HISTORY_ONLY is asked for no order (ADR-0061).
     for lookup in [
         OrderLookup::ByHostId,
         OrderLookup::ByNativeId,
-        OrderLookup::HistoryOnly,
         OrderLookup::ByNothing,
     ] {
         for state in LIVE {

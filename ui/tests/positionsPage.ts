@@ -1,6 +1,7 @@
-// TEST MESSAGES for the Positions page: no recording of the engine holds a position, an order or
-// protection yet. They are built on the contract types (`features/positions/testData.ts`). Once a
-// recording holds these moments, only the source named here changes.
+// The Positions page on the engine's own recordings (`openRecorded`), and TEST MESSAGES for what a
+// played day never brings: a gap, a stuck exit, a short, a refusal by the broker, a lost answer.
+// Those are built on the contract types (`features/positions/testData.ts`).
+import { readFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import type { Order, Positions, Venue } from '../src/contract/types'
 import { CONTRACT_VERSION } from '../src/contract/version'
@@ -41,14 +42,12 @@ const stretch = ({ positions, orders, venues = [{ id: 'ibkr', state: 'READY', ac
 ]
 
 interface More {
-  /** Reads beside the page's own. */
-  readonly reads?: readonly object[]
   readonly options?: Parameters<Engine['play']>[1]
 }
 
 /** Plays the engine with what stands, signs in and opens the page. `then` are the commands expected, in order. */
 export async function openPositions(page: Page, engine: Engine, stands: Stands, then: readonly ReturnType<typeof command>[] = [], more: More = {}) {
-  const after = [...stretch(stands), ...(more.reads ?? [])]
+  const after = stretch(stands)
   const replay = await engine.play({
     exchanges: withPages([
       read('system.version', {}, { build_version: 'x', build_commit: 'x', contract_version: CONTRACT_VERSION }),
@@ -58,13 +57,30 @@ export async function openPositions(page: Page, engine: Engine, stands: Stands, 
       ...then.flatMap((one) => [one, ...after]),
     ] as { line: object }[]),
   }, more.options)
+  await signIn(page)
+  return replay
+}
+
+async function signIn(page: Page) {
   await page.goto('/')
   await page.getByLabel('Password', { exact: true }).fill('a password of this test')
   await page.getByRole('button', { name: 'Sign In' }).click()
   await page.getByRole('navigation', { name: 'Pages' }).waitFor()
   await page.goto('/#positions')
   await expect(page.getByRole('heading', { level: 1, name: /Positions Dashboard/ })).toBeVisible()
-  return replay
+}
+
+/** Plays a recording that begins with what is held and what works, and opens the page. Gives the trade of
+ *  the strategy and that of the owner's order, whose ids a new recording can change. */
+export async function openRecorded(page: Page, engine: Engine, name: string) {
+  const recorded = readFileSync(new URL(`fixtures/${name}.json`, import.meta.url), 'utf8')
+  const { exchanges } = JSON.parse(recorded) as { exchanges: { events: { topic: string; data: Stands['positions'] & Pick<Stands, 'orders'> }[] }[] }
+  const first = (topic: string) => exchanges.flatMap((one) => one.events).find((one) => one.topic === topic)?.data
+  const strategy = first('positions')?.positions.find((one) => one.origin === 'STRATEGY')?.trade_id ?? 'not recorded'
+  const manual = first('orders')?.orders.find((one) => one.trade_id !== strategy)?.trade_id ?? 'not recorded'
+  const replay = await engine.play(name)
+  await signIn(page)
+  return { replay, strategy, manual }
 }
 
 const LIVE = { manual_route: 'ACCOUNT', destination: 'IBKR ••••4567', real_money: true } as const

@@ -10,7 +10,7 @@ use std::cell::Cell;
 use storage::sql_for_tests::Held as Lock;
 
 /// A figure of these tests alone. The owner's is open (18).
-const LIMIT_OF_THE_TEST: Duration = Duration::from_millis(300);
+pub(super) const LIMIT_OF_THE_TEST: Duration = Duration::from_millis(300);
 
 fn watched(parts: &Parts, to_core: &ToCore, hang_limit: Option<Duration>) -> Watched {
     Watched {
@@ -23,12 +23,12 @@ fn watched(parts: &Parts, to_core: &ToCore, hang_limit: Option<Duration>) -> Wat
     }
 }
 
-fn beside(hang_limit: Option<Duration>) -> (Both, Rounds) {
+pub(super) fn beside(hang_limit: Option<Duration>) -> (Both, Rounds) {
     Both::with(|setup| Rounds::new(watched(&setup.parts, &setup.to_core, hang_limit)))
 }
 
 /// The limit goes by, and the core hears of it.
-fn waits_too_long(both: &mut Both, rounds: &mut Rounds) {
+pub(super) fn waits_too_long(both: &mut Both, rounds: &mut Rounds) {
     for _ in 0..4 {
         rounds.next();
     }
@@ -45,13 +45,13 @@ fn resumes(modes: &ModeController, n: u32) -> bool {
 }
 
 /// The commit with the record of a new entry hangs.
-fn hung(both: &mut Both) -> (Lock, OrderId) {
+pub(super) fn hung(both: &mut Both) -> (Lock, OrderId) {
     let lock = hold(&both.bench.temp.0).unwrap();
     assert_eq!(both.bench.propose(OTHER).outcome, Outcome::Approved);
     (lock, both.bench.core.waiting[0].creates.unwrap())
 }
 
-fn comes_back(both: &Both, lock: Lock) {
+pub(super) fn comes_back(both: &Both, lock: Lock) {
     drop(lock);
     until(|| !both.bench.journal.is_outstanding());
 }

@@ -9,6 +9,7 @@ mod link;
 mod manual;
 mod owner;
 mod planned_stop;
+mod played;
 mod release;
 mod starts;
 mod view;
