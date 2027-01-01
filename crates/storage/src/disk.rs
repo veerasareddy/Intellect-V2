@@ -5,6 +5,9 @@ use std::path::Path;
 /// The bytes that this user may still write on the disk that holds this folder. It asks the system
 /// and waits for its answer, so it runs on no thread that the trading core waits for.
 pub fn free_bytes(folder: &Path) -> io::Result<u64> {
+    // Windows answers for the volume of any path, also of a folder that is not there. A folder
+    // that is gone is held by no disk, on every system.
+    folder.metadata()?;
     fs4::available_space(folder)
 }
 #[cfg(test)]
