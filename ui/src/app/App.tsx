@@ -27,6 +27,7 @@ import { SessionBanner } from './player/SessionBanner'
 import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
 import { NextStep } from './start/NextStep'
+import { SetupGate } from './start/SetupGate'
 import { navigate, useRoute } from './useRoute'
 import { useEngineSession } from './useEngineSession'
 import { TopBarFrame } from './topbar/TopBarFrame'
@@ -91,9 +92,11 @@ function Desktop({ engine }: { engine: OwnerEngine }) {
   const [control] = useState(controlEngine)
   if (signedIn && player !== null) {
     return (
-      <PlayerProvider engine={player}>
-        <Pages engine={control} username={OWNER_NAME} signOut={signOut} />
-      </PlayerProvider>
+      <SetupGate engine={engine}>
+        <PlayerProvider engine={player}>
+          <Pages engine={control} username={OWNER_NAME} signOut={signOut} />
+        </PlayerProvider>
+      </SetupGate>
     )
   }
   return (

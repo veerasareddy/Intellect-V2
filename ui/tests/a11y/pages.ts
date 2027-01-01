@@ -142,6 +142,16 @@ export const PAGES: readonly Moved[] = [
     },
   },
   {
+    name: 'set-up-list',
+    open: async (page, engine) => {
+      await engine.play('setup-list-ticked')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await expect(page.getByRole('region', { name: 'Set up Intellect' })).toBeVisible()
+    },
+  },
+  {
     name: 'options',
     open: async (page, engine) => {
       await engine.play('sample-day-afternoon')
@@ -222,7 +232,7 @@ export const PAGES: readonly Moved[] = [
       await signInToStudio(page)
       const scanner = await make(page, 'scanner', 'My scanner')
       await buildTheScanner(scanner)
-      await upToThePreview(scanner, 'sc_rq6ycvsn 22')
+      await upToThePreview(scanner, 'sc_4ngb76ey 22')
     },
     pictured: (page) => page.getByRole('region', { name: 'Preview result' }),
   },

@@ -37,12 +37,14 @@ describe('the owner of the engine', () => {
     await engine.logout()
     await engine.confirmation('FOUR').send(vi.fn())
     await engine.recover('FIVE', 'six', 'seven')
+    await engine.finishSetup(false)
     expect(calls.map((call) => [call.command, body(call)])).toEqual([
       ['owner_create', { password: 'one', password_again: 'two' }],
       ['session_login', { password: 'three' }],
       ['session_logout', {}],
       ['owner_confirm_recovery_code', { recovery_code: 'FOUR' }],
       ['owner_recover', { recovery_code: 'FIVE', password: 'six', password_again: 'seven' }],
+      ['owner_finish_setup', { show_again: false }],
     ])
   })
 

@@ -390,11 +390,11 @@ test.describe('one definition', () => {
 
   test('duplicates, opens the copy, and offers no duplicate of an archived one', async ({ page, engine }) => {
     const all = (at(DRAFTS, 'studio.definitions', {}, 1).answer as { definitions: DefinitionRow[] }).definitions
-    const rows = all.filter((r) => r.id !== 'sc_mnsyvv8j')
+    const rows = all.filter((r) => r.id !== 'sc_m0nzdqak')
     const copy = at(DRAFTS, 'studio.duplicate', SCANNER)
     const made = newRow(copy, { sentence: 'calls on SPX' })
     // TEST MESSAGE: an archived one beside them (the recording's own has the id of the copy).
-    const archived: DefinitionRow = { ...rowNamed(all, 'sc_mnsyvv8j'), id: 'sc_archived', name: 'SPX calls, slower' }
+    const archived: DefinitionRow = { ...rowNamed(all, 'sc_m0nzdqak'), id: 'sc_archived', name: 'SPX calls, slower' }
     await engine.play({ exchanges: [...start([...rows, archived]), detail(rowNamed(rows, 'spx_oss_call_2m')), copy, list([...rows, archived, made]), detail(rowNamed(rows, 'spx_oss_call_2m')), detail(made), detail(archived)] })
     await signInToStudio(page)
     await open(page, CALLS)

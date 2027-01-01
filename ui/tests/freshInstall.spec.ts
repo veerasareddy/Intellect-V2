@@ -21,6 +21,7 @@ async function firstRun(page: Page): Promise<void> {
   await page.getByLabel('Type it again', { exact: true }).fill(PASSWORD)
   await page.getByRole('button', { name: 'Create Password' }).click()
   await page.getByRole('button', { name: 'I have written it down' }).click()
+  await page.getByRole('button', { name: 'Go to the Dashboard' }).click()
   await expect(pages(page)).toBeVisible()
 }
 test('a fresh install: each page says that nothing is set up and links to the sample day, and no broker is a fault', async ({ page, engine }) => {
@@ -41,8 +42,10 @@ test('a fresh install: each page says that nothing is set up and links to the sa
   await expect(page.getByRole('region', { name: 'Tastytrade, not linked' })).toContainText('not linked')
   await go(page, 'Positions')
   await expect(page.getByText('No broker linked', { exact: true })).toBeVisible()
+  // The owner has left the list, so the first run has ended: with no paper account the manual route is the simulator (25 §2).
   await go(page, 'Manual')
-  await expect(page.getByText('No broker account is linked, so there is nothing to order on.')).toBeVisible()
+  await expect(page.getByText('Simulator', { exact: true })).toBeVisible()
+  await expect(page.getByText('There is no account of the simulator now: load a sample session.')).toBeVisible()
   // The link leads to the sample day, which can be loaded from there.
   await step(page).getByRole('link', { name: 'Try a sample day' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Sample day' })).toBeVisible()

@@ -4,7 +4,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { z } from 'zod'
 import type {
-  Accepted, CommandEnvelope, ConfigOutcome, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, OwnerRecover, Refusal, SessionLogin,
+  Accepted, CommandEnvelope, ConfigOutcome, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, OwnerRecover, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
   Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
   StudioChange, DecisionRow, Decisions, InstrumentQuote, Scanners, ScannersChange, Trade, Trades,
@@ -35,6 +35,7 @@ const CALL = {
   'owner.create': 'owner_create',
   'owner.confirm_recovery_code': 'owner_confirm_recovery_code',
   'owner.recover': 'owner_recover',
+  'owner.finish_setup': 'owner_finish_setup',
   'session.login': 'session_login',
   'session.logout': 'session_logout',
   'player.sessions': 'player_sessions',
@@ -55,6 +56,7 @@ interface Commands extends ConfigCommands, ControlCommands, StudioCommands, Posi
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'owner.recover': { body: OwnerRecover; answer: Accepted }
+  'owner.finish_setup': { body: OwnerFinishSetup; answer: Accepted }
   'session.login': { body: SessionLogin; answer: SignedIn }
   'session.logout': { body: SessionLogout; answer: Accepted }
   'player.control': { body: PlayerControl; answer: Accepted }
