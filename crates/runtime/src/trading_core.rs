@@ -1029,7 +1029,7 @@ impl Core {
             self.inbox.traced(trace);
         }
         let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
-        self.waiting.extend(held);
+        self.hold(held);
         self.unwritten.push_back(records);
         self.hand_over();
     }

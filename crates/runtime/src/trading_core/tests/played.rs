@@ -17,6 +17,33 @@ fn now_of(clock: &VirtualClock) -> Now {
 /// waits for it, so the cancel leaves at the moment of the command, as with a fast commit.
 #[test]
 fn a_command_between_turns_leaves_at_its_moment_however_slow_its_commit() {
+    leaves_at_its_moment(|to_core, _, entry| {
+        let cancelled = to_core.cancel(owner_command(1), entry, CancelCause::Owner);
+        assert_eq!(cancelled, Ok(Ok(())));
+    });
+}
+/// The same when the core itself cancels while it rests: the kill switch is engaged between two
+/// turns (16 §4).
+#[test]
+fn a_cancel_of_the_kill_switch_between_turns_leaves_at_its_moment_however_slow_its_commit() {
+    leaves_at_its_moment(|to_core, modes, _| {
+        press(modes, true);
+        // A lap that began after the press answers the second question: it has cancelled.
+        for _ in 0..2 {
+            assert!(to_core.at_stop().recv_timeout(LIMIT).is_ok());
+        }
+    });
+}
+/// The same when a plan without the strategy of the entry is activated between two turns
+/// (12 §9.5).
+#[test]
+fn a_cancel_of_an_activation_between_turns_leaves_at_its_moment_however_slow_its_commit() {
+    leaves_at_its_moment(|to_core, _, _| {
+        assert_eq!(to_core.activate(Arc::new(plan(2, &[]))), Ok(()));
+    });
+}
+/// Between two turns `cancels` makes a cancel of the working entry, whose commit comes late.
+fn leaves_at_its_moment(cancels: fn(&ToCore, &ModeController, OrderId)) {
     // Whether the journal's word is held back, and the last word while it is.
     let held = Arc::new(Mutex::new((false, None)));
     let to_core = ToCore::default();
@@ -33,6 +60,7 @@ fn a_command_between_turns_leaves_at_its_moment_however_slow_its_commit() {
     let on = (Temp::new(), clock.clone(), venue.clone());
     let setup = Setup::on(on, 7, to_core.clone(), (tell, is_open));
     setup.parts.modes.ready();
+    let modes = setup.parts.modes.clone();
     let first = now_of(&clock);
     let market = Some(Arc::new(snapshot(&*clock, &MARKET)));
     let offer = offer_of(&*clock, &mut SeededIds::new(9), OWN, CALL);
@@ -52,8 +80,7 @@ fn a_command_between_turns_leaves_at_its_moment_however_slow_its_commit() {
     let at_send = move || at_send.lock().unwrap().push(of_core.mono_ns());
     venue.lock().at_send = Some(Box::new(at_send));
     held.lock().unwrap().0 = true;
-    let cancelled = to_core.cancel(owner_command(1), entry, CancelCause::Owner);
-    assert_eq!(cancelled, Ok(Ok(())));
+    cancels(&to_core, &modes, entry);
     let later = Now {
         ts_ns: TsNs(first.ts_ns.0 + 1_000_000_000),
         mono_ns: MonoNs(first.mono_ns.0 + 1_000_000_000),
@@ -100,6 +127,8 @@ fn a_request_holds_the_turn_of_a_played_day_alone() {
         let asked = thread::spawn(asks);
         inbox.wait(LIMIT);
         drop(inbox.request());
+        // A command that the core makes itself at rest changes a normal start no more.
+        inbox.owes();
         assert_eq!(asked.join().unwrap(), Err(Stopped));
         setup.to_core.answered(Answer::Durable(3));
         assert_eq!(inbox.answer().is_some(), !is_played);

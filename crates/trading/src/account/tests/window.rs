@@ -600,6 +600,27 @@ fn t_fsm_298_an_engine_that_starts_inside_the_window_sells() {
     assert_eq!(trade.is_cancelled(3, 0), ["sell 10 at 0.98", "RUNG0"]);
 }
 
+/// What ended inside the window is not started again by it (13 §5d), but a restart forgets the
+/// permanent rejection and the one start of the window (ADR-0041 P21): the window, judged again
+/// (08 T-FSM-298), starts the exit once more, and once.
+#[test]
+fn t_fsm_298_a_restart_inside_the_window_starts_once_more_what_ended_there() {
+    let mut trade = holding();
+    assert_eq!(at(&mut trade, OPENS), CLEARS);
+    trade.leaves();
+    let at_the_market = ["sell 10 at the market", "MKT"];
+    assert_eq!(trade.is_cancelled(2, 0), at_the_market);
+    trade.leaves();
+    let for_good = RejectClass::Permanent;
+    assert_eq!(trade.is_rejected(3, for_good), ["ENDED"]);
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+    assert_eq!(trade.restarts(), at_the_market);
+    let mark = OrderMark::LiquidationWindow;
+    assert_eq!(trade.order(4).created().purpose, OrderPurpose::Exit(mark));
+    trade.leaves();
+    assert_eq!(trade.is_rejected(4, for_good), ["ENDED"]);
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+}
 /// The owner's order came after the window had opened, so the same window does not cancel it when
 /// the engine starts again.
 #[test]
