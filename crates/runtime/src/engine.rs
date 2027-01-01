@@ -2396,6 +2396,11 @@ pub(crate) mod tests {
         );
     }
 
+    /// Whether the journal owes an answer for a record that was handed over.
+    pub fn awaits_a_commit(engine: &Engine) -> bool {
+        let owes = engine.core.ask(|core| core.journal.is_outstanding());
+        owes.unwrap()
+    }
     /// How many records the journal has, with the alerts of all of them.
     pub fn journaled(engine: &Engine) -> u64 {
         alerts_are_written(engine);
