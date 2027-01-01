@@ -32,6 +32,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use trading::account::{self, LimitAt, OwnerCommand, Policy};
 
 const RESOLUTION: &str = "orders.owner_resolution";
+/// What a flatten of all and what a cancel of all have left out.
+type LeftOutBy = (Vec<(TradeId, Refusal)>, Vec<(OrderId, Refusal)>);
 
 pub(crate) struct OwnerCommands {
     /// `None` in a normal start before the brokers. Then there is no trade.
@@ -90,7 +92,7 @@ impl OwnerCommands {
         let taken = self.take(id, key, Word::FlattenAll { confirmed }, Ok(()))?;
         let left_out = match taken.done {
             Done::LeftOut(left_out) => left_out,
-            Done::Recorded | Done::Placed(_) | Done::NotCancelled(_) => self.left_out_by(&key)?,
+            Done::Recorded | Done::Placed(_) | Done::NotCancelled(_) => self.left_out_by(&key)?.0,
         };
         let left_out = left_out.into_iter().map(|(trade_id, refusal)| LeftOut {
             trade_id: Id(trade_id),
@@ -104,17 +106,20 @@ impl OwnerCommands {
         })
     }
 
-    /// What a flatten of all in an earlier run has left out.
-    fn left_out_by(&self, key: &IdempotencyKey) -> Result<Vec<(TradeId, Refusal)>, EngineError> {
+    /// What a flatten of all or a cancel of all in an earlier run has left out. A refusal has no
+    /// record, so it is worked out from what the core held at the first record of the key.
+    fn left_out_by(&self, key: &IdempotencyKey) -> Result<LeftOutBy, EngineError> {
         let records = self.modes.records_with(key)?;
         let records =
             records.ok_or_else(|| Refusal::from(halted_by(HaltCause::DatabaseIntegrity)))?;
         let (Some(core), Some(first)) = (&self.core, records.first()) else {
-            return Ok(Vec::new());
+            return Ok(LeftOutBy::default());
         };
         let left_out = core.left_out_at(first.ts_ns);
-        let left_out = left_out.map_err(|_| EngineError::Stopped)?.into_iter();
-        Ok(left_out.map(|(id, refusal)| (id, shown(refusal))).collect())
+        let (positions, orders) = left_out.map_err(|_| EngineError::Stopped)?;
+        let positions = positions.into_iter().map(|(id, it)| (id, shown(it)));
+        let orders = orders.into_iter().map(|(id, it)| (id, shown(it)));
+        Ok((positions.collect(), orders.collect()))
     }
 
     /// `orders.owner_resolution`. It asks for the password anew (21 §5).
@@ -353,8 +358,7 @@ impl OwnerCommands {
 
     /// `orders.cancel_all`. Like the cancel of one order it runs also when nobody can look up its
     /// key: an owner who wants every order gone must not be kept by a database that has failed. It
-    /// names each order that it left out (19 §4, ADR-0060). No record holds those, so of a key of an
-    /// earlier run the answer cannot be given again.
+    /// names each order that it left out (19 §4, ADR-0060), also to a key of an earlier run.
     pub(crate) fn cancel_all(
         &self,
         command: CommandEnvelope<NoFields>,
@@ -371,9 +375,9 @@ impl OwnerCommands {
                 .map(|it| Done::NotCancelled(shown_all(it).collect()))
                 .map_err(shown))
         })?;
-        let Done::NotCancelled(left_out) = taken.done else {
-            let problem = "a run before the last start took it, and what it left out is not known";
-            return Err(Refusal::invalid_shape("idempotency_key", problem).into());
+        let left_out = match taken.done {
+            Done::NotCancelled(left_out) => left_out,
+            Done::Recorded | Done::Placed(_) | Done::LeftOut(_) => self.left_out_by(&key)?.1,
         };
         let left_out = left_out
             .into_iter()

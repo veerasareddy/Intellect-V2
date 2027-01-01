@@ -1,5 +1,6 @@
 //! The orders of the account, each through the states of 08 §Order.
 
+mod ended;
 mod ids;
 mod imported;
 mod known;
@@ -102,6 +103,9 @@ pub struct Order {
     time_to_fill: Option<Duration>,
     /// When it left, on the clock that nobody can set. A restart works it out from the record.
     left_at: Option<MonoNs>,
+    /// When it began, and when it stopped, to have ended beside its watch, by the times of the
+    /// records. A restart reads it again.
+    ended_beside_its_watch: Vec<(TsNs, bool)>,
 }
 
 /// A command that waits until its record is durable.
@@ -216,7 +220,7 @@ impl Orders {
         let command = command.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
         let key = record.idempotency_key;
         let command = command.map(|id| OwnerCommand { id, key });
-        order.known.apply(&record.event, record.ts_ns, command);
+        order.read(&record.event, record.ts_ns, command);
         Ok(())
     }
 
@@ -924,6 +928,7 @@ impl Order {
             inquiry: Inquiry::new(),
             time_to_fill: None,
             left_at: None,
+            ended_beside_its_watch: Vec::new(),
         }
     }
 
@@ -1135,7 +1140,7 @@ impl Order {
     ) -> Result<EventId, IdError> {
         let was = self.state();
         let had_ended = self.known.rested_on.is_some();
-        self.known.apply(&event, turn.ts_ns, turn.command);
+        self.read(&event, turn.ts_ns, turn.command);
         let host_ids = &self.known.host_ids;
         self.new_ids.retain(|id| !host_ids.contains(id));
         if self.known.change.is_none() {
@@ -2119,11 +2124,6 @@ impl Order {
     pub(super) fn takes_a_change(&self) -> bool {
         let is_free = self.wanted_dead.is_none() && self.sent_change().is_none();
         self.known.is_settled() && is_free
-    }
-
-    /// Whether no command can reach it any more. It can still bring a late fill then.
-    pub(super) fn has_ended(&self) -> bool {
-        self.known.has_ended()
     }
 
     /// Whether a sell in its contract that the venue names so can be this one: nobody knows what

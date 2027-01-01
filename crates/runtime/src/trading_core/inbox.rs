@@ -89,7 +89,7 @@ pub(super) enum Request {
     },
     LeftOut {
         at: TsNs,
-        answer: SyncSender<LeftOut>,
+        answer: SyncSender<(LeftOut, NotCancelled)>,
     },
     Check {
         order: Order,

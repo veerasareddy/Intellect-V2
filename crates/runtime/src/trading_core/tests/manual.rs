@@ -8,6 +8,8 @@ use crate::owner_commands::OwnerCommands;
 use crate::trading_core::manual::{Consent, Order as Ticket, Placed};
 use crate::trading_core::owner::{Settlement, Word};
 use api::envelope::{CommandEnvelope, ShownReason};
+use api::types::identity::Id;
+use api::types::text::NoFields;
 use api::types::trading::{CheckResult, PlaceOrder, Preflight};
 use intellect_core::event::OwnerProfileChanged;
 use intellect_core::id::InstallId;
@@ -595,12 +597,9 @@ fn t_api_033_the_orders_of_every_account_are_cancelled() {
     assert!(bench.sent().is_empty());
 }
 
-/// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
-/// after it is cancelled all the same, and the answer names the first with the refusal that
-/// `orders.cancel` gives for it (19 §4, ADR-0060).
-#[test]
-fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
-    let mut bench = Bench::new();
+/// Two orders in two contracts. The first has ended beside its watch, so it can still bring a fill
+/// and takes no cancel. The venue is away.
+fn one_takes_no_cancel(bench: &mut Bench) -> (Placed, Placed) {
     let at = |contract: &str, limit: &str| Ticket {
         contract: contract.parse().unwrap(),
         price: OrderPrice::Limit(px(limit)),
@@ -610,12 +609,12 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         let broker = &mut bench.venue.lock().broker;
         broker.fault(Call::Place, Broken::Unanswered);
     };
-    unanswered(&bench);
+    unanswered(bench);
     let order = at(CALL, "3.70");
-    let first = place(&mut bench, 1, &order, Consent::Quick).unwrap();
+    let first = place(bench, 1, &order, Consent::Quick).unwrap();
     bench.goes_on(3);
     let order = at(OTHER, "3.70");
-    let next = place(&mut bench, 2, &order, Consent::Quick).unwrap();
+    let next = place(bench, 2, &order, Consent::Quick).unwrap();
     bench.goes_on(3);
     bench.loses_the_venue();
     let is_unknown = |bench: &Bench| {
@@ -623,7 +622,7 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         matches!(state, Some(OrderState::Unknown(_)))
     };
     for _ in 0..2_000 {
-        if is_unknown(&bench) {
+        if is_unknown(bench) {
             break;
         }
         bench.goes_on(1);
@@ -655,7 +654,15 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         }));
         bench.core.heard(told).unwrap();
     }
-
+    (first, next)
+}
+/// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
+/// after it is cancelled all the same, and the answer names the first with the refusal that
+/// `orders.cancel` gives for it (19 §4, ADR-0060).
+#[test]
+fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
+    let mut bench = Bench::new();
+    let (first, next) = one_takes_no_cancel(&mut bench);
     let open = bench.core.seats[0].account().can_be_cancelled();
     let open: Vec<_> = open.collect();
     assert_eq!(open, [first.order_id, next.order_id]);
@@ -669,6 +676,31 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
     assert_eq!(state, Some(OrderState::Cancelled));
 }
 
+/// REQ-A-017: a resend of Cancel all after a restart gets its first answer again, with the order
+/// that it left out and the refusal of it (19 §4, ADR-0060), and it has no second effect.
+#[test]
+fn t_a_017_a_cancel_of_all_names_after_a_restart_what_it_left_out() {
+    let all = |n| CommandEnvelope {
+        command_id: bench::owner_command(n).id,
+        idempotency_key: bench::owner_command(5).key,
+        body: NoFields {},
+    };
+    let mut before = Bench::new();
+    let (first, _) = one_takes_no_cancel(&mut before);
+    let commands = OwnerCommands::new(Some(before.to_core.clone()), before.modes.clone());
+    let answer = before.answer(|_| commands.cancel_all(all(5))).unwrap();
+    let expected = serde_json::to_value(answer).unwrap();
+    let left_out = expected["left_out"].as_array().unwrap();
+    let named: Vec<_> = left_out.iter().map(|it| &it["order_id"]).collect();
+    assert_eq!(named, [&serde_json::to_value(Id(first.order_id)).unwrap()]);
+    before.goes_on(3);
+    let mut bench = starts_again(&before);
+    let known = bench.written();
+    let later = OwnerCommands::new(Some(bench.to_core.clone()), bench.modes.clone());
+    let again = bench.answer(|_| later.cancel_all(all(6))).unwrap();
+    assert_eq!(serde_json::to_value(again).unwrap(), expected);
+    assert_eq!(bench.written(), known);
+}
 /// A venue that has told more than the core has read can have filled or ended anything meanwhile.
 #[test]
 fn t_api_030_no_order_is_taken_while_the_venue_has_told_more_than_was_read() {

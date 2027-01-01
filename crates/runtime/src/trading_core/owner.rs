@@ -98,8 +98,8 @@ impl ToCore {
         })
     }
 
-    /// What a flatten of all at that time has left out. It changes nothing.
-    pub(crate) fn left_out_at(&self, at: TsNs) -> Result<LeftOut, Stopped> {
+    /// What a flatten of all and a cancel of all at that time have left out. It changes nothing.
+    pub(crate) fn left_out_at(&self, at: TsNs) -> Result<(LeftOut, NotCancelled), Stopped> {
         self.ask(|answer| Request::LeftOut { at, answer })
     }
     /// `orders.cancel_all`.
@@ -112,11 +112,12 @@ impl ToCore {
 }
 
 impl Core {
-    pub(super) fn left_out_at(&self, at: TsNs) -> LeftOut {
+    pub(super) fn left_out_at(&self, at: TsNs) -> (LeftOut, NotCancelled) {
         let session = |underlying, at| self.world.session(underlying, at);
-        let accounts = self.seats.iter().map(Seat::account);
-        let all = accounts.flat_map(|account| account.left_out_at(at, &session));
-        all.collect()
+        let accounts = || self.seats.iter().map(Seat::account);
+        let positions = accounts().flat_map(|account| account.left_out_at(at, &session));
+        let orders = accounts().flat_map(|account| account.not_cancelled_at(at));
+        (positions.collect(), orders.collect())
     }
 
     pub(super) fn owner_says(
