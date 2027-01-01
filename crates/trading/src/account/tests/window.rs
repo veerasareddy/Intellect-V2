@@ -448,6 +448,27 @@ fn t_fsm_288_the_window_starts_an_exit_that_was_rejected_for_good_once_more() {
     assert_eq!(trade.exit().stop(), Some(StopExit::HardStop));
 }
 
+/// An exit that ended inside the window is not started again by it (08 T-FSM-288), so a hand-back
+/// there is not said to sell at once (19 §4).
+#[test]
+fn t_fsm_288_a_hand_back_is_not_said_to_sell_what_ended_inside_the_window() {
+    let mut trade = holding();
+    assert_eq!(at(&mut trade, OPENS), CLEARS);
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    trade.arrives(3);
+    let ends = ["cancel 3 OWNER_TAKES_OVER", "DONE"];
+    assert_eq!(sets(&mut trade, USER_MANAGED), ends);
+    trade.leaves();
+    trade.is_cancelled(3, 0);
+    assert_eq!(flattens(&mut trade), ["sell 10 at the market", "MKT"]);
+    trade.leaves();
+    assert_eq!(trade.is_rejected(4, RejectClass::Permanent), ["ENDED"]);
+    trade.waits(SECOND);
+    assert_eq!(trade.desk.account.hand_back(trade.trade()), None);
+    assert_eq!(sets(&mut trade, Policy::SystemManaged), NOTHING);
+    assert_eq!(trade.stood(), "ENDED");
+}
 /// The first rung of the hard stop waits for its record, and the owner has a sell for all of it at
 /// the broker. So the rung is withdrawn, and its one try waits for room.
 fn is_withdrawn(trade: &mut Leaving, number: &str) {

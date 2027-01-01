@@ -227,7 +227,7 @@ impl Shields {
             let view = View::of(trade_id, kind, &self.marks, ladder, orders, trades, turn)?;
             let mut shield = self.shield(trade_id).cloned().unwrap_or_else(Shield::new);
             let due = shield.after_a_hand_back(view, target_in(planned));
-            let by_the_window = || window.would_sell(share, &trades.held(trade_id)?, turn);
+            let by_the_window = || window.would_sell(share, &trades.held(trade_id)?, ladder, turn);
             Some((trade_id, due.or_else(by_the_window)?))
         });
         self.hand_backs = known.collect();
