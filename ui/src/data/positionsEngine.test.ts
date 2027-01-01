@@ -12,7 +12,7 @@ function transport() {
   const at: Transport = {
     invoke: (command, args) => {
       sent.push({ command, request: args.request as Request })
-      if (command === 'positions_flatten_all') return Promise.resolve({ command_id: 'c', left_out: [] })
+      if (command === 'positions_flatten_all' || command === 'orders_cancel_all') return Promise.resolve({ command_id: 'c', left_out: [] })
       return Promise.resolve(command.includes('subscribe') || command === 'heartbeat' ? null : { command_id: 'c' })
     },
     channel: (onMessage) => channels.push(onMessage),

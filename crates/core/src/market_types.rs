@@ -297,6 +297,8 @@ pub struct OptionState {
     pub quote: Quote,
     /// Whether the quote was good enough to act on at the moment of the snapshot.
     pub qualified: Result<(), Unqualified>,
+    /// Whether its bid alone was good enough to price a rung of the stop ladder then (REQ-MD-015).
+    pub bid_qualified: Result<(), Unqualified>,
     pub last: Option<Timed<LastPrice>>,
     pub greeks: Option<Timed<Greeks>>,
     pub open_interest: Option<Timed<Qty>>,

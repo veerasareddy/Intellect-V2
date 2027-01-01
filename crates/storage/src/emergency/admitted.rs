@@ -15,7 +15,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     /// The order is an entry, or a buy that was found and that the owner ends (13 §1, ADR-0058). The
-    /// wish alone is enough (08, "A wanted cancel").
+    /// wish alone is enough (08, "A wanted cancel"), as it is for each row of a sell (ADR-0060).
     CancelsEntry,
     /// The quantity is within the attributable long.
     SellsWithinLong,
@@ -94,14 +94,14 @@ fn fits(ground: Ground, event: &Event) -> bool {
         Ground::SellsWithinLong => creates(event, Side::Sell),
         Ground::BuysShortBack => creates(event, Side::Buy),
         Ground::ServesExit | Ground::FitsProtection => {
-            cancels(event, ends_no_entry) || changes(event, Side::Sell, |_| true)
+            ends_a_sell(event, ends_no_entry) || changes(event, Side::Sell, |_| true)
         }
-        Ground::EndsExcess => cancels(event, |cause| {
+        Ground::EndsExcess => ends_a_sell(event, |cause| {
             matches!(cause, CancelCause::ExcessRule | CancelCause::CameBack)
         }),
         // Where the venue changes no order in place, its cancel comes first (13 §3, ADR-0058).
         Ground::LowersStop => {
-            cancels(event, |cause| cause == CancelCause::Replacement)
+            ends_a_sell(event, |cause| cause == CancelCause::Replacement)
                 || changes(event, Side::Sell, |mark| {
                     matches!(
                         mark,
@@ -112,7 +112,7 @@ fn fits(ground: Ground, event: &Event) -> bool {
                     )
                 })
         }
-        Ground::OwnerCancelsSell => cancels(event, |cause| {
+        Ground::OwnerCancelsSell => ends_a_sell(event, |cause| {
             matches!(
                 cause,
                 CancelCause::Owner | CancelCause::OwnerTakesOver { .. }
@@ -150,9 +150,14 @@ fn fits(ground: Ground, event: &Event) -> bool {
     }
 }
 
-/// A cancel that is decided. The wish alone counts only for an entry.
+/// A cancel that is decided, of a buy that closes a short: no row admits its wish alone.
 fn cancels(event: &Event, may: impl Fn(CancelCause) -> bool) -> bool {
     matches!(event, Event::OrderCancelRequested(cancel) if !cancel.is_wish && may(cancel.cause))
+}
+/// The cancel of a sell, also as the wish alone while the state of the sell does not let the cancel
+/// go yet (10 §2 "A cancel that can only be wished", ADR-0060).
+fn ends_a_sell(event: &Event, may: impl Fn(CancelCause) -> bool) -> bool {
+    matches!(event, Event::OrderCancelRequested(cancel) if may(cancel.cause))
 }
 
 /// The other causes are those of an entry alone.
@@ -271,8 +276,10 @@ mod tests {
         assert_eq!(table.lines().skip(2).count(), GROUNDS.len());
     }
 
+    /// A wish alone is admitted by the row of an entry and by each row of a sell (ADR-0060), never by
+    /// the two rows of a buy that closes a short, 9 and 10.
     #[test]
-    fn a_cancel_is_admitted_by_the_rows_of_its_cause_and_a_wish_by_that_of_an_entry() {
+    fn a_cancel_is_admitted_by_the_rows_of_its_cause_and_a_wish_by_those_of_an_entry_or_a_sell() {
         let took_over = CancelCause::OwnerTakesOver { target_pct: None };
         for (cause, expected) in [
             (CancelCause::Owner, vec![1, 4, 6, 8, 9, 10]),
@@ -290,9 +297,9 @@ mod tests {
             (CancelCause::CameBack, vec![1, 4, 5, 6, 9, 10]),
         ] {
             assert_eq!(rows(&cancel(cause, false)), expected, "{cause}");
-            let of_an_entry = expected.iter().filter(|row| **row == 1).copied();
-            let of_an_entry: Vec<_> = of_an_entry.collect();
-            assert_eq!(rows(&cancel(cause, true)), of_an_entry, "{cause}");
+            let wished = expected.iter().filter(|row| **row < 9).copied();
+            let wished: Vec<_> = wished.collect();
+            assert_eq!(rows(&cancel(cause, true)), wished, "{cause}");
         }
     }
 

@@ -3,7 +3,7 @@
 // owner. Answers are passed on as the engine sent them.
 import { z } from 'zod'
 import type {
-  Order, Orders, OrderTrace, Positions, PositionsChanged, Venues,
+  AllCancelled, Order, Orders, OrderTrace, Positions, PositionsChanged, Venues,
 } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
 import { AMOUNT } from './statistics'
@@ -105,6 +105,10 @@ const trace = contractSchema<OrderTrace>()(z.strictObject({
   events: z.array(JOURNAL_EVENT),
 }))
 const flattened = z.strictObject({ command_id: text, left_out: z.array(z.strictObject({ trade_id: text, reason_code: text, message: text })) })
+/** Each order that Cancel all could not cancel, with the refusal `orders.cancel` gives for it (19 §4). */
+const cancelled = contractSchema<AllCancelled>()(z.strictObject({
+  command_id: text, left_out: z.array(z.strictObject({ order_id: text, reason_code: text, message: text })),
+}))
 
 /** Replaces the rows that changed where they stand, adds the new ones at the end. */
 function put<T>(held: readonly T[], changes: readonly T[], id: (one: T) => string): T[] {
@@ -179,7 +183,7 @@ export function positionsEngine(inside: () => boolean = insideApp, transport?: T
     modify: (orderId: string, limit: string, qty: string | null) =>
       bridge.command('orders.modify', { order_id: orderId, limit_px: limit, ...(qty === null ? {} : { qty }) }, ACCEPTED).send(),
     cancel: (orderId: string) => bridge.command('orders.cancel', { order_id: orderId }, ACCEPTED).send(),
-    cancelAll: () => bridge.command('orders.cancel_all', {}, ACCEPTED).send(),
+    cancelAll: () => bridge.command('orders.cancel_all', {}, cancelled).send(),
     limitExit: (tradeId: string, limit: string) =>
       bridge.command('positions.limit_exit', { trade_id: tradeId, price: { limit_px: limit } }, ACCEPTED).send(),
     /** A limit sell that earns this share over what the position cost; the engine works the price out. */

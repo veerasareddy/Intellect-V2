@@ -16,8 +16,6 @@ use intellect_core::market_types::{FeedEpoch, QuoteSide, Timed};
 use intellect_core::trading_types::{LadderState, ProtectionState, StandingExits, TradeState};
 
 pub(super) const MINUTE: i64 = 60_000 * MS;
-/// The oldest bid that counts (18 §Shields).
-const FRESH: i64 = 15_000 * MS;
 
 /// An account, and what its records say in short about its orders and its first exit.
 pub(super) struct Leaving {
@@ -668,7 +666,8 @@ fn t_fsm_068_an_order_is_for_the_room_when_that_is_smaller() {
     assert_eq!(trade.is_cancelled(2, 0), ["sell 1 at 0.48", "RUNG0"]);
 }
 
-/// The bid of another contract says nothing, and none is kept of a contract that no trade is in.
+/// The bid of another contract says nothing. One that came before a trade was in the contract
+/// prices a rung all the same: whether a bid is qualified is a fact of the market (ADR-0060).
 #[test]
 fn t_fsm_068_an_exit_goes_by_the_bid_of_its_own_contract() {
     let bids_there = |trade: &mut Leaving| {
@@ -681,7 +680,7 @@ fn t_fsm_068_an_exit_goes_by_the_bid_of_its_own_contract() {
     bids_there(&mut trade);
     trade.holds_another_contract();
     let mut late = trade.copy();
-    assert_eq!(late.stops_the_other(), ["sell 10 at the market"]);
+    assert_eq!(late.stops_the_other(), ["sell 10 at 0.88"]);
 
     bids_there(&mut trade);
     assert_eq!(trade.stops(), ["sell 10 at the market", "MKT"]);
@@ -731,22 +730,22 @@ fn t_fsm_069_without_a_fresh_bid_the_market_order_goes_out_at_once() {
     };
     let old: fn(&mut Leaving) = |trade| {
         trade.bids(50);
-        trade.waits(FRESH + 1);
+        trade.waits(EXEC + 1);
     };
     // The time of the provider counts, and one after the receipt makes nothing younger.
     let old_at_the_provider: fn(&mut Leaving) = |trade| {
         trade.waits(MINUTE);
         let now = START + trade.desk.now;
-        trade.quotes(bid_of(50, Some(TsNs(now - FRESH - 1)), TsNs(now)));
+        trade.quotes(bid_of(50, Some(TsNs(now - EXEC - 1)), TsNs(now)));
     };
     let from_the_future: fn(&mut Leaving) = |trade| {
         trade.waits(MINUTE);
         let now = START + trade.desk.now;
-        trade.quotes(bid_of(50, Some(TsNs(now)), TsNs(now - FRESH - 1)));
+        trade.quotes(bid_of(50, Some(TsNs(now)), TsNs(now - EXEC - 1)));
     };
     // The clock of the engine has been set back since then, so nobody knows how old it is.
     let of_another_time: fn(&mut Leaving) = |trade| {
-        let later = START + trade.desk.now + FRESH + 1;
+        let later = START + trade.desk.now + EXEC + 1;
         trade.quotes(bid_of(50, None, TsNs(later)));
     };
     // Nobody buys for it (11 §3a), and it takes the place of the bid before it.
@@ -775,11 +774,12 @@ fn t_fsm_069_without_a_fresh_bid_the_market_order_goes_out_at_once() {
     let mut trade = Leaving::holding(10, 10);
     trade.quotes(sized(1, &trade));
     assert_eq!(trade.stops(), ["sell 10 at 0.48", "RUNG0"]);
-    // One of exactly this age is fresh, by the receipt when the provider names no time.
+    // One of exactly the age of `md.exec_quote_max_age_ms` prices a rung, by the receipt when the
+    // provider names no time (REQ-MD-015, ADR-0060).
     let mut trade = Leaving::holding(10, 10);
     let now = TsNs(START + trade.desk.now);
     trade.quotes(bid_of(50, None, now));
-    trade.waits(FRESH);
+    trade.waits(EXEC);
     assert_eq!(trade.stops(), ["sell 10 at 0.48", "RUNG0"]);
     assert_eq!(trade.skipped(), None);
 }
@@ -1182,8 +1182,9 @@ fn t_prt_011_an_exit_goes_by_the_values_of_the_receipt() {
         if restarts {
             trade.restarts();
         }
-        trade.bids(50);
+        // The age of a bid that prices a rung is no value of the receipt (ADR-0060).
         trade.waits(20 * SECOND);
+        trade.bids(50);
         assert_eq!(trade.stops(), ["sell 10 at 0.45", "RUNG0"]);
         trade.arrives(2);
         trade.bids(48);

@@ -429,6 +429,17 @@ impl World {
             _ => Err(refused(Unqualified::Unconfirmed)),
         }
     }
+    /// The bid of a contract when it may price a rung of the stop ladder now (REQ-MD-015, 13 §5,
+    /// ADR-0060): the market thread found it qualified by itself, and has said so within
+    /// `md.exec_quote_max_age_ms`, as for an entry.
+    pub(super) fn qualified_bid(&self, contract: &ContractId, now: Now) -> Option<Px> {
+        let (state, taken) = self.shown.get(contract)?;
+        state.bid_qualified.ok()?;
+        let most = ns(self.in_force.now().settings().md_exec_quote_max_age_ms);
+        let is_recent = age(*taken, now).is_ok_and(|age| age <= most);
+        let bid = state.quote.bid.filter(|_| is_recent)?;
+        Some(bid.value.price)
+    }
 }
 
 /// The start of a sentence that goes on with "old" or "long ago".

@@ -93,6 +93,7 @@ export async function openTicket(page: Page, engine: Engine, start: Partial<Worl
       const answer: Preflight = preflight({ bid: '18.40', ...world.check, token: `tok-${String(++checks)}` })
       return { answer, events: [] }
     }
+    if (command === 'orders_cancel_all') return { answer: { command_id: 'recorded-id', left_out: [] }, events: [] }
     if (command !== 'orders_place') return { answer: { command_id: 'recorded-id' }, events: [] }
     atPlace = checks
     return placed(world, body as PlaceOrder)

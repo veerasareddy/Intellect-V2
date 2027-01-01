@@ -5,8 +5,8 @@
 use super::owner_commands::is_not_there;
 use super::trades::NOBODY;
 use super::{
-    Failure, Page, Transport, accepted, command, is_invalid_shape, is_not_logged_in, is_registered,
-    part, same, unknown,
+    Failure, Page, Transport, command, id, is_invalid_shape, is_not_logged_in, is_registered, part,
+    same, unknown,
 };
 use serde_json::{Value, json};
 
@@ -131,14 +131,15 @@ pub fn t_api_032_orders_cancel<T: Transport>() -> Result<(), Failure> {
     )
 }
 
-/// Nothing works, so nothing is left to cancel.
+/// Nothing works, so nothing is left to cancel, and nothing is left out (ADR-0060).
 pub fn t_api_033_orders_cancel_all<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open("t-api-033")?;
     let operation = "orders.cancel_all";
+    let expected = json!({"command_id": id(1), "left_out": []});
     for _ in 0..2 {
         same(
             &page.request(operation, command(1, json!({})))?,
-            accepted(1),
+            expected.clone(),
         )?;
     }
     let wrong = command(2, json!({"order_id": NOBODY}));

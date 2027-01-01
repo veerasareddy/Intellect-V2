@@ -56,6 +56,8 @@ pub(crate) enum Settlement {
 
 /// The positions that a flatten of all does not sell, each with its refusal.
 pub(crate) type LeftOut = Vec<(TradeId, Refusal)>;
+/// The orders that could still fill and that a cancel of all did not cancel, each with its refusal.
+pub(crate) type NotCancelled = Vec<(OrderId, Refusal)>;
 
 impl Word {
     /// Whether it only sells what is held or closes a short. Such a one is judged as new when nobody
@@ -96,18 +98,26 @@ impl ToCore {
         })
     }
 
-    /// What a flatten of all at that time has left out. It changes nothing.
-    pub(crate) fn left_out_at(&self, at: TsNs) -> Result<LeftOut, Stopped> {
+    /// What a flatten of all and a cancel of all at that time have left out. It changes nothing.
+    pub(crate) fn left_out_at(&self, at: TsNs) -> Result<(LeftOut, NotCancelled), Stopped> {
         self.ask(|answer| Request::LeftOut { at, answer })
+    }
+    /// `orders.cancel_all`.
+    pub(crate) fn cancel_all(
+        &self,
+        command: OwnerCommand,
+    ) -> Result<Result<NotCancelled, Refusal>, Stopped> {
+        self.ask(|answer| Request::CancelAll { command, answer })
     }
 }
 
 impl Core {
-    pub(super) fn left_out_at(&self, at: TsNs) -> LeftOut {
+    pub(super) fn left_out_at(&self, at: TsNs) -> (LeftOut, NotCancelled) {
         let session = |underlying, at| self.world.session(underlying, at);
-        let accounts = self.seats.iter().map(Seat::account);
-        let all = accounts.flat_map(|account| account.left_out_at(at, &session));
-        all.collect()
+        let accounts = || self.seats.iter().map(Seat::account);
+        let positions = accounts().flat_map(|account| account.left_out_at(at, &session));
+        let orders = accounts().flat_map(|account| account.not_cancelled_at(at));
+        (positions.collect(), orders.collect())
     }
 
     pub(super) fn owner_says(

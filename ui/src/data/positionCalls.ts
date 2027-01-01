@@ -1,6 +1,6 @@
 // The operations of 19 §4 that the Positions page asks and commands, as the bridge carries them.
 import type {
-  Accepted, AllFlattened, AssignExecution, Flatten, FlattenAll, LimitExit, ModifyOrder, NoFields, Order,
+  Accepted, AllCancelled, AllFlattened, AssignExecution, Flatten, FlattenAll, LimitExit, ModifyOrder, NoFields, Order,
   OrderRequest, Orders, OrderTrace, Positions, PositionsChanged, SetPolicy, Venues,
   OrderPlaced, OrderTicket, PlaceOrder, Preflight,
 } from '@/contract/types'
@@ -28,7 +28,7 @@ export interface PositionQueries {
 export interface PositionCommands {
   'orders.modify': { body: ModifyOrder; answer: Accepted }
   'orders.cancel': { body: OrderRequest; answer: Accepted }
-  'orders.cancel_all': { body: NoFields; answer: Accepted }
+  'orders.cancel_all': { body: NoFields; answer: AllCancelled }
   'positions.limit_exit': { body: LimitExit; answer: Accepted }
   'positions.flatten': { body: Flatten; answer: Accepted }
   'positions.flatten_all': { body: FlattenAll; answer: AllFlattened }

@@ -750,10 +750,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "shield.fresh_bid_max_age_s",
         section: "Shields",
         label: "Oldest bid a stop may use",
-        help: "While the bid of an option is older than this, Intellect judges its stops by the \
-               broker's own value of the option, or by the old bid if there is none, and a stop \
-               that sells does so at the market price, without a limit. With a longer time a stop \
-               can go by a bid that is no longer there.",
+        help: "This age decides when a stop judges a breach by the broker's value instead of the \
+               bid. A stop that sells sets a limit only from a bid at most as old as \"Oldest \
+               price a new trade may use\", and otherwise sells at the market price at once.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
             min: 1,

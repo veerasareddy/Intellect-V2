@@ -265,6 +265,9 @@ pub struct Wiring<'a> {
     pub cancels_remainder: &'a dyn Fn(u64) -> bool,
     /// The values of the stop ladder in this version of the configuration.
     pub ladder: &'a dyn Fn(u64) -> LadderSettings,
+    /// The bid of a contract at this moment, when it is qualified by itself and so may price a rung
+    /// (REQ-MD-015, 13 §5). `None` otherwise.
+    pub qualified_bid: &'a dyn Fn(&ContractId, TsNs, MonoNs) -> Option<Px>,
     /// The values of a shield in this version of the configuration.
     pub shield: &'a dyn Fn(u64, ShieldKind) -> ShieldSettings,
     /// For how long the options on an underlying could be traded between two moments: the market
@@ -425,8 +428,7 @@ impl Account {
     /// Each order that can still fill, whoever placed it. One whose cancel is on its way is among
     /// them: another order can wait for its end, and only the owner's cancel stops that one too.
     pub fn can_be_cancelled(&self) -> impl Iterator<Item = OrderId> {
-        let orders = self.orders.all();
-        let open = orders.filter(|it| it.keeps_open().is_some());
+        let open = self.orders.all().filter(|it| it.keeps_open().is_some());
         open.map(|order| order.created().order_id)
     }
 

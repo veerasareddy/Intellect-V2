@@ -8,7 +8,7 @@ use super::trades::{manage, open_allocation, text_of};
 use super::{change_row, contradiction, json, micros};
 use crate::journal::{RecordError, decoded};
 use intellect_core::contract::{AllocationId, ExposureKey, Holding};
-use intellect_core::enums::{OrderRole, OrderType};
+use intellect_core::enums::{OrderRole, OrderType, Side};
 use intellect_core::event::{
     Event, EventType, LateFillWatchReleased, OrderAcked, OrderCancelRequested, OrderCreated,
     OrderFill, OrderRejected, OrderReplaceRequested, OrderReplaced, OrderResolvedOffPlatform,
@@ -61,12 +61,7 @@ pub(super) fn create(
         trade_id: *trade_id,
     };
     open_allocation(tx, &allocation)?;
-    let (role, kind) = match purpose {
-        OrderPurpose::Entry => (OrderRole::Entry, "ENTRY_BUY"),
-        OrderPurpose::Protect(_) => (OrderRole::Protect, "PROTECT_SELL"),
-        OrderPurpose::Exit(_) => (OrderRole::Exit, "EXIT_SELL"),
-        OrderPurpose::Unknown => (OrderRole::Unknown, "UNKNOWN"),
-    };
+    let (role, kind) = words_of(*purpose, terms.side);
     let (order_type, limit_px) = price_of(terms);
     let (order, allocation_id) = (text_of_order(order_id), allocation.full_text());
     let values = params![
@@ -117,6 +112,16 @@ pub(super) fn create(
     tx.execute(sql, values).map(drop)
 }
 
+/// The role of an order, and the kind of its reservation: an exit by its side (10 §3, ADR-0060).
+const fn words_of(purpose: OrderPurpose, side: Side) -> (OrderRole, &'static str) {
+    match (purpose, side) {
+        (OrderPurpose::Entry, _) => (OrderRole::Entry, "ENTRY_BUY"),
+        (OrderPurpose::Protect(_), _) => (OrderRole::Protect, "PROTECT_SELL"),
+        (OrderPurpose::Exit(_), Side::Sell) => (OrderRole::Exit, "EXIT_SELL"),
+        (OrderPurpose::Exit(_), Side::Buy) => (OrderRole::Exit, "EXIT_BUY"),
+        (OrderPurpose::Unknown, _) => (OrderRole::Unknown, "UNKNOWN"),
+    }
+}
 /// The columns `type` and `limit_px`.
 fn price_of(terms: &OrderTerms) -> (String, Option<String>) {
     let (order_type, limit) = match terms.price {
@@ -585,7 +590,6 @@ mod tests {
         usd, with_order,
     };
     use crate::projection::testing::{Db, id};
-    use intellect_core::enums::Side;
     use intellect_core::event::{
         ExecutionCorrected, OrderCancelled, OrderExpired, OrderNotAccepted, OrderNotSent,
         OrderOwnerAcknowledged, OrderSubmitted, RiskReservationReleased, VenueOrdersCompared,
@@ -795,9 +799,19 @@ mod tests {
             purpose: OrderPurpose::Unknown,
             ..exit.clone()
         };
+        // The owner's buy that closes a short (13 §5c, ADR-0060).
+        let buys_back = OrderCreated {
+            order_id: OrderId::from_bytes(id(0x25)).unwrap(),
+            terms: OrderTerms {
+                side: Side::Buy,
+                ..exit.terms
+            },
+            ..exit.clone()
+        };
         db.apply(Event::OrderCreated(exit)).unwrap();
         db.apply(Event::OrderCreated(protect)).unwrap();
         db.apply(Event::OrderCreated(imported)).unwrap();
+        db.apply(Event::OrderCreated(buys_back)).unwrap();
         let of = |number: u32, rest: &str| format!("'#{number}' '#11' '{KEY}' '{KEY}##11' {rest}");
         let rows = [
             of(
@@ -816,10 +830,14 @@ mod tests {
                 24,
                 "'UNKNOWN' 'SELL' 'MKT' 7 NULL 'CREATED' 0 NULL 60 60 NULL NULL NULL NULL",
             ),
+            of(
+                25,
+                "'EXIT' 'BUY' 'MKT' 7 NULL 'CREATED' 0 NULL 70 70 NULL NULL NULL NULL",
+            ),
         ];
         assert_eq!(db.short("orders"), rows);
         let reference = "'SPXW:SPX:20261112:5900:C' '735184421' 1";
-        let references = [21, 22, 23, 24].map(|number| format!("'#{number}' {reference}"));
+        let references = [21, 22, 23, 24, 25].map(|number| format!("'#{number}' {reference}"));
         assert_eq!(db.short("order_contract_refs"), references);
         let account = "'ibkr' 'paper' 'DU1234567'";
         let ids = [
@@ -827,6 +845,7 @@ mod tests {
             format!("'#22' {account} '702' NULL NULL"),
             format!("'#23' {account} '702' NULL NULL"),
             format!("'#24' {account} '702' NULL NULL"),
+            format!("'#25' {account} '702' NULL NULL"),
         ];
         assert_eq!(db.short("native_order_ids"), ids);
         let reservations = [
@@ -834,6 +853,7 @@ mod tests {
             format!("'#22' '{KEY}##11' '#22' 'EXIT_SELL' 7 0 'HELD'"),
             format!("'#23' '{KEY}##11' '#23' 'PROTECT_SELL' 7 0 'HELD'"),
             format!("'#24' '{KEY}##11' '#24' 'UNKNOWN' 7 0 'HELD'"),
+            format!("'#25' '{KEY}##11' '#25' 'EXIT_BUY' 7 0 'HELD'"),
         ];
         assert_eq!(db.short("exposure_reservations"), reservations);
         assert!(db.rows("native_host_ids").is_empty());

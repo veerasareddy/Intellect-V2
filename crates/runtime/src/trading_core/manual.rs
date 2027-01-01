@@ -6,7 +6,7 @@
 use super::entry::{By, Terms, age, gated};
 use super::inbox::Request;
 use super::trace::stamp;
-use super::{Core, Fault, Stopped, ToCore, World, halted, wired};
+use super::{Core, Fault, Stopped, ToCore, World, halted, owner::NotCancelled, wired};
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
 use crate::trades::shown_quote;
@@ -304,11 +304,6 @@ impl ToCore {
             terms: (price, qty),
             answer,
         })
-    }
-
-    /// `orders.cancel_all`.
-    pub(crate) fn cancel_all(&self, command: OwnerCommand) -> Result<Result<(), Refusal>, Stopped> {
-        self.ask(|answer| Request::CancelAll { command, answer })
     }
 }
 
@@ -760,23 +755,24 @@ impl Core {
     }
 
     /// Each order by itself, as `orders.cancel` does it (13 §5c, point 7). One that ends by the
-    /// cancel of another, or that waits for an answer of its venue, holds no other up.
+    /// cancel of another, or that waits for an answer of its venue, holds no other up. Gives each
+    /// order that could still fill and that it did not cancel, with the refusal (19 §4, ADR-0060).
     pub(super) fn cancel_all(
         &mut self,
         command: OwnerCommand,
-    ) -> Result<Result<(), Refusal>, Fault> {
+    ) -> Result<Result<NotCancelled, Refusal>, Fault> {
         if self.has_failed && !self.can_record() {
             return Ok(Err(Refusal::Because(halted())));
         }
         let accounts = self.seats.iter().map(Seat::account);
         let orders = accounts.flat_map(|account| account.can_be_cancelled());
-        let orders: Vec<_> = orders.collect();
-        for order_id in orders {
+        let mut left_out = NotCancelled::new();
+        for order_id in orders.collect::<Vec<_>>() {
             if let Err(refusal) = self.cancel(command, order_id, CancelCause::Owner)? {
-                tracing::info!("the order {order_id:?} is not cancelled: {refusal:?}");
+                left_out.push((order_id, refusal));
             }
         }
-        Ok(Ok(()))
+        Ok(Ok(left_out))
     }
 }
 

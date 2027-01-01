@@ -1259,6 +1259,7 @@ mod tests {
                 ask: side(ask),
             },
             qualified,
+            bid_qualified: qualified,
             last: None,
             greeks: None,
             open_interest: None,

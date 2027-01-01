@@ -160,6 +160,7 @@ impl Scene {
             quote: Quote::default(),
             // A quote is no input of a condition.
             qualified: Err(Unqualified::Warming),
+            bid_qualified: Err(Unqualified::Warming),
             last: None,
             greeks: None,
             open_interest: None,

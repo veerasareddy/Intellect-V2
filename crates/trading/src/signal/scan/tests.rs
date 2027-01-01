@@ -110,6 +110,7 @@ fn contract(name: &str, price: &str) -> OptionState {
         contract,
         quote: quote(price, price),
         qualified: Ok(()),
+        bid_qualified: Ok(()),
         last: None,
         greeks: greeks(Some(delta)),
         open_interest: None,

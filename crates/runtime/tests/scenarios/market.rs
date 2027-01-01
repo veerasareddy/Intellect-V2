@@ -56,6 +56,8 @@ pub fn option(contract: &str, bid: &str, ask: Option<&str>, at: TsNs) -> OptionS
             ask: ask.map(side),
         },
         qualified,
+        // The bid is always there.
+        bid_qualified: Ok(()),
         last: None,
         greeks: Some(timed(
             at,

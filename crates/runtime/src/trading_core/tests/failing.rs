@@ -25,7 +25,7 @@ use intellect_core::num::Pct;
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
     DurableCommand, LadderState, Management, NativeOrderIdentity, OrderPurpose, OrderTerms,
-    ProtectionState, VenueCommand, VenueOrder,
+    ProtectionState, ReplaceMode, VenueCommand, VenueOrder,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -1025,6 +1025,40 @@ fn the_wish_to_end_an_entry_goes_into_the_emergency_log() {
     assert_eq!(wishes.len(), 1);
 }
 
+/// 10 §2, "A cancel that can only be wished" (ADR-0060): the change of the target has not settled,
+/// so the owner's cancel of it is a wish alone. It goes into the emergency log, and a start after
+/// that has it in the journal, so the sell does not work on unwanted.
+#[test]
+fn the_wish_to_end_a_sell_goes_into_the_emergency_log_and_outlives_a_start() {
+    let (mut both, target) = Both::with_a_position();
+    both.bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    both.bench
+        .venue
+        .lock()
+        .broker
+        .fault(Call::Replace, Broken::Unanswered);
+    let own = owner_command(both.next());
+    let terms = (Some(px("4.90")), None);
+    let moved = both
+        .bench
+        .answer(|core| core.modify(own, target.order_id, terms));
+    assert_eq!(moved, Ok(Ok(())));
+    both.goes_on(3);
+    both.fails();
+    let own = owner_command(both.next());
+    let ends = both
+        .bench
+        .answer(|core| core.cancel(own, target.order_id, CancelCause::Owner));
+    assert_eq!(ends, Ok(Ok(())));
+    both.settles();
+    let is_wish = |it: &Record| {
+        matches!(&it.event, Event::OrderCancelRequested(OrderCancelRequested { order_id, is_wish: true, .. })
+            if *order_id == target.order_id)
+    };
+    assert!(both.file().iter().any(is_wish), "{:?}", both.file());
+    let both = both.restarts();
+    assert!(both.records_of_the_core().iter().any(is_wish));
+}
 /// 10 §2 step 4: the Resume fails, nothing of it is in the journal, and the platform is halted as
 /// before. What reduces risk still goes by the emergency log.
 #[test]

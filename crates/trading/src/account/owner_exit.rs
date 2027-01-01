@@ -123,6 +123,17 @@ impl Account {
         refused.collect()
     }
 
+    /// Each order that a cancel of all at that time has left out, with the refusal that
+    /// `orders.cancel` gave for it. The refusal has no record, so after a restart it is worked out
+    /// from what each order was then: one that had ended beside its watch takes no cancel.
+    pub fn not_cancelled_at(&self, at: TsNs) -> impl Iterator<Item = (OrderId, Refusal)> + '_ {
+        let refused = self
+            .orders
+            .all()
+            .filter(move |it| it.had_ended_beside_its_watch(at));
+        let refused = refused.map(|order| order.created().order_id);
+        refused.map(|order_id| (order_id, Refusal::NoOpenOrder(order_id)))
+    }
     /// An exit for this trade, when the owner can order one now.
     fn owners_exit(&self, trade_id: TradeId, turn: &Turn) -> Result<(&Allocation, Exit), Refusal> {
         let share = self.trades.ledger.get(trade_id);
