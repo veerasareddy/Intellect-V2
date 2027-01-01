@@ -10,7 +10,7 @@ import { withPages } from './replay/withPages'
 const SCRIPT = fileURLToPath(new URL('../../desktop/src/self_check/pages.js', import.meta.url))
 
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
-const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false, setup_due: false } }, events: [] })
 const command = (op: string, body: unknown, answer: unknown) => ({ line: { op, request: { command_id: 'x', idempotency_key: 'x', body } }, answer, events: [] })
 /** What the page Config reads: the manifest of this one setting, its section and the state of the engine. */
 const field = {

@@ -27,7 +27,7 @@ async function mount(data: SystemStatus) {
 
 describe.each<[string, SystemStatus]>([
   ['with no owner', { data_state: 'READY' }],
-  ['before the data is ready', { data_state: 'CHECKING', owner: { state: 'PRESENT', earlier_install: false } }],
+  ['before the data is ready', { data_state: 'CHECKING', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }],
 ])('the sign-in card %s', (_name, data) => {
   it('asks for nothing to be typed, and says to wait', async () => {
     const container = await mount(data)

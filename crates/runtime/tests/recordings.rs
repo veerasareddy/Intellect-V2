@@ -65,8 +65,14 @@ const VERSION: &str = r#"{"op":"system.version","request":{}}"#;
 #[derive(Clone, Copy, PartialEq)]
 enum Before {
     NoOwner,
-    /// The owner exists, their code is confirmed and nobody is signed in.
+    /// The owner exists, their code is confirmed, they left the set-up list with "Do not show this
+    /// again" ticked, and nobody is signed in.
     SignedOut,
+    /// As `SignedOut`, but the owner has not left the set-up list yet: it is due at the sign-in.
+    SetupDue,
+    /// The owner chose a password and the app was closed before the recovery code was confirmed.
+    /// It is opened again and nobody is signed in.
+    CodeNotConfirmed,
     /// The same, and the sample day (33 §5) is played from its first moment on.
     Playing,
     /// The same as `Playing`, but the day stands still in its first second. The venue has answered.
@@ -290,7 +296,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 38] = [
+const RECORDINGS: [(&str, Before, Script); 41] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -642,6 +648,7 @@ const RECORDINGS: [(&str, Before, Script); 38] = [
         let body = format!(r#"{{"recovery_code":{code}}}"#);
         engine.command("owner.confirm_recovery_code", &body);
         engine.send(STATUS);
+        engine.setup_list(true);
         engine.pages_open();
     }),
     // A fresh install with no broker (scenario 103, 28 F1a): the owner is made, and every page is
@@ -654,8 +661,9 @@ const RECORDINGS: [(&str, Before, Script); 38] = [
         let body = format!(r#"{{"recovery_code":{code}}}"#);
         engine.command("owner.confirm_recovery_code", &body);
         engine.send(STATUS);
+        engine.setup_list(true);
         engine.pages_open();
-        engine.send_all(&POSITIONS_TOPICS);
+        engine.send_all(&POSITIONS_TOPICS[2..]);
         engine.send_all(&DASHBOARD);
         engine.send_all(&MARKET);
         engine.send_all(&WITHOUT_OPTIONS);
@@ -670,6 +678,43 @@ const RECORDINGS: [(&str, Before, Script); 38] = [
         engine.config_opened();
         engine.send_all(&STUDIO);
     }),
+    // The next start of an owner who has not ticked "Do not show this again": the list comes after
+    // the sign-in, and this time it is ticked.
+    ("setup-list-ticked.json", Before::SetupDue, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        engine.login(PASSWORD);
+        engine.send(STATUS);
+        engine.setup_list(false);
+        engine.pages_open();
+    }),
+    // The owner opens the session player from a line of the list: nothing is sent to leave the list.
+    ("setup-list-line.json", Before::SetupDue, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        engine.login(PASSWORD);
+        engine.send(STATUS);
+        engine.setup_list_shown();
+        engine.pages_open();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+    }),
+    // Scenario 103: the app was closed after the password, before the code was confirmed. The sign-in
+    // gives a new code, and the list comes after it.
+    (
+        "first-run-reopened.json",
+        Before::CodeNotConfirmed,
+        |engine| {
+            engine.send(VERSION);
+            engine.send(STATUS);
+            let code = engine.login(PASSWORD)["recovery_code"].clone();
+            engine.send(STATUS);
+            let body = format!(r#"{{"recovery_code":{code}}}"#);
+            engine.command("owner.confirm_recovery_code", &body);
+            engine.send(STATUS);
+            engine.setup_list(true);
+            engine.pages_open();
+        },
+    ),
     ("sign-in-wrong-and-wait.json", Before::SignedOut, |engine| {
         engine.send(VERSION);
         engine.send(STATUS);
@@ -878,6 +923,25 @@ impl Recorder {
         self.login(PASSWORD);
         self.send(STATUS);
         self.pages_open();
+    }
+
+    /// What the set-up list (25 §2) reads when it is shown.
+    fn setup_list_shown(&mut self) {
+        self.send_all(&[DEFINITIONS, STUDIO[2]]);
+        self.send_all(&POSITIONS_TOPICS[..2]);
+    }
+
+    /// The set-up list: what it reads, the owner's choice, and the answer after it.
+    fn setup_list(&mut self, show_again: bool) {
+        self.setup_list_shown();
+        self.command(
+            "owner.finish_setup",
+            &format!(r#"{{"show_again":{show_again}}}"#),
+        );
+        self.send(STATUS);
+        // The top bar follows the mode from the first page on, and the route of the paper account is
+        // the simulator now, since the list ended the first run.
+        self.send_all(&POSITIONS_TOPICS[..2]);
     }
 
     /// The banner stands on every page, so the pages ask which day is played. A page subscribes,
@@ -1349,14 +1413,22 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         let created = recorder.create(PASSWORD, PASSWORD);
         let code = created["recovery_code"].clone();
         assert!(code.is_string(), "{created}");
-        let body = format!(r#"{{"recovery_code":{code}}}"#);
-        recorder.command("owner.confirm_recovery_code", &body);
+        let confirms = before != Before::CodeNotConfirmed;
+        if confirms {
+            let body = format!(r#"{{"recovery_code":{code}}}"#);
+            recorder.command("owner.confirm_recovery_code", &body);
+        }
         let capital = match before {
             Before::Playing | Before::Loaded => Some("25000"),
             Before::LoadedForATrade => Some("50000"),
             Before::Holding | Before::Ordered(..) => Some("200000"),
             _ => None,
         };
+        // A loaded day leaves the list not due by itself, and the records of its recording keep their
+        // order. Every other owner has left the list, unless the recording starts at it.
+        if capital.is_none() && confirms && before != Before::SetupDue {
+            recorder.command("owner.finish_setup", r#"{"show_again":false}"#);
+        }
         if let Some(capital) = capital {
             recorder.confirmed(&load_of(capital));
             let restart = recorder.engine.shutdown_for_restart();
@@ -1410,7 +1482,12 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
             recorder.engine = start(Restart::Normal);
             recorder.login(PASSWORD);
         }
-        recorder.command("session.logout", "{}");
+        if confirms {
+            recorder.command("session.logout", "{}");
+        } else {
+            recorder.engine.shutdown().unwrap();
+            recorder.engine = start(Restart::Normal);
+        }
         // What came before the recording is not in the file.
         recorder.exchanges.clear();
         recorder.commands = 0;

@@ -197,7 +197,8 @@ pub fn t_api_003_session_logout<T: Transport>() -> Result<(), Failure> {
 pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-005")?;
     let status = |state: &str| {
-        let owner = json!({"state": state, "earlier_install": false});
+        let due = state == "PRESENT";
+        let owner = json!({"state": state, "earlier_install": false, "setup_due": due});
         json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0})
     };
     same(&page.status()?, status("NONE"))?;
@@ -1028,7 +1029,10 @@ pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
     same(&data, modes(false, false))?;
     let finish = |n: u32, show_again: bool| command(n, json!({"show_again": show_again}));
     let name = "owner.finish_setup";
+    // The list is due until it is left in this start (ADR-0063).
+    same(part(&page.status()?, "/owner/setup_due"), true.into())?;
     same(&page.request(name, finish(11, true))?, accepted(11))?;
+    same(part(&page.status()?, "/owner/setup_due"), false.into())?;
     // No paper account is linked, so paper goes on without one.
     let mut on_the_simulator = modes(true, false);
     if let Some(route) = on_the_simulator.pointer_mut("/manual_route/paper") {
@@ -1038,6 +1042,7 @@ pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
     is_event(&found, "mode", "delta", seq + 1, on_the_simulator.clone())?;
     // The list can come back at every start, and leaving it again changes no mode.
     same(&page.request(name, finish(12, false))?, accepted(12))?;
+    same(part(&page.status()?, "/owner/setup_due"), false.into())?;
     same(&page.request("mode.get", json!({}))?, on_the_simulator)?;
     let found = page.request("safety.state", json!({}))?;
     same(&found, degraded(&[ReasonCode::PlatformNotReady]))
@@ -1886,9 +1891,10 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
     page.change(11, 15)?;
 
     // The locked page shows the session and the way out of it (33 §5, point 4).
-    let owner = json!({"state": "PRESENT", "earlier_install": false});
-    let normal = json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0});
-    let mut played = normal.clone();
+    let owner = |due: bool| json!({"state": "PRESENT", "earlier_install": false, "setup_due": due});
+    let normal = json!({"data_state": "READY", "owner": owner(true), "alerts_waiting": 0});
+    // While it is played the set-up list is not due (ADR-0063).
+    let mut played = json!({"data_state": "READY", "owner": owner(false), "alerts_waiting": 0});
     if let Some(status) = played.as_object_mut() {
         let session = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC"});
         status.insert("session".to_owned(), session);

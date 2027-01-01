@@ -15,14 +15,14 @@ const accepted = { command_id: 'recorded-id' }
 
 const start = [
   { line: { op: 'system.version', request: {} }, answer: { build_version: 'x', build_commit: 'x', contract_version: '' }, events: [] },
-  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] },
+  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }, events: [] },
 ]
 
 async function open(page: Page, engine: { play: (recording: object) => Promise<{ misses: string[] }> }, extra: object[]) {
   const { CONTRACT_VERSION } = await import('../src/contract/version')
   const version = { ...start[0], answer: { build_version: 'x', build_commit: 'x', contract_version: CONTRACT_VERSION } }
   const login = command('session.login', { password: 'not stored' }, accepted)
-  const replay = await engine.play({ exchanges: withPages([version, start[1] as object, login, ...extra] as { line: object }[]) })
+  const replay = await engine.play({ exchanges: withPages([version, start[1] as object, login, start[1] as object, ...extra] as { line: object }[]) })
   await page.goto('/')
   await page.getByLabel('Password', { exact: true }).fill('secret')
   await page.getByRole('button', { name: 'Sign In' }).click()

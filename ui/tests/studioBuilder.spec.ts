@@ -37,7 +37,7 @@ test('builds a scanner from nothing, previews it and makes it active, and then a
   await expect(builder.getByRole('button', { name: 'Save draft' })).toBeDisabled()
   await condition.getByLabel('Fast EMA').fill('9')
   await expect(condition.getByRole('alert')).toHaveCount(0)
-  await toActive(scanner, 'sc_rq6ycvsn 22')
+  await toActive(scanner, 'sc_4ngb76ey 22')
   await scanner.getByRole('button', { name: '← All scanners' }).click()
   await studio(page).getByRole('tab', { name: /Strategies/ }).click()
   const strategy = await make(page, 'strategy', 'My strategy')
@@ -48,7 +48,7 @@ test('builds a scanner from nothing, previews it and makes it active, and then a
   // A trading window is read in the strategy's own zone, which it names.
   await expect(plan.getByLabel(/Enters only in, America\/New_York time/)).toHaveValue('09:35-15:30')
   await expect(plan.getByLabel('Confirm')).toHaveValue('STANDARD')
-  const preview = await toActive(strategy, 'sc_rq6ycvsn 22')
+  const preview = await toActive(strategy, 'sc_4ngb76ey 22')
   await expect(preview.getByRole('term').first()).toHaveText('Signals heard')
   await expect(strategy).toContainText('Runs with simulated orders only. Live use needs your approval of this version.')
 })

@@ -16,7 +16,7 @@ import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from
 type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
-const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false, setup_due: false } }, events: [] })
 const create = {
   line: { op: 'owner.create', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x', password_again: 'x' } } },
   answer: { command_id: 'x', recovery_code: 'K7MQ2XPTVB4HNC9RJ3FWD6YZ' },
@@ -142,6 +142,16 @@ export const PAGES: readonly Moved[] = [
     },
   },
   {
+    name: 'set-up-list',
+    open: async (page, engine) => {
+      await engine.play('setup-list-ticked')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await expect(page.getByRole('region', { name: 'Set up Intellect' })).toBeVisible()
+    },
+  },
+  {
     name: 'options',
     open: async (page, engine) => {
       await engine.play('sample-day-afternoon')
@@ -222,7 +232,7 @@ export const PAGES: readonly Moved[] = [
       await signInToStudio(page)
       const scanner = await make(page, 'scanner', 'My scanner')
       await buildTheScanner(scanner)
-      await upToThePreview(scanner, 'sc_rq6ycvsn 22')
+      await upToThePreview(scanner, 'sc_4ngb76ey 22')
     },
     pictured: (page) => page.getByRole('region', { name: 'Preview result' }),
   },

@@ -380,6 +380,7 @@ impl Shared<'_> {
             owner: OwnerStatus {
                 state,
                 earlier_install: false,
+                setup_due: true,
             },
             session: self.session.clone(),
             config: Publisher::new(Topic::Config.to_string()),

@@ -10,6 +10,7 @@
 //! (`player`).
 
 mod opening;
+mod owner_status;
 mod preview;
 mod settings;
 mod start;
@@ -43,8 +44,8 @@ use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_req
 use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
 use api::ops::player::is_served_while_played;
 use api::ops::system::{
-    DataState, OwnerState, OwnerStatus, PlayedSession, SystemStatus, SystemStatusRequest,
-    SystemVersion, SystemVersionRequest,
+    DataState, OwnerStatus, PlayedSession, SystemStatus, SystemStatusRequest, SystemVersion,
+    SystemVersionRequest,
 };
 use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
@@ -246,7 +247,7 @@ impl Engine {
                 return written(&self.owner.new_recovery_code(command)?);
             }
             Some("owner.finish_setup") => {
-                return written(&self.modes.finish_setup(CommandEnvelope::read(request)?)?);
+                return written(&self.finish_setup(CommandEnvelope::read(request)?)?);
             }
             Some("config.schema") => {
                 let NoFields {} = read_request(request)?;
@@ -1553,7 +1554,8 @@ pub(crate) struct Core {
     clock: Arc<dyn Clock>,
     ids: SharedIds,
     registry: Arc<Registry>,
-    /// What a locked app may show of the owner.
+    /// What a locked app may show of the owner. Its `setup_due` is false once an `owner.finish_setup`
+    /// is accepted in this start; `owner_status` adds the rest of the rule (ADR-0063).
     pub(crate) owner: OwnerStatus,
     session: SharedSession,
     /// The topic `config`.
@@ -1585,7 +1587,7 @@ impl Core {
     /// The engine runs only when the check of the data has ended well, so they are ready.
     fn status(&self, session: Option<PlayedSession>) -> SystemStatus {
         SystemStatus {
-            owner: Some(self.owner),
+            owner: Some(self.owner_status(session.is_some())),
             alerts_waiting: self.notify.waiting(),
             session,
             sessions: Some(self.modes.sessions()),
@@ -1677,23 +1679,6 @@ impl Core {
             let caused_by = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
             caused_by.unwrap_or(command_id)
         }))
-    }
-
-    /// The owner is there once their record is durable. Their session is open then.
-    pub(crate) fn create_owner(
-        &mut self,
-        command_id: CommandId,
-        key: IdempotencyKey,
-        install_id: InstallId,
-    ) -> Result<(), Fault> {
-        let created = OwnerProfileChanged::Created { install_id };
-        self.record_owner(command_id, key, created)?;
-        self.owner = OwnerStatus {
-            state: OwnerState::Present,
-            earlier_install: false,
-        };
-        self.open_session();
-        Ok(())
     }
 
     /// Returns once the record of the change is durable.

@@ -1,0 +1,66 @@
+// The set-up list after the sign-in (25 §2, T-UI-010, scenario 103 from the list on), on the engine's own
+// recordings. The engine says that the list is due and keeps the owner's choice; the page follows it.
+import { expect, type Page } from '@playwright/test'
+import { test } from './replay/engine'
+const PASSWORD = 'a password of this test'
+const pages = (page: Page) => page.getByRole('navigation', { name: 'Pages' })
+const list = (page: Page) => page.getByRole('region', { name: 'Set up Intellect' })
+const go = (page: Page) => page.getByRole('button', { name: 'Go to the Dashboard' })
+const signIn = async (page: Page) => {
+  await page.goto('/')
+  await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign In' }).click()
+}
+/** What the window keeps by itself: no fact about the list may be in it (REQ-UI-056). */
+const kept = (page: Page) => page.evaluate(() => [...Object.entries(localStorage), ...Object.entries(sessionStorage)].flat().join(' '))
+test('after the password and the code the list comes before the Dashboard, with its lines and two facts', async ({ page, engine }) => {
+  await engine.play('fresh-install')
+  await page.goto('/')
+  await page.getByLabel('New password', { exact: true }).fill(PASSWORD)
+  await page.getByLabel('Type it again', { exact: true }).fill(PASSWORD)
+  await page.getByRole('button', { name: 'Create Password' }).click()
+  await page.getByRole('button', { name: 'I have written it down' }).click()
+  await expect(list(page)).toBeVisible()
+  await expect(pages(page)).toHaveCount(0)
+  await expect(list(page).getByRole('heading', { level: 1, name: 'Set up Intellect' })).toBeFocused()
+  const lines = list(page).getByRole('listitem')
+  await expect(lines).toHaveCount(2)
+  await expect(lines.nth(0)).toContainText('Try a sample day')
+  await expect(lines.nth(1)).toContainText('Install the starter templates')
+  await expect(lines.nth(1)).toContainText('Not done')
+  await expect(list(page).getByText(/broker|alerts?\b/i)).toHaveCount(0)
+  await expect(list(page).getByRole('term')).toHaveText(['Environment', 'Live Dry Run'])
+  await expect(list(page).getByRole('definition')).toHaveText(['paper', 'ON'])
+  await expect(list(page).getByRole('checkbox', { name: 'Do not show this again' })).not.toBeChecked()
+  await go(page).click()
+  await expect(pages(page)).toBeVisible()
+  await expect(list(page)).toHaveCount(0)
+  expect(await kept(page)).not.toMatch(/setup|list|dismiss/i)
+})
+test('"Do not show this again" ticked: the engine is told so, and the Dashboard follows', async ({ page, engine }) => {
+  await engine.play('setup-list-ticked')
+  await signIn(page)
+  await expect(list(page)).toBeVisible()
+  await list(page).getByRole('checkbox', { name: 'Do not show this again' }).check()
+  await go(page).click()
+  await expect(pages(page)).toBeVisible()
+  await expect(list(page)).toHaveCount(0)
+})
+test('the app closed after the password: the sign-in gives a new code, then the list comes again', async ({ page, engine }) => {
+  await engine.play('first-run-reopened')
+  await signIn(page)
+  await expect(page.getByRole('status', { name: 'Recovery code' })).toBeVisible()
+  await expect(list(page)).toHaveCount(0)
+  await page.getByRole('button', { name: 'I have written it down' }).click()
+  await expect(list(page)).toBeVisible()
+  await go(page).click()
+  await expect(pages(page)).toBeVisible()
+})
+test('a line opens the session player and leaves the list without telling the engine that the list is done', async ({ page, engine }) => {
+  await engine.play('setup-list-line')
+  await signIn(page)
+  await list(page).getByRole('link', { name: 'Open the session player' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Sample day' })).toBeVisible()
+  await expect(pages(page)).toBeVisible()
+  await expect(list(page)).toHaveCount(0)
+})

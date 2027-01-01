@@ -35,6 +35,7 @@ import { useShellQuit, type ShellQuit } from './stop/shellQuit'
 import { StopAnswer } from './stop/StopAnswer'
 import { Sidebar } from './Sidebar'
 import { NextStep } from './start/NextStep'
+import { SetupGate } from './start/SetupGate'
 import { navigate, useRoute } from './useRoute'
 import { useEngineSession } from './useEngineSession'
 import { TopBarFrame } from './topbar/TopBarFrame'
@@ -110,9 +111,11 @@ function Desktop({ engine }: { engine: OwnerEngine }) {
   if (signedIn && player !== null) {
     const pages = <Pages engine={control} username={OWNER_NAME} signOut={signOut} quit={quit} />
     return (
-      <PlayerProvider engine={player}>
-        {alerts === null ? pages : <AlertsProvider engine={alerts}>{pages}</AlertsProvider>}
-      </PlayerProvider>
+      <SetupGate engine={engine}>
+        <PlayerProvider engine={player}>
+          {alerts === null ? pages : <AlertsProvider engine={alerts}>{pages}</AlertsProvider>}
+        </PlayerProvider>
+      </SetupGate>
     )
   }
   return (
