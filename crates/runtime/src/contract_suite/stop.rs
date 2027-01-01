@@ -6,19 +6,20 @@ use super::{
     Failure, PASSWORD, Page, Transport, accepted, command, different, is_event, is_invalid_shape,
     is_not_logged_in, is_one_of, is_text, list, numbered, part, same, subscribe, unknown,
 };
-use intellect_core::time::{Clock, SystemClock, TsNs};
+use intellect_core::time::TsNs;
 use market::registry::{self, Registry};
 use serde_json::{Value, json};
 
 const RESTART: &str = "system.restart";
 const SHUTDOWN: &str = "system.shutdown";
 const ANSWER: &str = "system.answer_stop";
-const MINUTE_NS: i64 = 60 * 1_000_000_000;
+const SECOND_NS: i64 = 1_000_000_000;
+const MINUTE_NS: i64 = 60 * SECOND_NS;
 
 /// Whether a stop at `now` lies in its window (REQ-API-007, 19 §4): from 45 minutes before the
 /// earliest regular open of the day to 15 minutes after the latest close, on the shipped calendars.
 /// A day that a calendar does not hold counts as inside. The suite reads it on its own, from the
-/// calendars and the clock of the computer that the engine reads too.
+/// calendars and the time that the engine shows.
 fn is_in_window(registry: &Registry, now: TsNs) -> bool {
     let mut hours: Option<(i64, i64)> = None;
     for id in Registry::INSTRUMENTS {
@@ -68,20 +69,51 @@ fn token(found: &Value, is_known: bool, window: Window) -> Result<Option<String>
     Ok(Some(token.to_owned()))
 }
 
-/// Whether the time of the computer lies in the window of a stop (19 §4) just before and just after
-/// an answer, on the shipped calendars. The engine reads the same clock and calendars, and the suite
-/// runs at any time of the day; at the edge of the window the answer may say either.
+/// Whether the time of the engine lies in the window of a stop (19 §4) just before and just after
+/// an answer, on the shipped calendars. The suite runs at any time of the day, and while a session is
+/// played the engine reads its clock instead of the computer's; at the edge of the window the answer
+/// may say either.
 type Window = (bool, bool);
 
+/// The moment of a time as the engine shows it, on the clocks of New York in whole seconds with
+/// their offset: `2027-03-10T08:30:15-05:00`.
+fn moment(shown: &str) -> Option<TsNs> {
+    let (date, time) = shown.split_once('T')?;
+    let date = date.replace('-', "").parse().ok()?;
+    let utc = "Etc/UTC".parse().ok()?;
+    let at = registry::instant(&utc, date, time.get(..5)?.parse().ok()?)?;
+    let number = |from: usize| time.get(from..from + 2)?.parse::<i64>().ok();
+    let offset = (number(9)? * 60 + number(12)?) * MINUTE_NS;
+    let offset = match time.get(8..9)? {
+        "+" => offset,
+        "-" => -offset,
+        _ => return None,
+    };
+    Some(TsNs(at.0 + number(6)? * SECOND_NS - offset))
+}
+
 impl<T: Transport> Page<T> {
-    /// The answer to a command that ends the engine, and the window around it.
+    /// The time of the engine, from its status: while a session is played, that of the session.
+    fn engine_time(&mut self) -> Result<TsNs, Failure> {
+        let status = self.request("system.status", json!({}))?;
+        let now = part(&status, "/sessions/now");
+        let at = now.as_str().and_then(moment);
+        at.ok_or_else(|| different("a time in New York", now))
+    }
+
+    /// The answer to a command that ends the engine, and the window around it. Only an engine that
+    /// asks is still there to show its time after the answer.
     fn timed(&mut self, operation: &str, request: Value) -> Result<(Value, Window), Failure> {
         let registry = Registry::shipped()
             .map_err(|error| different("the shipped calendars", &error.to_string().into()))?;
-        let clock = SystemClock::start();
-        let before = is_in_window(&registry, clock.ts_ns());
+        let before = is_in_window(&registry, self.engine_time()?);
         let found = self.request(operation, request)?;
-        Ok((found, (before, is_in_window(&registry, clock.ts_ns()))))
+        let after = if part(&found, "/reason_code").is_null() {
+            before
+        } else {
+            is_in_window(&registry, self.engine_time()?)
+        };
+        Ok((found, (before, after)))
     }
 
     /// A command that ends the engine, confirmed when the engine asks. A token that is none of its
