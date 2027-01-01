@@ -9,9 +9,13 @@ ADR-0062 for the first part are met. The other tasks of the first part wait, as 
 IBKR's licence rows and for the connection run. No setting, limit, default or gate before an order moves.
 **Changes what an order means:** no. **Changes who decides:** no. **Changes durability:** no. **No requirement, state,
 transition, reason code, event, crate or setting changes.**
-**Amends:** `CLAUDE.md` §2 (the sentence on Rust code), the row M2 of 27 §2 (column Entry), and the head of the M2 task list
-(`docs/proposals/2026-12-31-m2-task-list.md`). **Keeps unchanged:** every gate of ADR-0062 decision 3, D-93 and when it takes
-effect, ADR-0064, every task of the M2 list and its needs, every exit criterion of 27 §2, and all of 27 §3.
+**Amends:** ADR-0062 decision 3 point 2, for the start of seven tasks only (their merge stays behind the whole of that
+point); for those seven tasks, the rule of §1 of the M2 task list (`docs/proposals/2026-12-31-m2-task-list.md`) that a
+package starts when its needs are merged and its part is approved, and the need of package Q02 on Q01 for M2-05 to M2-07
+(§5 of that list); `CLAUDE.md` §2 (the sentence on the active milestone and the sentence on Rust code); the row M2 of 27 §2
+(column Entry); the head and §1 of the M2 list. **Keeps unchanged:** every gate of ADR-0062 decision 3 for a merge and for
+every other task of M2, D-93 and when it takes effect, ADR-0064, every other need of the M2 list, every exit criterion of
+27 §2, and all of 27 §3.
 ## The problem
 ADR-0062 decision 3 point 2 lets the first part of M2 start when M1 is done and the results of M1b for its rows are in 31.
 D-93 approved that part in advance, in effect at those gates. On 2027-01-01 none of them holds: the last M1 tasks, the full
@@ -19,8 +23,9 @@ run M1-96 and the sign-off M1-97 are open; RUN-16A stopped at its step 5, RUN-16
 two IBKR licence rows of 31 §6 are not VERIFIED; ADR-0064 is not frozen. Until they hold, no task of M2 is written, and the
 engine places of the M2 list stay empty although several of its tasks need no result of M1b and no open task of M1.
 ## The decision
-1. **Seven tasks of part 1 may be written and reviewed now,** each only after ADR-0064 is frozen. Their needs are met
-   without a result of RUN-21, without any other result of M1b and without an open task of M1:
+1. **Seven tasks of part 1 may be written and reviewed now,** each only after ADR-0064 is frozen. This amends ADR-0062
+   decision 3 point 2 for their start; their merge waits for the whole of that point (point 2 below). What their writing
+   needs is met without a result of RUN-21, without any other result of M1b and without an open task of M1:
 
    | Task | Why it can be written now |
    |---|---|
@@ -32,13 +37,18 @@ engine places of the M2 list stay empty although several of its tasks need no re
    | M2-17, the second code | It needs M2-01 (package Q06 needs Q00). Record D of ADR-0064 needs no run and no figure. It builds on the sign-in that M1 built and merged (M1-69, M1-108) |
    | M2-23, the second code on the screens | It needs M2-17 (package Q10 needs Q06). The Login page and the section "Sign-in" of Config already read the engine |
 
-   Package Q02 needs Q01. For M2-05, M2-06 and M2-07 that need is met by M2-02, whose stand-in their tests use. If the
-   writing of one of them needs the declaration of M2-03 or the connection of M2-04, it stops at that point and waits with
-   them. The order of the list holds among these seven: M2-01 first, M2-23 after M2-17.
-2. **Nothing of M2 merges to `main` before the owner's M1-97.** The first merge of M2 also waits for what D-93 needs to take
-   effect (ADR-0062 decision 3 point 2 and point 3): RUN-21A to RUN-21H run, reviewed and written into 31, the two IBKR
-   licence rows answered, the owner's choice of the price broker and of the client library written by M1b-37, and ADR-0064
-   frozen. It waits as well for the three items that §7.1 of the M2 list names from M1: the rule for a damaged log file,
+   For these seven tasks two rules of the M2 list read differently, for writing and review only. A need approved on its
+   branch is enough to write on, where §1 of the list asks that it be merged, and the part need not be approved in effect
+   (D-93). Package Q02 needs Q01: for M2-05, M2-06 and M2-07 that need is met by M2-02 alone, whose stand-in their tests
+   use, while M2-03 and M2-04 wait. If the writing of one of them needs the declaration of M2-03 or the connection of
+   M2-04, it stops at that point and waits with them. Nothing merges before its needs: M2-01 first, M2-05 to M2-07 after
+   M2-02, M2-03 and M2-04, M2-17 after M2-01, and M2-23 after M2-17.
+2. **Nothing of M2 merges to `main` before the owner's M1-97.** The first merge of M2 also waits, in full, for every gate of
+   ADR-0062 decision 3 point 2 and for D-93 to take effect (point 3 of that decision): the IBKR cells T-CONF-014,
+   T-CONF-015, the read side of T-CONF-016 and T-CONF-021 to T-CONF-028 run, reviewed and written into 31 (RUN-16A,
+   RUN-16B and RUN-21A to RUN-21H); the two IBKR licence rows of 31 §6 answered; the owner's choice of the data provider for
+   M2 and of the client library (D-06, M1b-36); the decision record of M1b's results for those rows, frozen (M1b-37 for that
+   part); and ADR-0064 frozen. It waits as well for the three items that §7.1 of the M2 list names from M1: the rule for a damaged log file,
    the decision record on damaged database files, and the code of its own for the block of the net. A branch whose review
    is approved before then waits, unmerged.
 3. **The other tasks of part 1 wait as the M2 list says.**
@@ -57,7 +67,7 @@ engine places of the M2 list stay empty although several of its tasks need no re
    on the day its writing begins. When the last pull request of M1 has merged, every M2 branch is rebased onto `main`, its
    gates run again on the rebased head, and the reviewer reads what the rebase changed. Where an M1 change and an M2 branch
    touch one file, the M1 change stands and the M2 branch joins them (rule 7 of the M1 list).
-5. **The rules of work of M1 hold unchanged.** One developer and one reviewer of another session per package, test first,
+5. **Apart from the start of point 1, the rules of work of M1 hold unchanged.** One developer and one reviewer of another session per package, test first,
    the gates of `CLAUDE.md` §6 with their output recorded, every required check of CI green on the exact head before a
    merge, and every heavy run through the limiter of the owner's computer. When the computer is full, M1's work goes
    first. No test and no CI job reaches a broker (rule 2 of §4 of the M2 list).
@@ -81,26 +91,44 @@ enters the keychain earlier.
 - If RUN-21 fails and M1b-36 chooses a client of our own, M2-01, M2-05 and M2-06 are changed on their branches before they
   merge, and one package comes before Q01 (§7.1 of the M2 list). The cost is work, not exposure.
 - Reviews approved before M1's last merge are read again for what the rebase changed.
-- The review and hardening pass that the owner asked for on 2027-01-01 runs after M1-97 as planned; this record does not
-  move it (§Question for the owner).
+- On 2027-01-01 the owner asked for a review and hardening pass after M1's sign-off, **before M2 code**. This record writes
+  M2 code on branches before that pass, so for the seven tasks it reverses the order he asked for. The pass still runs after
+  M1-97, and the branches are rebased onto its fixes. Question 2 asks him whether that is acceptable.
 ## Question for the owner
 1. **The freeze word** for this record, after a model that did not write it has approved it. Its first task can begin only
    once ADR-0064 is frozen too.
-2. **Do M2's first merges wait for the fixes of the review and hardening pass?** Proposal: yes, for the fixes that the owner
-   approves; the M2 branches are rebased onto them as point 4 says.
+2. **You asked for the review and hardening pass before M2 code. This record writes M2 code on branches before that pass.
+   Is that acceptable, and should M2's first merges wait for the fixes you approve?** Proposal: yes to both; the M2 branches
+   are rebased onto those fixes as point 4 says. If the first answer is no, this record is withdrawn and the seven tasks wait
+   for the pass.
 ## The changed words
+Each new sentence replaces the old one; none is added beside it.
 **`CLAUDE.md` §2.**
+- The sentence on the active milestone. *Old:* "**M1 is the active milestone**: only the tasks of that list are worked, in
+  its order (`docs/spec/plan/27-roadmap.md`)." *New:* "**M1 is the active milestone**: only the tasks of that list are
+  worked, in its order (`docs/spec/plan/27-roadmap.md`), and beside them the seven tasks of M2's first part that ADR-0065
+  names, written and reviewed on branches; none of them merges to `main` before the owner's M1-97 and every gate of
+  ADR-0062 decision 3 point 2."
 - The sentence on Rust code. *Old:* "**Rust code is written only inside a task of the approved list of the active
   milestone, or of M3's list while M3 runs beside M2 (ADR-0062), in that list's order.**" *New:* "**Rust code is written
-  only inside a task of the approved list of the active milestone, or of M3's list while M3 runs beside M2 (ADR-0062), in
-  that list's order. While M1 closes, the seven tasks of M2's first part that ADR-0065 names may be written and reviewed
-  on branches; none merges to `main` before the owner's M1-97 and the gates of ADR-0062 for that part (ADR-0065).**"
+  only inside a task of the approved list of the active milestone, of the seven tasks of M2 that ADR-0065 names while M1
+  closes, or of M3's list while M3 runs beside M2 (ADR-0062), in that list's order.**"
 - The sentence on the freeze names this renewal (D-94).
-**27 §2, row M2, column Entry.** Added at its end: "; seven of its tasks may be written and reviewed on branches before,
-and merge only after M1 is done (ADR-0065)".
-**The M2 task list, its head.** One sentence after the status: "ADR-0065 lets M2-01, M2-02, M2-05, M2-06, M2-07, M2-17 and
-M2-23 be written and reviewed on branches before M1 is done, each after ADR-0064 is frozen; none merges before M1-97 and the
-gates above."
+**27 §2, row M2, column Entry.** *Old:* "M1 done; M1b done. Its first part, which holds no order path, starts on the results
+of M1b that ADR-0062 names". *New:* "M1 done; M1b done. Its first part, which holds no order path, starts on the results of
+M1b that ADR-0062 names; seven of its tasks may be written and reviewed on branches before M1 is done and before those
+results are in, and merge only after both (ADR-0065)".
+**The M2 task list, its head.** *Old:* "By ADR-0062 decision 3 point 2 no task of part 1 starts before M1 is done and the
+results of M1b that it names are in 31." *New:* "By ADR-0062 decision 3 point 2 no task of part 1 starts before M1 is done
+and the results of M1b that it names are in 31, except the seven that ADR-0065 names: M2-01, M2-02, M2-05, M2-06, M2-07,
+M2-17 and M2-23 may be written and reviewed on branches before, each after ADR-0064 is frozen, and none merges before
+M1-97 and every gate of that point."
+**The M2 task list, §1.** *Old:* "A bundle is an order of delivery, not a barrier: a free place takes the next package whose
+needs are merged and whose part is approved." *New:* "A bundle is an order of delivery, not a barrier: a free place takes
+the next package whose needs are merged and whose part is approved. For the seven tasks that ADR-0065 names, a need approved
+on its branch is enough to write on, M2-05 to M2-07 are written on M2-02 alone, and each merges only after its needs and the
+gates of ADR-0065 point 2."
 ## Verification
 The record is a document. `node scripts/check-spec.mjs` checks its form and its references. Its rule is kept when `main`
-holds no commit of an M2 task before the merge of M1-97, and each early branch names its task of the table above.
+holds no commit of an M2 task before the merge of M1-97 and before the cells, rows and records of point 2 are in, and each
+early branch names its task of the table above.
