@@ -8,7 +8,7 @@ use intellect_core::id::{EventId, IdempotencyKey, SeededIds};
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use runtime::player::Restart;
 use serde_json::{Value, json};
-use std::fs;
+use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,7 +92,12 @@ fn ends(install: &mut Install, ending: Ending, (run, trade_id): (DataDir, Value)
             a_commit_fails(install, &run, trade_id);
             // What the process leaves when it is killed at this moment.
             let left = content(run.path());
+            let lock = File::open(run.instance_lock()).unwrap();
             let _ = install.engine.shutdown();
+            // Nothing of a killed process runs on. The writer of the run, which has given up on
+            // its commit, ends after the shutdown, and it holds the lock of the run to its end.
+            until(|| lock.try_lock().is_ok());
+            drop(lock);
             for (file, bytes) in left {
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, bytes).unwrap();

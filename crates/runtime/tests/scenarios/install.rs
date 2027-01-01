@@ -225,6 +225,10 @@ impl Install {
     }
     /// The process ends, and the next one starts as its host starts it.
     pub fn follow(&mut self, restart: Restart) {
+        // The next process removes the folders of the runs, and Windows removes none in which a
+        // file is open. A process that has ended has none open.
+        let open = open_in_runs(self.folder.0.path());
+        assert!(open.is_empty(), "the process before has open: {open:?}");
         self.starts += 1;
         let next = begin(&self.folder, &self.store, &self.clock, self.starts, restart);
         drop(std::mem::replace(&mut self.engine, next));
@@ -441,6 +445,18 @@ fn run_name(data: &Path) -> String {
     let hash = PayloadHash::of(data.as_os_str().as_encoded_bytes());
     let hash = hash.as_bytes().iter().map(|byte| format!("{byte:02x}"));
     format!("intellect-run-{}", hash.collect::<String>())
+}
+/// The files in the folders of the runs on this data folder that this process has open. Linux tells
+/// it under `/proc/self/fd`; elsewhere none are found.
+fn open_in_runs(data: &Path) -> Vec<PathBuf> {
+    let Ok(open) = fs::read_dir("/proc/self/fd") else {
+        return Vec::new();
+    };
+    let name = run_name(data);
+    let files = open.filter_map(|entry| fs::read_link(entry.ok()?.path()).ok());
+    files
+        .filter(|file| file.to_string_lossy().contains(&name))
+        .collect()
 }
 fn begin(
     folder: &Folder,
