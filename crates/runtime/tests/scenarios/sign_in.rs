@@ -46,8 +46,10 @@ fn store_says(answer: &Value, (problem, next_step): (&str, &str)) {
     let evidence = json!({"problem": problem, "next_step": next_step});
     refused(answer, "SECRET_STORE_UNAVAILABLE", evidence);
 }
+/// No owner here leaves the set-up list, so it is due wherever the owner is there (ADR-0063).
 fn state(state: &str, earlier_install: bool) -> Value {
-    json!({"state": state, "earlier_install": earlier_install})
+    let setup_due = state == "PRESENT";
+    json!({"state": state, "earlier_install": earlier_install, "setup_due": setup_due})
 }
 /// Every recovery code that the engine gave.
 struct Codes(Vec<String>);
