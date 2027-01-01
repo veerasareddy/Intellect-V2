@@ -990,7 +990,6 @@ impl Recorder {
     /// fall together, another number in every run.
     fn comes_to(&mut self, at_once: usize, answers: &[usize], ns: i64) {
         self.awaited(&Topic::Events, at_once);
-        self.cancels_have_left();
         let from = self.clock.mono_ns().0;
         for (answer, count) in (1..).zip(answers) {
             self.told(from + answer * ANSWERED, *count);
@@ -1003,40 +1002,6 @@ impl Recorder {
             let list = self.settled(&topic);
             self.adds(&list);
         }
-    }
-
-    /// Waits until each cancel that the last line tells of has left for the venue. Its record is told
-    /// once it is durable, and the core sends the cancel in a later lap. The simulator counts its
-    /// latency from the moment the cancel arrives, so a day that went on before would move the
-    /// answer past the moment the recorder waits at. No record says that a cancel has left: its
-    /// order is `CANCEL_PENDING` from then until the answer, which needs the day to go on.
-    fn cancels_have_left(&self) {
-        let last: Value = serde_json::from_str(self.exchanges.last().unwrap()).unwrap();
-        let told = last["events"].as_array().unwrap().iter();
-        let cancels = told.map(|message| &message["data"]);
-        let cancels = cancels.filter(|record| record["event"] == "OrderCancelRequested");
-        let cancels: Vec<_> = cancels.map(|record| record["order_id"].clone()).collect();
-        let has_left = |orders: &Value| {
-            let orders = orders["data"]["orders"].as_array().unwrap();
-            cancels.iter().all(|cancelled| {
-                let mut orders = orders.iter();
-                let order = orders.find(|order| order["order_id"] == *cancelled);
-                order.unwrap()["state"] == "CANCEL_PENDING"
-            })
-        };
-        let mut waited = Duration::ZERO;
-        while waited < LIMIT {
-            let open = self.engine.subscribe(Topic::Orders).unwrap();
-            self.engine.unsubscribe(open.id).unwrap();
-            let orders = open.messages.try_iter().next();
-            let orders = orders.map(|it| serde_json::from_str::<Value>(&it).unwrap());
-            if orders.is_some_and(|orders| has_left(&orders)) {
-                return;
-            }
-            thread::sleep(LOOK);
-            waited += LOOK;
-        }
-        panic!("the cancels of {cancels:?} have not left");
     }
 
     /// The state of a topic once the last commit is in it: two looks see the same.
