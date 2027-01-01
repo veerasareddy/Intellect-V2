@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::definitions::tests::applied;
-use crate::engine::tests::{fail_the_journal, modes_of};
+use crate::engine::tests::{awaits_a_commit, fail_the_journal, modes_of};
 use intellect_core::enums::WealthPlan;
 use intellect_core::event::ModeChanged;
 use intellect_core::id::{CommandId, IdempotencyKey};
@@ -118,9 +118,27 @@ pub(crate) fn a_day_with_a_trade() -> &'static str {
     short_day(&TRADE)
 }
 
-/// What that day leaves, played with the ACTIVE strategies of this install.
+/// A second before the entry of that day fills.
+const BEFORE_THE_FILL: i64 = 239_000;
+/// What that day leaves, played with the ACTIVE strategies of this install. The commit of its fill
+/// waits 1.5 s, longer than the shipped `journal.hang_limit_ms`, as a slow disk can make it wait.
 pub(crate) fn with_a_trade(temp: &Temp) -> Vec<Record> {
-    played_on(temp, &own_day(&TRADE, END))
+    let (clock, day) = (clock(), own_day(&TRADE, END));
+    let engine = loaded_with(temp, &day, &clock);
+    goes_on(&engine, &clock, How::AtOnce, BEFORE_THE_FILL);
+    let run = run_of(temp);
+    let held = hold(&run).unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| goes_on(&engine, &clock, How::AtOnce, END - BEFORE_THE_FILL));
+        until(|| awaits_a_commit(&engine));
+        thread::sleep(Duration::from_millis(1_500));
+        drop(held);
+    });
+    stop_journal(&engine);
+    let records = RunResult::read(&run).unwrap().records.into_iter();
+    let records = until_then(records, END);
+    engine.shutdown().unwrap();
+    records
 }
 
 pub(super) fn unchanged(_: &mut Value) {}
