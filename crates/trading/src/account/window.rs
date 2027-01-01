@@ -13,11 +13,11 @@ use super::sell_bound::Bound;
 use super::shield::HandBack;
 use super::trade::Trades;
 use intellect_core::contract::{Deliverable, ExposureKey, OptionSeries};
-use intellect_core::id::{IdError, OrderId};
+use intellect_core::id::{IdError, OrderId, TradeId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::StrategyRef;
-use intellect_core::trading_types::{CancelCause, Management, OrderMark, StopExit};
-use std::collections::HashSet;
+use intellect_core::trading_types::{CancelCause, LadderState, Management, OrderMark, StopExit};
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(Clone))]
@@ -25,6 +25,9 @@ pub(super) struct Window {
     /// The contracts whose window has opened, each with the version of the configuration that says
     /// when. It stays open when the clock is set back.
     opened: HashSet<(ExposureKey, u64)>,
+    /// The trades whose exit has run while their window was open. One of them that has ended since
+    /// ended inside the window, and the window does not start it again (08 T-FSM-288).
+    ran_in_it: BTreeSet<TradeId>,
 }
 
 /// What the window asks about a position, or about one that an entry would open.
@@ -93,12 +96,21 @@ impl Window {
                     orders.no_longer_wanted(order_id, cause, turn);
                 }
             }
+            let state = ladder.running(trade_id).map(|exit| exit.state());
+            let has_ended_in_it =
+                self.ran_in_it.contains(&trade_id) && state == Some(LadderState::Ended);
             if is_sold {
-                let stop = StopExit::LiquidationWindow;
-                ladder.starts(trade_id, stop, None, orders, trades, turn);
-                decides = true;
+                if !has_ended_in_it {
+                    let stop = StopExit::LiquidationWindow;
+                    ladder.starts(trade_id, stop, None, orders, trades, turn);
+                    decides = true;
+                }
             } else if let Some(exit) = ladder.running(trade_id) {
                 exit.stands_on(StopExit::LiquidationWindow, false, None);
+            }
+            let state = ladder.running(trade_id).map(|exit| exit.state());
+            if has_opened && state.is_some_and(|state| state != LadderState::Ended) {
+                self.ran_in_it.insert(trade_id);
             }
         }
         Ok(decides)

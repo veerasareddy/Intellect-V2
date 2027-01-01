@@ -22,6 +22,7 @@ use crate::risk::intent::Entry;
 use intellect_core::definition::DefinitionVersion;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+mod ended;
 mod record;
 mod rows;
 mod stops;
