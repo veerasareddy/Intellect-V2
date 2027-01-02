@@ -1,4 +1,4 @@
-# ADR-0064 — What the first part of M2 needs: linking IBKR for prices, the second code, and the data rules
+# ADR-0065 — What the first part of M2 needs: linking IBKR for prices, the second code, and the data rules
 **Status:** Proposed, not frozen. Draft of 2026-12-31. It holds the three records A1, D and F1 on which the first part of
 the M2 task list rests (`docs/proposals/2026-12-31-m2-task-list.md` §7.2; ADR-0062 decision 3). It counts only when a model
 that did not write it has approved it and the owner has renewed the freeze with it. Until then the frozen specification
@@ -309,7 +309,7 @@ Only the owner can answer these. He answered questions 1 to 4 and question 6 in 
 | 21 §5 | The secret, how it is shown, and the clock tolerance (D points 2 and 3) |
 | 31 §2 | When a cell lapses (point 15) |
 | 17 §3 | `venue.disconnected` also names an account that does not match (point 3) |
-| 18, row `venue.{venue}.environment` | Bounds, IBKR: "paper or live; in M2 only paper, a draft with live fails (ADR-0064 A1 point 4b)" |
+| 18, row `venue.{venue}.environment` | Bounds, IBKR: "paper or live; in M2 only paper, a draft with live fails (ADR-0065 A1 point 4b)" |
 | `deny.toml` | Written by M2-01: BSD-3-Clause for `time-tz` alone |
 
 **REQ-UI-041, the changed sentences.** *Old:* "asking only what that broker needs (IBKR: a port choice that defaults to
@@ -319,7 +319,7 @@ requires)". *Old:* "The engine SHALL refuse a disconnect while a trade is open o
 with trades on record becoming live, and a route to a broker that is not connected, each in words." *New:* "The engine
 SHALL refuse a disconnect or a removal of a broker unless its account is flat and no route names it, a paper account with
 trades on record becoming live, and a route to a broker that is not connected, each in words; past a broker that cannot
-be reached the owner may confirm as 19 §2 says (ADR-0064)."
+be reached the owner may confirm as 19 §2 says (ADR-0065)."
 ## Verification
 The record is a document. `node scripts/check-spec.mjs` checks its form and its references. Each point is proven by the
 test that its task names in the task list (§6 there), once the record is frozen.
