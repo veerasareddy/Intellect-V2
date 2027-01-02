@@ -1,6 +1,7 @@
-# Measures how long a commit of the journal takes on the disks of the three CI systems (M0-53). It is
-# started by hand, and its results are committed under `testdata/perf/m0/`. A hosted disk is not the
-# disk of the machine that trades: that one is measured there, with the same command.
+# Measures how long a commit of the journal takes on the disks of the three CI systems (M0-53), and
+# how long the two hand-overs of 03 §1 take on the simulated broker (M1-63, T-PERF-001, T-PERF-002).
+# It is started by hand, and its results are committed under `testdata/perf/`. A hosted disk is not
+# the disk of the machine that trades: that one is measured there, with the same commands.
 name: measure
 on:
   workflow_dispatch:
@@ -28,4 +29,34 @@ jobs:
         with:
           name: measure-commit-${{ matrix.system }}
           path: ${{ runner.temp }}/measure-commit/results
+          if-no-files-found: error
+  hand-overs:
+    name: hand-overs (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, image: ubuntu-26.04 }
+          - { system: macos-arm64, image: macos-26 }
+          - { system: windows-x64, image: windows-2025 }
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The keychain of the engine reaches the Secret Service of Linux over D-Bus.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+      - run: rustup toolchain install
+      # One run took more than 90 minutes on linux-x64 and windows-x64; a job may take 360.
+      - shell: bash
+        timeout-minutes: 330
+        run: >
+          INTELLECT_MEASURE_FOLDER="$RUNNER_TEMP/measure-hand-overs"
+          cargo test --release --package runtime --features contract-suite,measure --test scenarios
+          measure -- --ignored --nocapture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-hand-overs-${{ matrix.system }}
+          path: ${{ runner.temp }}/measure-hand-overs
           if-no-files-found: error

@@ -419,6 +419,36 @@ mod tests {
         }
     }
 
+    /// T-A-007, 10 §1: each insert shares one key alone with the row.
+    #[test]
+    fn t_a_007_no_insert_replaces_a_journal_row_through_any_of_its_unique_keys() {
+        let temp = Temp::new("replace");
+        let db = write_connection(&temp.file()).unwrap();
+        add_journal_row(&db);
+        let before = rows(&db, "journal");
+        let replace = |key: &str| {
+            format!(
+                "INSERT OR REPLACE INTO journal VALUES ({key}, 1, 1, 5, 6, NULL, NULL, x'03', \
+                 x'04', 7)"
+            )
+        };
+        // The row has the seq 1, the event_id x'01' and the place 1 in the stream config.
+        for (key, values) in [
+            ("seq", "1, x'11', 'mode', 2"),
+            ("event_id", "2, x'01', 'mode', 2"),
+            ("stream and stream_seq", "2, x'11', 'config', 1"),
+        ] {
+            let message = refused(&db, &replace(values), []);
+            assert_eq!(message, "journal is append-only", "{key}");
+            assert_eq!(rows(&db, "journal"), before, "{key}");
+        }
+        // Without the setting of 10 §1 no trigger fires, and the row is gone.
+        db.pragma_update(None, "recursive_triggers", 0).unwrap();
+        let replaced = db.execute(&replace("2, x'01', 'mode', 2"), []).unwrap();
+        assert_eq!(replaced, 1);
+        assert_ne!(rows(&db, "journal"), before);
+    }
+
     /// Neither by an update nor by a delete, nor by an insert that replaces the row.
     #[test]
     fn t_stu_035_no_version_reference_or_plan_is_changed_and_no_definition_deleted() {

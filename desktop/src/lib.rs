@@ -17,6 +17,7 @@ mod download;
 mod lifecycle;
 mod restart;
 mod self_check;
+mod start_screen;
 
 pub use lifecycle::run;
 use tauri::{Config, Context, Runtime, Url};

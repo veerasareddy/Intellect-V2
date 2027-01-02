@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fs;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody};
@@ -808,14 +808,22 @@ fn t_apireq_010_studio_validate_shell() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Shell>()
 }
 
+/// A preview replays a whole session on the caller's thread, which in a debug build takes about
+/// 40 s of a 4-core runner beside the other tests. Two or three at once would share those cores
+/// and keep an answer past `LIMIT`, so the tests that preview run one after the other.
+fn one_replay_at_a_time(test: fn() -> Result<(), Failure>) -> Result<(), Failure> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    test()
+}
 #[test]
 fn t_apireq_010_studio_preview_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_106_studio_preview::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_106_studio_preview::<Shell>)
 }
 
 #[test]
 fn t_apireq_010_studio_apply_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_107_studio_apply::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_107_studio_apply::<Shell>)
 }
 
 #[test]
@@ -825,7 +833,7 @@ fn t_apireq_010_studio_pause_shell() -> Result<(), Failure> {
 
 #[test]
 fn t_apireq_010_studio_resume_shell() -> Result<(), Failure> {
-    contract_suite::studio::t_api_109_studio_resume::<Shell>()
+    one_replay_at_a_time(contract_suite::studio::t_api_109_studio_resume::<Shell>)
 }
 
 #[test]
@@ -1270,6 +1278,27 @@ fn a_call_without_an_answer_is_rejected_with_its_reason() {
     }
 }
 
+/// Quit where no engine runs ends the process at once, and the page still gets the reason (ADR-0044, R12).
+#[test]
+fn where_the_engine_did_not_start_a_shutdown_ends_the_app() {
+    let clock = Arc::new(ByHand::default());
+    let (bridge, ended) = (
+        Bridge::unavailable("why".to_owned(), clock),
+        Arc::new(AtomicU32::new(0)),
+    );
+    let count = Arc::clone(&ended);
+    bridge.ends_with(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let page = Page::new(bridge);
+    for (command, _) in commands() {
+        let before = ended.load(Ordering::SeqCst);
+        let body = json!({"request": good(command)});
+        assert_eq!(page.invoke(command, body), Err(START_FAILED.to_owned()));
+        let ends = u32::from(command == "system_shutdown");
+        assert_eq!(ended.load(Ordering::SeqCst) - before, ends, "{command}");
+    }
+}
 /// What tells a failed start from every other rejection, which is a text.
 const START_FAILED: &str = r#"{"start_failed":"why"}"#;
 

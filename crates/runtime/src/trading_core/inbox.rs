@@ -170,6 +170,9 @@ enum Pace {
     Works,
     /// The same, and it has done all that the moment gives.
     Rests,
+    /// It rested and has taken a request since. What that makes is stored and sent before the next
+    /// turn, so the day stands meanwhile (33 §5). A proposal still waits for its turn.
+    Owes,
 }
 
 #[derive(Default)]
@@ -484,7 +487,13 @@ impl Inbox {
     }
 
     pub fn request(&self) -> Option<Request> {
-        self.make_room(|places| places.requests.pop_front())
+        self.make_room(|places| {
+            let request = places.requests.pop_front()?;
+            if places.pace == Pace::Rests {
+                places.pace = Pace::Owes;
+            }
+            Some(request)
+        })
     }
 
     /// The next plan or proposal. `kept_by` names what no proposal may be judged before. Then the
@@ -497,7 +506,8 @@ impl Inbox {
                 }
             }
             // A proposal of a played day is judged in a turn, at the time of that turn.
-            let has_turn = places.pace != Pace::Rests && places.turn.is_none();
+            let is_at_rest = matches!(places.pace, Pace::Rests | Pace::Owes);
+            let has_turn = !is_at_rest && places.turn.is_none();
             let is_free = kept_by.is_none() && has_turn;
             let is_next = |one: &Planned| is_free || matches!(one, Planned::Plan(..));
             let next = places.planned.iter().position(is_next)?;
@@ -605,7 +615,7 @@ impl Inbox {
     }
 
     fn rested(&self) -> Result<MutexGuard<'_, Places>, Stopped> {
-        let works = |places: &mut Places| places.pace == Pace::Works;
+        let works = |places: &mut Places| matches!(places.pace, Pace::Works | Pace::Owes);
         let places = self.went.wait_while(self.lock(), works);
         let places = places.unwrap_or_else(PoisonError::into_inner);
         if places.has_ended {

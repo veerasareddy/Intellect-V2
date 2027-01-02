@@ -134,12 +134,18 @@ mod tests {
         try_send(engine, "config.apply", apply)
     }
 
-    /// It has no time any more once it is broken, so a request that needs one ends the core.
+    /// It has no time any more once it is broken, so a request that needs one ends the core. The
+    /// thread of the trades still has it: it reads the time on its own tick and logs each panic,
+    /// so how many lines it would add depends on the speed of the machine.
     struct Breaks(AtomicBool);
 
     impl Breaks {
         fn time(&self) -> i64 {
-            assert!(!self.0.load(Ordering::SeqCst), "no time");
+            let is_of_the_trades = thread::current().name() == Some("trades");
+            assert!(
+                is_of_the_trades || !self.0.load(Ordering::SeqCst),
+                "no time"
+            );
             NOW
         }
     }
@@ -377,6 +383,9 @@ mod tests {
         logged(&format!("{time}  {cut}\n{time}{started}"));
         clock.0.store(true, Ordering::SeqCst);
         change(&broken, 1, 15).unwrap_err();
+        // A slow machine takes this long to end the engine: the threads that read the time on
+        // their own tick of 100 ms read it in the meantime.
+        thread::sleep(Duration::from_millis(300));
         let error = broken.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
         logged(&format!(
