@@ -23,6 +23,7 @@ use intellect_core::definition::DefinitionVersion;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 mod ended;
+mod parallel;
 mod record;
 mod rows;
 mod stops;
@@ -118,6 +119,7 @@ struct Row {
 }
 
 /// What a search found.
+#[derive(Debug, PartialEq, Eq)]
 struct Found {
     states: usize,
     at_rest: usize,
@@ -680,8 +682,20 @@ fn short(text: String) -> String {
 }
 
 /// Every state that the row reaches, each once, judged; or as many as the record had when it was
-/// cut, or until `visit` has seen enough.
+/// cut, or until `visit` has seen enough. It takes as many threads as `parallel::threads` gives.
 fn search(row: &Row, visit: &mut dyn FnMut(&Run) -> bool) -> Found {
+    search_in(row, parallel::threads(), comes_to_rest, visit)
+}
+
+/// The search on `threads` threads, which judges each state at rest with `judge`. The threads go on
+/// from a chunk of the open states at once, each state alone; the states are visited, seen,
+/// numbered and counted in their order, as on one thread, so the search finds the same.
+fn search_in(
+    row: &Row,
+    threads: usize,
+    judge: fn(&Run),
+    visit: &mut dyn FnMut(&Run) -> bool,
+) -> Found {
     let start = Run::at_the_start(row);
     let mut seen = HashSet::from([start.key()]);
     let mut ways = vec![Way {
@@ -691,75 +705,52 @@ fn search(row: &Row, visit: &mut dyn FnMut(&Run) -> bool) -> Found {
     }];
     let mut open = VecDeque::from([0]);
     let mut at_rest = 0;
-    while let Some(number) = open.pop_front() {
-        let node = rebuilt(&start, &ways, number);
-        let mut trail = Trail {
-            ways: &ways,
-            number,
-            last: None,
-        };
-        if !visit(&node) {
-            return Found {
-                states: seen.len(),
-                at_rest,
-                is_complete: false,
-            };
-        }
-        let key = node.key();
-        // Whether time alone leads on from here.
-        let mut goes_on = false;
-        let mut found = Vec::new();
-        for what in &row.moves() {
-            let mut script = Script::with(node.allowed());
-            loop {
-                let planned = script.planned().to_vec();
-                let mut next = node.copy(seed(number, *what, &planned));
-                next.rng = Chooser::Script(script);
-                trail.last = Some((*what, planned.clone()));
-                next.makes(*what);
-                let Chooser::Script(mut tried) = next.rng.clone() else {
-                    unreachable!();
-                };
-                let choices = planned.into_boxed_slice();
-                let next_key = next.key();
-                goes_on |= *what == Move::Waits && next_key != key;
-                if !next.is_crowded() && seen.insert(next_key) {
-                    found.push(Way {
-                        before: number,
-                        what: *what,
-                        choices,
-                    });
-                }
-                if !tried.next_way() {
-                    break;
-                }
-                tried.again();
-                tried.allowed = node.allowed();
-                script = tried;
-            }
-        }
-        if node.is_still() && !goes_on {
-            trail.last = Some((Move::Waits, Vec::new()));
-            comes_to_rest(&node);
-            at_rest += 1;
-        }
-        drop(trail);
-        for way in found {
-            ways.push(way);
-            open.push_back(ways.len() - 1);
-        }
-        if number % 10_000 == 0 {
-            println!(
-                "{number} gone on from, {} found, {at_rest} at rest",
-                seen.len()
+    let mut starts = parallel::starts(&start, threads);
+    while !open.is_empty() {
+        let chunk = open.len().min(parallel::chunk(threads));
+        let chunk: Vec<usize> = open.drain(..chunk).collect();
+        let gone_on = parallel::goes_on(&mut starts, row, &ways, &chunk, judge);
+        for (number, gone_on) in chunk.into_iter().zip(gone_on) {
+            // No thread went on from it, or a judgement broke there: here it is gone on from as on
+            // one thread.
+            let (node, step) = gone_on.map_or_else(
+                || (rebuilt(&start, &ways, number), None),
+                |(node, step)| (node, Some(step)),
             );
-        }
-        if row.cut.is_some_and(|cut| seen.len() >= cut) {
-            return Found {
-                states: seen.len(),
-                at_rest,
-                is_complete: false,
+            let trail = Trail {
+                ways: &ways,
+                number,
+                last: None,
             };
+            if !visit(&node) {
+                return Found {
+                    states: seen.len(),
+                    at_rest,
+                    is_complete: false,
+                };
+            }
+            drop(trail);
+            let step = step.unwrap_or_else(|| goes_on_from(row, &ways, number, &node, judge));
+            at_rest += usize::from(step.rests);
+            for (next_key, way) in step.next {
+                if seen.insert(next_key) {
+                    ways.push(way);
+                    open.push_back(ways.len() - 1);
+                }
+            }
+            if number % 10_000 == 0 {
+                println!(
+                    "{number} gone on from, {} found, {at_rest} at rest",
+                    seen.len()
+                );
+            }
+            if row.cut.is_some_and(|cut| seen.len() >= cut) {
+                return Found {
+                    states: seen.len(),
+                    at_rest,
+                    is_complete: false,
+                };
+            }
         }
     }
     Found {
@@ -767,6 +758,63 @@ fn search(row: &Row, visit: &mut dyn FnMut(&Run) -> bool) -> Found {
         at_rest,
         is_complete: true,
     }
+}
+
+/// Where one state leads: each next state that is not crowded, by its key and with its way there;
+/// and whether the state came to rest.
+struct Step {
+    next: Vec<(u64, Way)>,
+    rests: bool,
+}
+
+/// Goes on from the state with this number in each way of each move, and judges it with `judge`
+/// where it comes to rest.
+fn goes_on_from(row: &Row, ways: &[Way], number: usize, node: &Run, judge: fn(&Run)) -> Step {
+    let mut trail = Trail {
+        ways,
+        number,
+        last: None,
+    };
+    let key = node.key();
+    // Whether time alone leads on from here.
+    let mut goes_on = false;
+    let mut found = Vec::new();
+    for what in &row.moves() {
+        let mut script = Script::with(node.allowed());
+        loop {
+            let planned = script.planned().to_vec();
+            let mut next = node.copy(seed(number, *what, &planned));
+            next.rng = Chooser::Script(script);
+            trail.last = Some((*what, planned.clone()));
+            next.makes(*what);
+            let Chooser::Script(mut tried) = next.rng.clone() else {
+                unreachable!();
+            };
+            let choices = planned.into_boxed_slice();
+            let next_key = next.key();
+            goes_on |= *what == Move::Waits && next_key != key;
+            if !next.is_crowded() {
+                let way = Way {
+                    before: number,
+                    what: *what,
+                    choices,
+                };
+                found.push((next_key, way));
+            }
+            if !tried.next_way() {
+                break;
+            }
+            tried.again();
+            tried.allowed = node.allowed();
+            script = tried;
+        }
+    }
+    let rests = node.is_still() && !goes_on;
+    if rests {
+        trail.last = Some((Move::Waits, Vec::new()));
+        judge(node);
+    }
+    Step { next: found, rests }
 }
 
 /// The seed of the ids of a copy: the same on every way to the same copy.
@@ -814,7 +862,7 @@ struct Trail<'a> {
 
 impl Drop for Trail<'_> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        if std::thread::panicking() && !parallel::is_quiet() {
             let mut steps = Vec::from_iter(self.last.take());
             let mut at = self.number;
             while at != 0 {
