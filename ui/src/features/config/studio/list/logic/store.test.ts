@@ -42,6 +42,9 @@ function engine() {
     rename: (id, name) => command('rename', id, name), pause: (id, version) => command('pause', id, version),
     resume: (id, version) => command('resume', id, version), archive: (id) => command('archive', id),
     restore: (id, password) => command('restore', id, password),
+    catalogue: () => command('catalogue'), saveDraft: (draft) => command('save', draft.id, draft.base_version),
+    validate: (id, draft) => command('validate', id, draft), preview: (id) => command('preview', id),
+    apply: (id, hash, base) => command('apply', id, hash, base),
     watch: (listener) => { tell = listener; watching += 1; return () => { watching -= 1; return Promise.resolve() } },
   }
   const turn = () => vi.advanceTimersByTimeAsync(0)

@@ -211,7 +211,8 @@ mod tests {
                 number: 2,
                 // Every setting of the build, so that the next start writes no version.
                 body: concat!(
-                    r#"{"backups.keep":20,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
+                    r#"{"backups.keep":20,"expiry.liquidation_offset_min":15,"#,
+                    r#""journal.hang_limit_ms":1000,"ladder.reprices":3,"#,
                     r#""ladder.rung_interval_ms":1000,"#,
                     r#""ladder.ticks_below_bid":2,"manual.preflight_token_ttl_s":10,"#,
                     r#""market.feed_down_s":60,"#,
@@ -237,7 +238,7 @@ mod tests {
                     r#""shield.rapid.extension_loss_pct":"0.06","shield.rapid.hard_stop_pct":"0.20","#,
                     r#""shield.rapid.max_hold_action":"market_sell","#,
                     r#""shield.rapid.max_hold_custom_pct":"0.00","shield.rapid.max_hold_minutes":10,"#,
-                    r#""shield.rapid.soft_stop_enabled":true,"#,
+                    r#""shield.rapid.soft_stop_enabled":false,"#,
                     r#""shield.rapid.soft_stop_modify_pct":"0.20","shield.rapid.soft_stop_pct":"0.25","#,
                     r#""shield.rapid.stale_sell_enabled":false,"#,
                     r#""shield.rapid.stale_sell_gap_pct":"0.20","#,
@@ -247,6 +248,7 @@ mod tests {
                     r#""shield.rapid.time_stop_trail_pct":"0.03","#,
                     r#""sim.latency_ms":250,"sim.slippage_ticks":1,"#,
                     r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
+                    r#""trade.cancel_entry_remainder_on_flat":true,"#,
                     r#""venue.ibkr.account_summary_max_age_s":200,"#,
                     r#""venue.tastytrade.account_summary_max_age_s":30}"#,
                 )
@@ -508,7 +510,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f{"backups.keep":1"#;
+            br#"16515bbf165cd23ed999b12f323eb0a57a3be46ce7a31a76a2d15cd796a581e0{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

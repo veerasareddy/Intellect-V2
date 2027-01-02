@@ -46,6 +46,18 @@ fn until_it_rests(run: &mut Harness, entry: OrderId, at: &str, qty: i64, limit: 
     panic!("{} with {:?}", run.exit(entry), run.resting(Side::Sell));
 }
 
+/// The same while the feed shows the bid at every tick, as a live one does: a rung is priced only
+/// from a bid of now (REQ-MD-015, ADR-0060).
+fn until_it_rests_beside(run: &mut Harness, entry: OrderId, bid: &str, limit: &str) {
+    for _ in 0..100 {
+        if run.exit(entry) == "RUNG0" && run.resting(Side::Sell) == one(10, limit) {
+            return;
+        }
+        run.bids(bid);
+        run.wait(TICK);
+    }
+    panic!("{} with {:?}", run.exit(entry), run.resting(Side::Sell));
+}
 /// The end of every one of these runs: the market order sells what is left, and nothing works any
 /// more.
 fn sells_at_the_market(run: &mut Harness, entry: OrderId, qty: i64) {
@@ -200,7 +212,7 @@ fn scenario_90_the_exit_waits_for_a_change_without_an_answer() {
     assert!(matches!(run.state(target), Some(OrderState::Unknown(_))));
     run.stops(entry);
     assert_eq!(run.exit(entry), HELD);
-    until_it_rests(&mut run, entry, "RUNG0", 10, "2.40");
+    until_it_rests_beside(&mut run, entry, "2.50", "2.40");
     assert_eq!(run.state(target), Some(OrderState::Cancelled));
     sells_at_the_market(&mut run, entry, 10);
 }
@@ -214,8 +226,9 @@ fn scenario_90_the_exit_waits_for_a_rung_that_nobody_knows() {
     until_it_rests(&mut run, entry, "RUNG0", 10, "2.40");
     let rung = run.newest(Side::Sell);
     loses_a_change(&mut run);
-    run.bids("2.40");
+    // The feed stays live, so each step has a bid of now (REQ-MD-015): only the rung holds it up.
     while run.exit(entry) != "HELD MKT MARKET_SELL_REFUSED_LIVE_SELL" {
+        run.bids("2.40");
         assert_ne!(run.exit(entry), "MKT");
         run.wait(TICK);
     }

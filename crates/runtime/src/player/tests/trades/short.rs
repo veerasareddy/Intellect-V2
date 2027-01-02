@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::definitions::tests::applied;
-use crate::engine::tests::{fail_the_journal, modes_of};
+use crate::engine::tests::{awaits_a_commit, fail_the_journal, modes_of};
 use intellect_core::enums::WealthPlan;
 use intellect_core::event::ModeChanged;
 use intellect_core::id::{CommandId, IdempotencyKey};
@@ -14,14 +14,14 @@ const PUT: &str = "spx_oss_put_2m";
 const OWN: &str = "spx_oss_2m";
 
 /// It fires at 09:32:00, its entry fills at 09:33:00 and its target at 09:35:00.
-const TRADE: [(i64, &str, &str); 4] = [
+pub(super) const TRADE: [(i64, &str, &str); 4] = [
     (0, "3.00", "3.20"),
     (60, "3.50", "3.70"),
     (240, "3.30", "3.40"),
     (360, "4.40", "4.60"),
 ];
 /// The seconds of a minute more, so that all of it is over.
-const END: i64 = 420_000;
+pub(super) const END: i64 = 420_000;
 
 /// The two days before fall slowly, so the first bar of this day crosses the averages upwards.
 /// `quotes` are seconds after 09:29:00 with the bid and the ask of 6000C.
@@ -29,11 +29,12 @@ fn short_day(quotes: &[(i64, &str, &str)]) -> &'static str {
     day(&lines_from((9, 29), quotes))
 }
 
-/// The lines of such a day that begins at this hour and minute.
+/// The lines of such a day that begins at this hour and minute. Its chain has the one option with
+/// its whole history, so the gate of the history lets its entries through (REQ-MD-022).
 fn lines_from((hour, minute): (i64, i64), quotes: &[(i64, &str, &str)]) -> String {
     let begin = format!("{hour:02}:{minute:02}");
     let mut lines = format!(
-        "@{begin}\n00 connected\n00 chain 6000C 6000P\n00 SPX 5990\n00 VIX 16\n\
+        "@{begin}\n00 connected\n00 chain 6000C\n00 SPX 5990\n00 VIX 16\n\
          00 6000C greeks 0.3000 0.01000 -4.00 0.5000 0.1600"
     );
     for (time_frame, all) in [("2m", 195), ("5m", 78), ("15m", 26)] {
@@ -67,7 +68,7 @@ fn lines_from((hour, minute): (i64, i64), quotes: &[(i64, &str, &str)]) -> Strin
 }
 
 /// An owner whose only ACTIVE strategy is this one after `change`, with these settings.
-fn owner(name: &str, settings: &Value, change: impl Fn(&mut Value)) -> Temp {
+pub(super) fn owner(name: &str, settings: &Value, change: impl Fn(&mut Value)) -> Temp {
     let temp = Temp::new(&format!("short-{name}"));
     let engine = normal(&temp);
     let does = |n, operation, body| {
@@ -103,7 +104,7 @@ fn owner(name: &str, settings: &Value, change: impl Fn(&mut Value)) -> Temp {
     temp
 }
 
-fn own_day(quotes: &[(i64, &str, &str)], until: i64) -> Day {
+pub(super) fn own_day(quotes: &[(i64, &str, &str)], until: i64) -> Day {
     Day {
         text: short_day(quotes),
         runs: PlayedWith::Own,
@@ -117,12 +118,30 @@ pub(crate) fn a_day_with_a_trade() -> &'static str {
     short_day(&TRADE)
 }
 
-/// What that day leaves, played with the ACTIVE strategies of this install.
+/// A second before the entry of that day fills.
+const BEFORE_THE_FILL: i64 = 239_000;
+/// What that day leaves, played with the ACTIVE strategies of this install. The commit of its fill
+/// waits 1.5 s, longer than the shipped `journal.hang_limit_ms`, as a slow disk can make it wait.
 pub(crate) fn with_a_trade(temp: &Temp) -> Vec<Record> {
-    played_on(temp, &own_day(&TRADE, END))
+    let (clock, day) = (clock(), own_day(&TRADE, END));
+    let engine = loaded_with(temp, &day, &clock);
+    goes_on(&engine, &clock, How::AtOnce, BEFORE_THE_FILL);
+    let run = run_of(temp);
+    let held = hold(&run).unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| goes_on(&engine, &clock, How::AtOnce, END - BEFORE_THE_FILL));
+        until(|| awaits_a_commit(&engine));
+        thread::sleep(Duration::from_millis(1_500));
+        drop(held);
+    });
+    stop_journal(&engine);
+    let records = RunResult::read(&run).unwrap().records.into_iter();
+    let records = until_then(records, END);
+    engine.shutdown().unwrap();
+    records
 }
 
-fn unchanged(_: &mut Value) {}
+pub(super) fn unchanged(_: &mut Value) {}
 
 /// T-ALR-003 and AT-11, as far as no provider is needed: the alerts sleep from before the entry
 /// until after the exit. The day trades as it always does, and the inbox of the run has all of it

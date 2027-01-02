@@ -245,7 +245,8 @@ impl Core {
         let gate = match &held.leaves {
             Leaves::Exit => None,
             Leaves::Entry(terms) => {
-                let gate = match modes.gate(held.action(terms.as_deref())) {
+                let on = terms.as_deref().map(|terms| &terms.contract);
+                let gate = match modes.gate(held.action(terms.as_deref()), on) {
                     Ok(gate) => gate,
                     Err(reason) => return Ok(Err(reason)),
                 };

@@ -5,14 +5,18 @@ import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import { dashboardAfterTheDay, playedDay } from '../playedDay'
+import { held, order, position } from '../../src/shared/positions/testData'
+import { chain, ticket } from '../manualPage'
+import { CALL_5990, openTicket } from '../manualTicket'
 import { BUSY, openPositions } from '../positionsPage'
 import type { test } from '../replay/engine'
+import { buildTheScanner, make, upToThePreview } from '../studioBuilderPage'
 import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
 
 type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
-const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false, setup_due: false } }, events: [] })
 const create = {
   line: { op: 'owner.create', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x', password_again: 'x' } } },
   answer: { command_id: 'x', recovery_code: 'K7MQ2XPTVB4HNC9RJ3FWD6YZ' },
@@ -138,6 +142,16 @@ export const PAGES: readonly Moved[] = [
     },
   },
   {
+    name: 'set-up-list',
+    open: async (page, engine) => {
+      await engine.play('setup-list-ticked')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await expect(page.getByRole('region', { name: 'Set up Intellect' })).toBeVisible()
+    },
+  },
+  {
     name: 'options',
     open: async (page, engine) => {
       await engine.play('sample-day-afternoon')
@@ -157,6 +171,25 @@ export const PAGES: readonly Moved[] = [
     open: async (page, engine) => {
       await openPositions(page, engine, BUSY)
       await expect(page.getByRole('region', { name: 'Working orders' })).toContainText('no position yet')
+    },
+  },
+  {
+    // The whole page with a checked ticket, a position and its sell order. TEST MESSAGES for the ticket
+    // and the strip; the chain and the chart are the engine's recording.
+    name: 'manual',
+    // The approved small grey (CR-159): the word "Spreads" of the line at the foot, and the line
+    // under the bid on its green tint.
+    faint: [['#64748b', '#0c1423']],
+    faintAtSomeSizes: [['#64748b', '#0c1e24']],
+    pictured: (page) => page.getByRole('heading', { name: 'Manual Orders' }),
+    open: async (page, engine) => {
+      await openTicket(page, engine, { positions: held([position()]), orders: [order()] })
+      await chain(page).getByRole('button', { name: CALL_5990 }).click()
+      await ticket(page).getByRole('button', { name: '25%' }).click()
+      await expect(ticket(page).locator('button[data-tone]')).toHaveText(/^BUY 1 SPX 5990 Call/)
+      await expect(page.getByRole('table', { name: 'Working orders on SPX' })).toBeVisible()
+      // The click on "25%" scrolls the ticket's fields; the picture shows them from the top, under the ticket's name.
+      await ticket(page).evaluate((panel) => { for (const one of panel.querySelectorAll('*')) one.scrollTop = 0 })
     },
   },
   {
@@ -186,5 +219,21 @@ export const PAGES: readonly Moved[] = [
       await signInToStudio(page)
       await expect(page.getByRole('list', { name: 'Scanners' }).getByRole('listitem')).toHaveCount(2)
     },
+  },
+  {
+    // A blank scanner built in the builder, saved, checked and previewed (M1-83). The builder has no
+    // faint text of its own: these are the approved greys (CR-159) of the section list, of the id
+    // beside the name and of the history's line, as on config-studio.
+    name: 'config-studio-builder',
+    faint: [['#64748b', '#0b1424']],
+    faintAtSomeSizes: [['#64748b', '#1e2328']],
+    open: async (page, engine) => {
+      await engine.play('studio-builder')
+      await signInToStudio(page)
+      const scanner = await make(page, 'scanner', 'My scanner')
+      await buildTheScanner(scanner)
+      await upToThePreview(scanner, 'sc_4ngb76ey 22')
+    },
+    pictured: (page) => page.getByRole('region', { name: 'Preview result' }),
   },
 ]

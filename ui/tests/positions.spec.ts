@@ -1,7 +1,7 @@
 // The Positions page in a browser (REQ-UI-048, T-UI-026): `openRecorded` plays what the engine
 // answered in a played day, `openPositions` TEST MESSAGES for what such a day never brings.
 import { expect, type Page } from '@playwright/test'
-import { held, order, position, totals, waiting } from '../src/features/positions/testData'
+import { held, order, position, totals, waiting } from '../src/shared/positions/testData'
 import { BUSY, command, ENTRY, openPositions, openRecorded } from './positionsPage'
 import { test } from './replay/engine'
 
@@ -99,6 +99,14 @@ test('Close all asks once for those that wait and sells them only with the tick'
   await expect(page.getByText('Not sold: #T-A: The broker has not said what is held.')).toBeVisible()
 })
 
+// 19 §4 (ADR-0060): Cancel all names each order it could not cancel, with the refusal of that order.
+test('Cancel all names the order that it could not cancel and why', async ({ page, engine }) => {
+  const left = { command_id: 'recorded-id', left_out: [{ order_id: 'o-1', reason_code: 'R', message: 'The broker has not answered the order yet' }] }
+  await openPositions(page, engine, ONE, [command('orders.cancel_all', {}, left)])
+  await panel(page).getByRole('button', { name: /Cancel all/ }).click()
+  await dialog(page, /Cancel every working order\?/).getByRole('button', { name: 'Cancel all orders' }).click()
+  await expect(page.getByText('Not cancelled: #o-1: The broker has not answered the order yet.')).toBeVisible()
+})
 test('after a lost answer the page says so, asks what stands and sends nothing again', async ({ page, engine }) => {
   const replay = await openPositions(page, engine, ONE)
   await row(page, 'T-A').getByRole('button', { name: 'Sell' }).click()
@@ -139,7 +147,7 @@ test('a refusal stays, naming its trade, when another sale is accepted, until it
 test('an entry without a position is cancelled, and the refusal of its change is shown', async ({ page, engine }) => {
   const { manual } = await openRecorded(page, engine, 'positions-entry')
   const entry = panel(page).getByRole('row').filter({ hasText: `#${manual}` })
-  await expect(entry).toContainText('no position yet')
+  await expect(entry).toContainText('no position yet · placed by you')
   await entry.getByRole('button', { name: 'Modify' }).click()
   const form = dialog(page, /Change order on/)
   await form.getByLabel('New limit price').fill('4.40')
@@ -161,6 +169,13 @@ test('an entry without a position can be changed', async ({ page, engine }) => {
   await expect(page.getByText(ACCEPTED)).toBeVisible()
 })
 
+// 19 §4 and 16 §7 (ADR-0060): the order says who placed it, so an automated entry is known before it holds anything.
+test('an automated entry without a position says so, and its change offers no larger size or price', async ({ page, engine }) => {
+  await openPositions(page, engine, { positions: held([]), orders: [{ ...ENTRY, origin: 'STRATEGY' }] })
+  await expect(panel(page).getByRole('row').filter({ hasText: '#T-N' })).toContainText('no position yet · placed by Intellect')
+  await panel(page).getByRole('button', { name: 'Modify' }).click()
+  await expect(dialog(page, /Change order on #T-N/)).toContainText('The engine sized this entry.')
+})
 test('taking over and handing back are each confirmed, and a limit exit is sent only with a good price', async ({ page, engine }) => {
   const { strategy } = await openRecorded(page, engine, 'positions-manage')
   const who = page.getByRole('combobox', { name: `Management of ${strategy}` })

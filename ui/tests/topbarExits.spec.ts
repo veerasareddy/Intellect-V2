@@ -3,7 +3,7 @@
 // The exchanges written here are TEST MESSAGES.
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { held, order, position } from '../src/features/positions/testData'
+import { held, order, position } from '../src/shared/positions/testData'
 import { test } from './replay/engine'
 import { followed, NORMAL, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
@@ -12,7 +12,7 @@ const command = (op: string, body: object, answer: object) =>
   ({ line: { op, request: { command_id: 'recorded-id', idempotency_key: 'recorded-key', body } }, answer, events: [] })
 const starting = [
   { line: { op: 'system.version', request: {} }, answer: { build_version: 'x', build_commit: 'x', contract_version: CONTRACT_VERSION }, events: [] },
-  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] },
+  { line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }, events: [] },
   command('session.login', { password: 'not stored' }, { command_id: 'recorded-id' }),
 ]
 

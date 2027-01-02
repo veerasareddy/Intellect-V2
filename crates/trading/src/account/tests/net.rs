@@ -170,6 +170,23 @@ fn req_prt_013_a_protective_sell_covers_what_is_left_of_it() {
     assert_eq!(bare(&lost), 0);
 }
 
+/// A sell in CREATED covers what it covers after its release, for at most `journal.hang_limit_ms`
+/// from its record on. A clock of the wall that was set back since then gives it nothing.
+#[test]
+fn req_prt_013_a_sell_in_created_covers_for_at_most_the_limit_of_a_hung_write() {
+    let mut trade = Guarded::obligated();
+    assert_eq!(trade.desk.account.net.uncovered(), [4]);
+    trade.desk.hang_limit = SECOND;
+    let mut set_back = trade.copy();
+    trade.desk.goes_by(SECOND - TICK);
+    assert_eq!(trade.order(2).state(), OrderState::Created);
+    assert!(trade.desk.account.net.uncovered().is_empty());
+    trade.desk.goes_by(TICK);
+    assert_eq!(trade.desk.account.net.uncovered(), [4]);
+    set_back.desk.set_by = -SECOND;
+    set_back.desk.goes_by(TICK);
+    assert_eq!(set_back.desk.account.net.uncovered(), [4]);
+}
 /// One that works after its end is on its way out, and one that the engine only found at the broker
 /// is for no trade of it.
 #[test]

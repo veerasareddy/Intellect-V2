@@ -39,6 +39,11 @@ export function profitText(of: Pick<StatsSummary, 'profit_factor' | 'avg_win' | 
 const VENUES: Readonly<Record<Venue['id'], string>> = { ibkr: 'IBKR', tastytrade: 'Tastytrade', sim: 'Simulator' }
 /** Whether a broker is connected. The simulator is inside Intellect and never makes "Broker Connected" (ADR-0060 point 2). */
 export const brokerConnected = (venues: readonly Venue[]): boolean => venues.some((v) => v.id !== 'sim' && v.state === 'READY')
+/**
+ * Whether no broker is linked: the engine gives a broker that is not linked no state, and the simulator
+ * is no broker (28 F1a, ADR-0060). It is a fact, never a fault.
+ */
+export const noBrokerLinked = (venues: readonly Venue[]): boolean => venues.every((v) => v.id === 'sim' || v.state === null)
 export const venueName = (venue: Venue['id']): string => VENUES[venue]
 /** The option in words; a trade from outside has only its own. */
 export function contractText({ contract, other_contract: other }: Trade): string {

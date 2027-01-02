@@ -39,7 +39,7 @@ function Row({ d, shared, state, locked, focusOn, onOpen, onToggle, onClose }: {
         {more === '' ? null : <small className={styles.note}>{more}</small>}
         {d.problem === null ? null : <small className={styles.problem}>{d.problem.message}</small>}
       </button>
-      {draftWaits(d) ? <span className={styles.edited} title="A draft waits beside it. It cannot be applied yet.">Edited draft</span> : null}
+      {draftWaits(d) ? <span className={styles.edited} title="A draft waits beside it. What is applied runs until the draft is applied.">Edited draft</span> : null}
       <State state={d.state} />
       <span className={styles.edit} aria-hidden="true">Edit ›</span>
       <ResultLine result={state.results.get(d.id)} waiting={state.busy.has(d.id)} onClose={() => { onClose(d.id) }} />

@@ -22,7 +22,7 @@ export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, alerts_
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
-export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
+export type OwnerStatus = { state: OwnerState, earlier_install: boolean, setup_due: boolean, };
 
 export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
 
@@ -460,7 +460,7 @@ export type OffPlatformResolved = { order_id: string, reauth: Reauth | null, ack
 
 export type Orders = { orders: Array<Order>, };
 
-export type Order = { order_id: string, trade_id: string, contract: OptionContract, route: OrderRoute, side: "BUY" | "SELL", qty: string, filled_qty: string, limit_px: string | null, avg_px: string | null, created: string, state: OrderState, venue_status: string | null, worst_case: Amount | null, not_sent: ShownReason | null, reject: Reject | null, quote: ContractQuote, entry_px: string | null, over_entry_pct: string | null, } & ({ "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "UNKNOWN" });
+export type Order = { order_id: string, trade_id: string, contract: OptionContract, route: OrderRoute, origin: "STRATEGY" | "MANUAL" | "EXTERNAL", side: "BUY" | "SELL", qty: string, filled_qty: string, limit_px: string | null, avg_px: string | null, created: string, state: OrderState, venue_status: string | null, worst_case: Amount | null, not_sent: ShownReason | null, reject: Reject | null, quote: ContractQuote, entry_px: string | null, over_entry_pct: string | null, } & ({ "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "UNKNOWN" });
 
 export type OrderPurpose = { "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "UNKNOWN" };
 
@@ -635,6 +635,10 @@ export type TradeStudy = { trade: Trade, vog: "GO" | "NO_GO" | "INSUFFICIENT_DAT
 export type StudyFill = { at: string, side: "BUY" | "SELL", qty: string, px: string, instrument_px: string | null, };
 
 export type StudyCharts = { instrument: ChartBars, option: ChartBars, };
+
+export type AllCancelled = { left_out: Array<LeftOutOrder>, command_id: string, };
+
+export type LeftOutOrder = { order_id: string, reason_code: string, message: string, };
 
 export type Mode = { environment: "paper" | "live", dry_run: PerEnvironment<boolean>, manual_route: PerEnvironment<"ACCOUNT" | "SIM">, kill_switch: boolean, automated_book: "LIVE" | "PAPER" | "DRY", };
 

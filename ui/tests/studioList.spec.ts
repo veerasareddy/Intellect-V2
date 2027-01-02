@@ -279,13 +279,15 @@ test.describe('switching', () => {
 })
 
 test.describe('one definition', () => {
-  test('pauses from inside, shows the history, and says that the editor is not there yet', async ({ page, engine }) => {
+  test('pauses from inside, shows the history, and opens the builder only when asked', async ({ page, engine }) => {
     const row = rowNamed(PAUSED, 'spx_oss_2m')
     await engine.play({ exchanges: [...start(RUNNING), RECORDED_STRATEGY, PAUSE, list(PAUSED), detail(row)] })
     await signInToStudio(page)
     await tab(page, /Strategies/).click()
     await open(page, BOTH)
-    await expect(article(page)).toContainText('The editor is not ready in this version. A draft cannot be applied yet.')
+    // Until it is opened the page reads neither the catalogue nor the draft for it.
+    await expect(article(page).getByRole('button', { name: 'Edit the rules' })).toHaveAttribute('aria-expanded', 'false')
+    await expect(article(page).getByRole('region', { name: 'Builder' })).toHaveCount(0)
     await expect(article(page).getByRole('heading', { name: BOTH })).toBeFocused()
     await expect(article(page)).toContainText('Runs with simulated orders only. Live use needs your approval of this version.')
     // A strategy that is on shows no number of trades, which nothing would keep true.
@@ -388,11 +390,11 @@ test.describe('one definition', () => {
 
   test('duplicates, opens the copy, and offers no duplicate of an archived one', async ({ page, engine }) => {
     const all = (at(DRAFTS, 'studio.definitions', {}, 1).answer as { definitions: DefinitionRow[] }).definitions
-    const rows = all.filter((r) => r.id !== 'sc_mnsyvv8j')
+    const rows = all.filter((r) => r.id !== 'sc_m0nzdqak')
     const copy = at(DRAFTS, 'studio.duplicate', SCANNER)
     const made = newRow(copy, { sentence: 'calls on SPX' })
     // TEST MESSAGE: an archived one beside them (the recording's own has the id of the copy).
-    const archived: DefinitionRow = { ...rowNamed(all, 'sc_mnsyvv8j'), id: 'sc_archived', name: 'SPX calls, slower' }
+    const archived: DefinitionRow = { ...rowNamed(all, 'sc_m0nzdqak'), id: 'sc_archived', name: 'SPX calls, slower' }
     await engine.play({ exchanges: [...start([...rows, archived]), detail(rowNamed(rows, 'spx_oss_call_2m')), copy, list([...rows, archived, made]), detail(rowNamed(rows, 'spx_oss_call_2m')), detail(made), detail(archived)] })
     await signInToStudio(page)
     await open(page, CALLS)
@@ -720,5 +722,5 @@ test('keeps the examples in a browser without the app',async ({ page }) => {
   await page.goto('/#config?section=studio')
   await expect(studio(page).getByRole('list', { name: 'Scanners' }).getByRole('listitem')).toHaveCount(4)
   await expect(page.getByText('SIMULATED DATA')).toBeVisible()
-  await expect(studio(page)).not.toContainText('The editor is not ready in this version')
+  await expect(studio(page)).not.toContainText('Edit the rules')
 })

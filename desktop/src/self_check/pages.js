@@ -11,6 +11,7 @@
     create: ['button', 'Create Password'],
     written: ['button', 'I have written it down'],
     sign_in: ['button', 'Sign In'],
+    dashboard: ['button', 'Go to the Dashboard'],
     config: ['nav[aria-label="Pages"] button', 'Config'],
     section: ['nav[aria-label="Settings sections"] button', 'Updates & Backups'],
     options: ['nav[aria-label="Pages"] button', 'Options'],

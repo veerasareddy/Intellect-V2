@@ -10,6 +10,7 @@
 //! (`player`).
 
 mod opening;
+mod owner_status;
 mod preview;
 mod settings;
 mod start;
@@ -43,8 +44,8 @@ use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_req
 use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
 use api::ops::player::is_served_while_played;
 use api::ops::system::{
-    DataState, OwnerState, OwnerStatus, PlayedSession, SystemStatus, SystemStatusRequest,
-    SystemVersion, SystemVersionRequest,
+    DataState, OwnerStatus, PlayedSession, SystemStatus, SystemStatusRequest, SystemVersion,
+    SystemVersionRequest,
 };
 use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
@@ -246,7 +247,7 @@ impl Engine {
                 return written(&self.owner.new_recovery_code(command)?);
             }
             Some("owner.finish_setup") => {
-                return written(&self.modes.finish_setup(CommandEnvelope::read(request)?)?);
+                return written(&self.finish_setup(CommandEnvelope::read(request)?)?);
             }
             Some("config.schema") => {
                 let NoFields {} = read_request(request)?;
@@ -1553,7 +1554,8 @@ pub(crate) struct Core {
     clock: Arc<dyn Clock>,
     ids: SharedIds,
     registry: Arc<Registry>,
-    /// What a locked app may show of the owner.
+    /// What a locked app may show of the owner. Its `setup_due` is false once an `owner.finish_setup`
+    /// is accepted in this start; `owner_status` adds the rest of the rule (ADR-0063).
     pub(crate) owner: OwnerStatus,
     session: SharedSession,
     /// The topic `config`.
@@ -1585,7 +1587,7 @@ impl Core {
     /// The engine runs only when the check of the data has ended well, so they are ready.
     fn status(&self, session: Option<PlayedSession>) -> SystemStatus {
         SystemStatus {
-            owner: Some(self.owner),
+            owner: Some(self.owner_status(session.is_some())),
             alerts_waiting: self.notify.waiting(),
             session,
             sessions: Some(self.modes.sessions()),
@@ -1677,23 +1679,6 @@ impl Core {
             let caused_by = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
             caused_by.unwrap_or(command_id)
         }))
-    }
-
-    /// The owner is there once their record is durable. Their session is open then.
-    pub(crate) fn create_owner(
-        &mut self,
-        command_id: CommandId,
-        key: IdempotencyKey,
-        install_id: InstallId,
-    ) -> Result<(), Fault> {
-        let created = OwnerProfileChanged::Created { install_id };
-        self.record_owner(command_id, key, created)?;
-        self.owner = OwnerStatus {
-            state: OwnerState::Present,
-            earlier_install: false,
-        };
-        self.open_session();
-        Ok(())
     }
 
     /// Returns once the record of the change is durable.
@@ -2411,6 +2396,11 @@ pub(crate) mod tests {
         );
     }
 
+    /// Whether the journal owes an answer for a record that was handed over.
+    pub fn awaits_a_commit(engine: &Engine) -> bool {
+        let owes = engine.core.ask(|core| core.journal.is_outstanding());
+        owes.unwrap()
+    }
     /// How many records the journal has, with the alerts of all of them.
     pub fn journaled(engine: &Engine) -> u64 {
         alerts_are_written(engine);
@@ -3515,7 +3505,7 @@ pub(crate) mod tests {
         // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f";
+            let hash = b"16515bbf165cd23ed999b12f323eb0a57a3be46ce7a31a76a2d15cd796a581e0";
             let root = find(content, hash) / 4096 + 1;
             for _ in 0..2 {
                 remove_newest(content, root);
@@ -3679,7 +3669,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "a8a35a8e82c64ddcc32eeda669a3067cbb912f41db139eba6e207f25a727f50d";
+        let key = "762adb98eeeb4b86cc5c64faf40423e97c0545ff7c1d22a1127295d17e9d63d3";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

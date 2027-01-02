@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
+import { alertsEngine } from '@/data/alerts'
 import { controlEngine, type ControlEngine } from '@/data/controls'
 import { ownerEngine, type OwnerEngine } from '@/data/owner'
 import { playerEngine } from '@/data/player'
@@ -18,15 +19,23 @@ import { WealthPage } from '@/features/wealth/WealthPage'
 import { useLocks } from '@/shared/locks'
 import { ShellContext, type Shell } from '@/shared/shell'
 import { SimulatedBanner } from '@/shared/SimulatedBanner'
+import { AlertBell } from './alerts/AlertBell'
+import { AlertsProvider } from './alerts/AlertsProvider'
+import { LockedAlerts } from './alerts/LockedAlerts'
+import { StandingAlerts } from './alerts/StandingAlerts'
 import { EngineGate } from './EngineGate'
 import { LockedBanner } from './player/LockedBanner'
 import { PageBoundary } from './player/PageBoundary'
 import { PlayerPage } from './player/PlayerPage'
 import { PlayerProvider } from './player/PlayerProvider'
-import { SampleDayLink } from './player/SampleDayLink'
 import { SessionBanner } from './player/SessionBanner'
 import { PAGES, type PageKey } from './route'
+import { LockedQuit } from './stop/LockedQuit'
+import { useShellQuit, type ShellQuit } from './stop/shellQuit'
+import { StopAnswer } from './stop/StopAnswer'
 import { Sidebar } from './Sidebar'
+import { NextStep } from './start/NextStep'
+import { SetupGate } from './start/SetupGate'
 import { navigate, useRoute } from './useRoute'
 import { useEngineSession } from './useEngineSession'
 import { TopBarFrame } from './topbar/TopBarFrame'
@@ -43,7 +52,7 @@ const go = (key: string, params?: Readonly<Record<string, string>>): void => {
 
 function Page({ page, engine }: { page: PageKey; engine: ControlEngine | null }) {
   if (page === 'player') return <PlayerPage />
-  if (page === 'dashboard') return <DashboardPage control={engine} offer={<SampleDayLink />} />
+  if (page === 'dashboard') return <DashboardPage control={engine} />
   if (page === 'options-intelligence') return <OptionsPage />
   if (page === 'trade-center') return <TradeStoryPage />
   if (page === 'portfolio-risk') return <PortfolioPage />
@@ -61,18 +70,26 @@ function Locked({ children }: { children: ReactNode }) {
   return <fieldset className={styles.locked} disabled={reducing !== null} title={reducing ?? undefined}>{children}</fieldset>
 }
 
-function Pages({ engine, username, signOut }: { engine: ControlEngine | null; username: string; signOut: () => void }) {
+interface PagesProps {
+  readonly engine: ControlEngine | null
+  readonly username: string
+  readonly signOut: () => void
+  readonly quit?: ShellQuit | undefined
+}
+function Pages({ engine, username, signOut, quit }: PagesProps) {
   const { page, params } = useRoute()
   const shell = useMemo<Shell>(() => ({ current: page, params, items: PAGES, go }), [page, params])
   return (
     <ShellContext.Provider value={shell}>
       <Sidebar current={page} onSelect={navigate} />
       <main className={styles.main}>
-        <TopBarFrame engine={engine} username={username} signOut={signOut} banner={<SessionBanner />}>
+        <TopBarFrame engine={engine} username={username} signOut={signOut} bell={<AlertBell />} quit={quit}
+          banner={<><SessionBanner /><StandingAlerts /><NextStep page={page} /></>}>
           <PageBoundary page={page}>
             <Page page={page} engine={engine} />
           </PageBoundary>
         </TopBarFrame>
+        {engine === null ? null : <StopAnswer engine={engine} />}
       </main>
     </ShellContext.Provider>
   )
@@ -89,16 +106,23 @@ function Desktop({ engine }: { engine: OwnerEngine }) {
   const { signedIn, leaving, notice, open, signOut } = useEngineSession(engine)
   const [player] = useState(playerEngine)
   const [control] = useState(controlEngine)
+  const [alerts] = useState(alertsEngine)
+  const quit = useShellQuit()
   if (signedIn && player !== null) {
+    const pages = <Pages engine={control} username={OWNER_NAME} signOut={signOut} quit={quit} />
     return (
-      <PlayerProvider engine={player}>
-        <Pages engine={control} username={OWNER_NAME} signOut={signOut} />
-      </PlayerProvider>
+      <SetupGate engine={engine}>
+        <PlayerProvider engine={player}>
+          {alerts === null ? pages : <AlertsProvider engine={alerts}>{pages}</AlertsProvider>}
+        </PlayerProvider>
+      </SetupGate>
     )
   }
   return (
     <>
       {player === null ? null : <LockedBanner owner={engine} player={player} />}
+      <LockedAlerts owner={engine} />
+      <LockedQuit quit={quit} engine={control} />
       <EngineLogin engine={engine} notice={notice} leaving={leaving} onSignedIn={open} />
     </>
   )

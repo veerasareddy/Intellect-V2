@@ -1,4 +1,5 @@
 // The one row of every page (REQ-UI-003, 004): what the engine is in, and the controls.
+import type { ReactNode } from 'react'
 import { Icon } from '@/shared/Icon'
 import { etClock } from '@/shared/etTime'
 import { useNow } from '@/shared/useNow'
@@ -21,6 +22,8 @@ interface TopBarProps {
   readonly username: string
   readonly signOut: () => void
   readonly onShutdown: () => void
+  /** The alert bell with its count; none in a browser. */
+  readonly bell?: ReactNode
 }
 
 function Chip({ label, title }: { label: Label; title?: string }) {
@@ -107,6 +110,7 @@ export function TopBar(props: TopBarProps) {
       <span className={styles.space} />
       <DryRun {...props} />
       <KillSwitch {...props} />
+      {props.bell}
       <span className={styles.clock}>{etClock(now.toISOString())}</span>
       <Session {...props} />
     </section>

@@ -476,7 +476,7 @@ impl Ladder {
         trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let Self { exits, bids, .. } = self;
+        let Self { exits, .. } = self;
         exits.retain(|trade_id, exit| {
             let share = trades.ledger.get(*trade_id);
             match exit.stage {
@@ -486,8 +486,7 @@ impl Ladder {
             }
         });
         exits.iter_mut().try_for_each(|(trade_id, exit)| {
-            let bid = bids.get(&exit.contract.contract_id);
-            exit.follow(*trade_id, bid, orders, trades, turn)?;
+            exit.follow(*trade_id, orders, trades, turn)?;
             exit.tells(*trade_id, trades);
             Ok(())
         })
@@ -787,7 +786,6 @@ impl Exit {
     fn follow(
         &mut self,
         trade_id: TradeId,
-        bid: Option<&Timed<QuoteSide>>,
         orders: &mut Orders,
         trades: &Trades,
         turn: &mut Turn,
@@ -807,7 +805,6 @@ impl Exit {
             orders,
             trades,
             turn,
-            bid,
         };
         self.has_held |= share.held() > 0;
         self.sees_what_has_left(orders);
@@ -842,7 +839,6 @@ impl Exit {
             orders,
             trades,
             turn,
-            bid,
         };
         match self.next(&view) {
             Next::Stands(stage) => {
@@ -1202,7 +1198,6 @@ struct View<'a, 'b, 'w> {
     orders: &'a Orders,
     trades: &'a Trades,
     turn: &'a Turn<'b, 'w>,
-    bid: Option<&'a Timed<QuoteSide>>,
 }
 
 impl<'a> View<'a, '_, '_> {
@@ -1302,17 +1297,19 @@ impl<'a> View<'a, '_, '_> {
         (!self.turn.wiring.can_record).then(reason)
     }
 
-    /// The limit of a rung by the bid of now, or why there is none (13 §5).
+    /// The limit of a rung by the qualified bid of now, or why there is none (13 §5, ADR-0060). The
+    /// age of `shield.fresh_bid_max_age_s` judges a breach, and never prices a rung.
     fn price(&self, settings: &LadderSettings) -> Result<Px, Reason> {
-        let now = self.turn.ts_ns;
-        let fresh = self
-            .bid
-            .filter(|bid| age(bid, now) <= settings.fresh_bid_max_age);
-        let Some(bid) = fresh else {
+        let Holding::Contract(contract) = &self.share.id.exposure.holding else {
+            return Err(self.skips("NO_FRESH_BID", "it has no bid that is new enough"));
+        };
+        let turn = self.turn;
+        let bid = (turn.wiring.qualified_bid)(contract, turn.ts_ns, turn.mono_ns);
+        let Some(bid) = bid else {
             return Err(self.skips("NO_FRESH_BID", "it has no bid that is new enough"));
         };
         let grid = &self.share.series.tick_grid;
-        let price = below(grid, bid.value.price, settings.ticks_below_bid);
+        let price = below(grid, bid, settings.ticks_below_bid);
         price.ok_or_else(|| {
             let cause = "a limit below its bid would not be above zero";
             self.skips("NO_VALID_RUNG_PRICE", cause)

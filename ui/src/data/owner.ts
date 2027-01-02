@@ -25,7 +25,7 @@ const instrumentSession = z.strictObject({
  */
 export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
-  owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
+  owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean(), setup_due: z.boolean() })),
   alerts_waiting: z.exactOptional(z.number()),
   session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
   sessions: z.exactOptional(z.strictObject({ now: z.string(), instruments: z.array(instrumentSession) })),
@@ -40,6 +40,8 @@ export interface OwnerEngine {
   readonly create: (password: string, again: string) => Promise<Answer<SignedIn>>
   readonly login: (password: string) => Promise<Answer<SignedIn>>
   readonly logout: () => Promise<Answer<Accepted>>
+  /** The owner leaves the set-up list; `showAgain` false is the tick on "Do not show this again" (25 §2). */
+  readonly finishSetup: (showAgain: boolean) => Promise<Answer<Accepted>>
   /** The way back from a forgotten password: the recovery code and a new password, typed twice (21 §5). It opens no session. */
   readonly recover: (code: string, password: string, again: string) => Promise<Answer<Accepted>>
   /** The one action that says the offered code is written down; from then on the code counts. */
@@ -76,6 +78,7 @@ export function ownerEngine(inside: () => boolean = insideApp, transport?: Trans
     create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
     login: (password) => bridge.command('session.login', { password }, signedIn).send(),
     logout: () => limited(bridge.command('session.logout', {}, ACCEPTED).send()),
+    finishSetup: (showAgain) => bridge.command('owner.finish_setup', { show_again: showAgain }, ACCEPTED).send(),
     recover: (code, password, again) => bridge.command('owner.recover', { recovery_code: code, password, password_again: again }, ACCEPTED).send(),
     confirmation: (code) => {
       const action = bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED)

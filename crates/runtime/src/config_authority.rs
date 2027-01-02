@@ -1332,8 +1332,8 @@ pub(crate) mod tests {
         let temp = Temp::new("new");
         // The defaults of 18.
         let body = concat!(
-            r#"{"backups.keep":14,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
-            r#""ladder.rung_interval_ms":1000,"#,
+            r#"{"backups.keep":14,"expiry.liquidation_offset_min":15,"#,
+            r#""journal.hang_limit_ms":1000,"ladder.reprices":3,"ladder.rung_interval_ms":1000,"#,
             r#""ladder.ticks_below_bid":2,"manual.preflight_token_ttl_s":10,"#,
             r#""market.feed_down_s":60,"market.feed_stale_s":15,"#,
             r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
@@ -1354,7 +1354,7 @@ pub(crate) mod tests {
             r#""shield.rapid.extension_loss_enabled":false,"shield.rapid.extension_loss_pct":"0.06","#,
             r#""shield.rapid.hard_stop_pct":"0.20","shield.rapid.max_hold_action":"market_sell","#,
             r#""shield.rapid.max_hold_custom_pct":"0.00","shield.rapid.max_hold_minutes":10,"#,
-            r#""shield.rapid.soft_stop_enabled":true,"shield.rapid.soft_stop_modify_pct":"0.20","#,
+            r#""shield.rapid.soft_stop_enabled":false,"shield.rapid.soft_stop_modify_pct":"0.20","#,
             r#""shield.rapid.soft_stop_pct":"0.25","shield.rapid.stale_sell_enabled":false,"#,
             r#""shield.rapid.stale_sell_gap_pct":"0.20","#,
             r#""shield.rapid.time_stop_extension_minutes":2,"shield.rapid.time_stop_minutes":6,"#,
@@ -1362,6 +1362,7 @@ pub(crate) mod tests {
             r#""shield.rapid.time_stop_trail_pct":"0.03","#,
             r#""sim.latency_ms":250,"sim.slippage_ticks":1,"#,
             r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
+            r#""trade.cancel_entry_remainder_on_flat":true,"#,
             r#""venue.ibkr.account_summary_max_age_s":200,"#,
             r#""venue.tastytrade.account_summary_max_age_s":30}"#,
         );
@@ -1372,7 +1373,7 @@ pub(crate) mod tests {
             assert_eq!(authority.recorder.journal.durable_seq(), 1);
         }
         // Computed outside this program: SHA-256 of `DEFAULTS` and the 32 bytes of SHA-256(body).
-        let key = "ab5811473e1d95e8b03441e172cd7d13f09f0b946018ad7471a1524d3661295b";
+        let key = "5b5e2c14ebc5eaa00e4c2d730b879144a49fa3be8f4cd92b1ffb00aa271c9e06";
         let found = temp.reader().record_by_key(&key.parse().unwrap());
         let (seq, record) = found.unwrap().unwrap();
         let mut expected = foreign(1, body, vec![]);
@@ -1808,7 +1809,7 @@ pub(crate) mod tests {
         assert!(outcome.is_none());
         assert_eq!(save(&mut authority, 4, [(KEEP, 19)]), accepted(4));
         // The engine used this key itself.
-        let own = "ab5811473e1d95e8b03441e172cd7d13f09f0b946018ad7471a1524d3661295b";
+        let own = "5b5e2c14ebc5eaa00e4c2d730b879144a49fa3be8f4cd92b1ffb00aa271c9e06";
         let with_own_key = CommandEnvelope {
             idempotency_key: own.parse().unwrap(),
             ..command(8, apply_of(&next))
@@ -1944,7 +1945,7 @@ pub(crate) mod tests {
         let temp = Temp::new("hash");
         drop(temp.start());
         // SHA-256 of the body with the defaults, computed outside this program.
-        temp.damage(b"4f69d704294148c3eed04955c46eeb906035b350b307bcc803e25115db12958f");
+        temp.damage(b"16515bbf165cd23ed999b12f323eb0a57a3be46ce7a31a76a2d15cd796a581e0");
         let journal = temp.journal();
         let message = "the stored hash of configuration version 1 is not that of its body";
         assert_eq!(temp.start_error(&journal), not_readable(1, message));
@@ -1989,7 +1990,7 @@ pub(crate) mod tests {
         let temp = Temp::new("newest-body");
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
         // The hash, computed outside this program, stands before the body only in the tables.
-        let hash = "bb2445a59af6dc36653cabe43912e28a948a0c07e6a5ca2c3d1506e3563f9430";
+        let hash = "a632542f1bf87f98ab76f7876fe1158dc06d9a1320ab07e7487c03819b9a3225";
         temp.damage(format!(r#"{hash}{{"backups.keep":15"#).as_bytes());
         let message = "the newest configuration version of the tables, 2, is not that of the \
                        journal, 2, by its number or its body";

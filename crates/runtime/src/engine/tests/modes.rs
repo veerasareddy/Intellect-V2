@@ -361,7 +361,11 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 assert_eq!(code(&send(ticket)), "NO_EQUITY", "{}", operation.name);
                 continue;
             }
-            "orders.cancel_all" => send(json!({})),
+            "orders.cancel_all" => {
+                let found = send(json!({}));
+                assert_eq!(found["left_out"], json!([]));
+                json!({"command_id": found["command_id"]})
+            }
             // There is no position and no order. Each is looked for, so it is not held up.
             "orders.modify"
             | "orders.cancel"
@@ -493,7 +497,14 @@ fn t_a_005_without_its_core_the_platform_is_not_ready() {
     let temp = Temp::new("no-core");
     let engine = temp.start();
     engine.modes.ready();
-    assert_eq!(safety(&engine)["state"], "NORMAL");
+    // No feed is live in this build, so each instrument has the block of its feed (16 §7), and
+    // nothing blocks the whole platform.
+    assert_eq!(engine.modes.permits(Action::AutomatedEntry), Ok(()));
+    let shown = safety(&engine);
+    let blocks = shown["blocks"].as_array().unwrap().iter();
+    let blocks = blocks.map(|it| format!("{} {}", it["key"], it["reason_code"]));
+    let feeds = ["SPX", "SPY", "QQQ"].map(|key| format!("\"{key}\" \"FEED_STALE\""));
+    assert_eq!(blocks.collect::<Vec<_>>(), feeds);
     let ended = engine.core.ask(|_| panic!("the core of this test ends"));
     assert!(matches!(ended, Err(EngineError::Stopped)), "{ended:?}");
     assert_eq!(safety(&engine)["state"], "DEGRADED");

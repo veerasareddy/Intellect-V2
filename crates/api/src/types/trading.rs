@@ -284,6 +284,8 @@ pub struct Order {
     pub trade_id: Id<TradeId>,
     pub contract: OptionContract,
     pub route: OrderRoute,
+    // That of its trade: whether a working entry is automated, also before it holds anything.
+    pub origin: Word<TradeOrigin>,
     #[serde(flatten)]
     pub purpose: OrderPurpose,
     pub side: Word<Side>,
@@ -396,8 +398,8 @@ pub struct PositionsChanged {
 }
 
 /// An option, or the words for what is held instead. Exactly one of the two is `null`, and both only
-/// of a trade that has no order yet.
-#[derive(Debug, Serialize, TS)]
+/// of a trade that has no order yet, which is the default.
+#[derive(Debug, Default, Serialize, TS)]
 pub struct HeldContract {
     contract: Option<OptionContract>,
     // Shares that were delivered, or the contract as the venue names it.
@@ -416,13 +418,6 @@ impl HeldContract {
         Self {
             contract: None,
             other_contract: Some(words),
-        }
-    }
-
-    pub const fn none() -> Self {
-        Self {
-            contract: None,
-            other_contract: None,
         }
     }
 }
@@ -1617,6 +1612,7 @@ mod tests {
             trade_id: id(TRADE),
             contract: OPTION.parse::<ContractId>().unwrap().into(),
             route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
+            origin: Word(TradeOrigin::Strategy),
             purpose: mark.into(),
             side: Word(Side::Sell),
             qty: Text("10".parse().unwrap()),
@@ -1867,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn t_api_150_an_order_shows_where_it_goes_why_it_exists_and_what_became_of_it() {
+    fn t_api_150_an_order_shows_where_it_goes_whose_it_is_why_it_exists_and_what_became_of_it() {
         let contract = json!({
             "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112", "strike": "5900.00",
             "side": "CALL",
@@ -1881,7 +1877,7 @@ mod tests {
                     "manual_route": "ACCOUNT", "destination": "ibkr:paper:••••4567",
                     "real_money": false,
                 },
-                "role": "PROTECT", "reason": "FILL_PROTECTION",
+                "origin": "STRATEGY", "role": "PROTECT", "reason": "FILL_PROTECTION",
                 "side": "SELL", "qty": "10", "filled_qty": "4",
                 "limit_px": "5.00", "avg_px": "5.05", "created": AT,
                 "state": "PARTIAL", "venue_status": "PreSubmitted",
@@ -1897,6 +1893,7 @@ mod tests {
         let wait = ShownReason::new(ReasonCode::SignInWait, wait.as_object().unwrap());
         let entry = Order {
             route: OrderRoute::Sim,
+            origin: Word(TradeOrigin::Manual),
             purpose: trading_types::OrderPurpose::Entry.into(),
             side: Word(Side::Buy),
             filled_qty: Text(0),
@@ -1919,7 +1916,7 @@ mod tests {
             to_value(entry).unwrap(),
             json!({
                 "order_id": ORDER, "trade_id": TRADE, "contract": contract,
-                "route": {"manual_route": "SIM"}, "role": "ENTRY",
+                "route": {"manual_route": "SIM"}, "origin": "MANUAL", "role": "ENTRY",
                 "side": "BUY", "qty": "10", "filled_qty": "0",
                 "limit_px": null, "avg_px": null, "created": AT,
                 "state": "NOT_SENT", "venue_status": null, "worst_case": null,
@@ -2564,7 +2561,7 @@ mod tests {
     #[test]
     fn t_api_154_what_a_trade_does_not_have_yet_is_null() {
         let planned = Trade {
-            held: HeldContract::none(),
+            held: HeldContract::default(),
             origin: Word(TradeOrigin::External),
             strategy: None,
             scanner: None,

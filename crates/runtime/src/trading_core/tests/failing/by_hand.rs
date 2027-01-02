@@ -56,7 +56,7 @@ fn a_found_buy() -> Order {
 fn cancels_all(both: &mut Both) {
     let own = owner_command(both.next());
     let done = both.bench.answer(|core| core.cancel_all(own));
-    assert_eq!(done.unwrap(), Ok(()));
+    assert_eq!(done.unwrap(), Ok(Vec::new()));
 }
 
 fn open(both: &Both) -> Vec<OrderId> {

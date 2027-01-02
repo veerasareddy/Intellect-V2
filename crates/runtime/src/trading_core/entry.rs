@@ -4,11 +4,12 @@ use super::trace::{self, stamp};
 use super::{Core, Fault, World, wired};
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
+use crate::mode_controller::blocks::TRADED;
 use intellect_core::contract::{ContractId, TickGrid, VenueContractRef};
 use intellect_core::enums::{Book, WealthPlan};
 use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, IdempotencyKey};
-use intellect_core::market_types::{Quote, Unqualified};
+use intellect_core::market_types::{MarketSnapshot, Quote, Unqualified};
 use intellect_core::num::{Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId};
@@ -17,6 +18,7 @@ use intellect_core::signal_types::{
     TradeProposal, Verdict,
 };
 use intellect_core::time::MonoNs;
+use market::intelligence;
 use market::quotes::mid;
 use std::mem;
 use std::sync::Arc;
@@ -318,7 +320,8 @@ impl World {
         terms: &Result<Terms, Reason>,
         now: Now,
     ) -> [Gated; 3] {
-        let mode = self.modes.permits(Action::AutomatedEntry);
+        let on = &proposal.contract;
+        let mode = self.modes.permits_on(Action::AutomatedEntry, on);
         let quote = self.quote(&proposal.contract, now);
         let quoted = quote.as_ref().ok();
         let quoted = quoted.and_then(|quote| price(proposal.entry.basis, quote));
@@ -370,6 +373,36 @@ impl World {
         }
     }
 
+    /// The newest snapshot of the market. The modes take from it what it says of each feed and of
+    /// the option history of each traded instrument (16 §7).
+    pub(super) fn sees(&mut self, market: Arc<MarketSnapshot>) {
+        let feeds = market.instruments.iter();
+        self.modes.feeds(feeds.map(|it| (it.instrument, it.feed)));
+        let percent = self
+            .in_force
+            .now()
+            .settings()
+            .md_history_entry_gate_coverage_pct;
+        let gate = intelligence::entry_gate(percent);
+        let below = TRADED.into_iter().filter_map(|of| {
+            let mut states = market.instruments.iter();
+            let chain = states.find(|it| it.instrument == of).map(|it| &it.chain);
+            let contracts = chain.into_iter().flatten().flat_map(|it| &it.contracts);
+            let gated = intelligence::gated(contracts.map(|it| it.history), gate);
+            let share = gated
+                .share
+                .map_or(EvidenceValue::Absent, EvidenceValue::Percent);
+            let evidence = [
+                ("instrument", EvidenceValue::Text(of.to_string())),
+                ("ready_pct", share),
+                ("gate_pct", EvidenceValue::Percent(gate)),
+            ];
+            let reason = Reason::new(ReasonCode::HistoryNotReady, evidence);
+            (!gated.entries_open).then_some((of, reason))
+        });
+        self.modes.histories(below.collect());
+        self.market = market;
+    }
     /// The newest quote of a contract, when an entry may be sent on it. One from before a gap is
     /// kept for the exits of what is held, and no entry is decided on it: the newest snapshot has to
     /// show the contract, on a feed that is live.
@@ -395,6 +428,17 @@ impl World {
             Ok(age) if age <= most => Ok(state.quote),
             _ => Err(refused(Unqualified::Unconfirmed)),
         }
+    }
+    /// The bid of a contract when it may price a rung of the stop ladder now (REQ-MD-015, 13 §5,
+    /// ADR-0060): the market thread found it qualified by itself, and has said so within
+    /// `md.exec_quote_max_age_ms`, as for an entry.
+    pub(super) fn qualified_bid(&self, contract: &ContractId, now: Now) -> Option<Px> {
+        let (state, taken) = self.shown.get(contract)?;
+        state.bid_qualified.ok()?;
+        let most = ns(self.in_force.now().settings().md_exec_quote_max_age_ms);
+        let is_recent = age(*taken, now).is_ok_and(|age| age <= most);
+        let bid = state.quote.bid.filter(|_| is_recent)?;
+        Some(bid.value.price)
     }
 }
 

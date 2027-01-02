@@ -546,7 +546,7 @@ CREATE TABLE allocations (
 CREATE TABLE exposure_reservations (
   reservation_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
   order_id TEXT NOT NULL REFERENCES orders, kind TEXT NOT NULL
-    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG','UNKNOWN')),
+    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','EXIT_BUY','LEG','UNKNOWN')),   -- EXIT_BUY: an exit whose side is buy, such as the owner's buy that closes a short (13 §5c, ADR-0060)
   qty INTEGER NOT NULL, risk_amount INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('HELD','RELEASED')));
 

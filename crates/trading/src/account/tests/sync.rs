@@ -217,6 +217,7 @@ fn an_exit_waits_for_the_list_only_for_the_time_of_an_answer() {
     let mut trade = stopped();
     trade.does(holds(10));
     assert_eq!(trade.waits(ACK_TIMEOUT - 1), NOTHING);
+    assert_eq!(trade.bids(50), NOTHING);
     assert_eq!(trade.waits(1), sells());
     assert_eq!(without_list(&trade), Some(true));
 
@@ -227,6 +228,7 @@ fn an_exit_waits_for_the_list_only_for_the_time_of_an_answer() {
     trade.waits(SECOND);
     // The position has to be named since the last return.
     assert_eq!(trade.stood(), WAITS);
+    assert_eq!(trade.bids(50), NOTHING);
     assert_eq!(trade.does(holds(10)), sells());
 }
 

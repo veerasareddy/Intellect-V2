@@ -57,6 +57,14 @@ impl Account {
     }
 }
 
+/// What the searches of the exit path need to tell two states apart (M1-36).
+#[cfg(test)]
+impl Protection {
+    pub(super) fn tries_in_short(&self, trade_id: TradeId) -> Option<String> {
+        let tries = self.guards.get(&trade_id)?.tries.as_ref();
+        tries.map(Tries::in_short)
+    }
+}
 /// What protects one trade.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]

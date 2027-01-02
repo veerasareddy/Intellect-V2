@@ -4,6 +4,7 @@
 use super::{Core, Fault, Parts, Returning, ToCore, Venue};
 use crate::config_authority::{EffectiveConfig, InForce};
 use crate::mode_controller::ModeController;
+use crate::mode_controller::blocks::Disk;
 use crate::owner::session::SharedSession;
 use intellect_core::config::SettingValue;
 use intellect_core::id::{IdError, IdSource};
@@ -48,7 +49,7 @@ pub struct ByHand {
 }
 
 impl ByHand {
-    /// The boot gate has passed, and nothing stops an entry.
+    /// The boot gate has passed, the disk has room, and nothing stops an entry.
     pub fn start(run: Run) -> Result<Self, Box<dyn Error>> {
         let in_force = InForce::shipped_but(run.changes).ok_or("a setting has no value")?;
         let config = in_force.now();
@@ -63,6 +64,7 @@ impl ByHand {
             false,
         )?;
         modes.ready();
+        modes.disk(Disk::Passes);
         let account = run.account;
         let (seats, returning) = match run.restored {
             None => {

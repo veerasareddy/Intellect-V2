@@ -20,7 +20,7 @@ function fake(reply: (command: string) => unknown) {
   return { engine, calls }
 }
 
-const status = { data_state: 'READY', owner: { state: 'NONE', earlier_install: false } }
+const status = { data_state: 'READY', owner: { state: 'NONE', earlier_install: false, setup_due: false } }
 const body = (call: Call | undefined) => (call?.request as { body: unknown } | undefined)?.body
 
 afterEach(() => { vi.useRealTimers() })
@@ -37,12 +37,14 @@ describe('the owner of the engine', () => {
     await engine.logout()
     await engine.confirmation('FOUR').send(vi.fn())
     await engine.recover('FIVE', 'six', 'seven')
+    await engine.finishSetup(false)
     expect(calls.map((call) => [call.command, body(call)])).toEqual([
       ['owner_create', { password: 'one', password_again: 'two' }],
       ['session_login', { password: 'three' }],
       ['session_logout', {}],
       ['owner_confirm_recovery_code', { recovery_code: 'FOUR' }],
       ['owner_recover', { recovery_code: 'FIVE', password: 'six', password_again: 'seven' }],
+      ['owner_finish_setup', { show_again: false }],
     ])
   })
 
@@ -104,7 +106,7 @@ describe('the owner of the engine', () => {
     expect(await engine.status()).toEqual({ kind: 'answer', data: status })
     expect((await engine.version()).kind).toBe('answer')
     expect(calls.map((call) => call.command)).toEqual(['system_status', 'system_version'])
-    expect((await fake(() => ({ ...status, owner: { state: 'SOME', earlier_install: false } })).engine.status()).kind).toBe('bridge_error')
+    expect((await fake(() => ({ ...status, owner: { state: 'SOME', earlier_install: false, setup_due: false } })).engine.status()).kind).toBe('bridge_error')
   })
 
   it('takes the sessions of today beside the owner', async () => {

@@ -433,12 +433,17 @@ fn t_stu_033_scenario_61_studio_rapid_config_changes() {
 }
 
 /// Without a template: a scanner of three conditions and a strategy that listens to it. The preview
-/// lists the signals and entries, and the played day trades the same ones.
+/// lists the signals and entries, and the played day trades the same ones, however slow its disk.
+/// So the owner allows a write a minute: at the shipped second a slow commit halts the day (10 §2).
 #[test]
 fn scenario_56_studio_create_activate() {
     let temp = Temp::new("from-the-catalogue");
     let engine = started(&temp);
     create_owner(&engine, 0);
+    let minute = json!({"values": {"journal.hang_limit_ms": 60_000}});
+    let draft = send(&engine, &command(3, "config.save_draft", minute));
+    let hash = json!({"draft_hash": draft["draft_hash"]});
+    does(&engine, 4, "config.apply", hash);
     let blank = |n, kind: &str| makes(&engine, n, json!({"kind": kind, "name": kind}));
     let scanner = blank(1, "SCANNER");
     let strategy = blank(2, "STRATEGY");

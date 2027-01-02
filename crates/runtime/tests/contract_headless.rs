@@ -17,6 +17,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -555,14 +556,22 @@ fn t_api_105_studio_validate_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Headless>()
 }
 
+/// A preview replays a whole session in the program, which in a debug build takes about 14 s of
+/// CPU. Two or three at once on a 4-core runner beside the other tests keep an answer past
+/// `LIMIT`, so the tests that preview run one after the other, as in `desktop/tests/contract.rs`.
+fn one_replay_at_a_time(test: fn() -> Result<(), Failure>) -> Result<(), Failure> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    test()
+}
 #[test]
 fn t_api_106_studio_preview_headless() -> Result<(), Failure> {
-    contract_suite::studio::t_api_106_studio_preview::<Headless>()
+    one_replay_at_a_time(contract_suite::studio::t_api_106_studio_preview::<Headless>)
 }
 
 #[test]
 fn t_api_107_studio_apply_headless() -> Result<(), Failure> {
-    contract_suite::studio::t_api_107_studio_apply::<Headless>()
+    one_replay_at_a_time(contract_suite::studio::t_api_107_studio_apply::<Headless>)
 }
 
 #[test]
@@ -572,7 +581,7 @@ fn t_api_108_studio_pause_headless() -> Result<(), Failure> {
 
 #[test]
 fn t_api_109_studio_resume_headless() -> Result<(), Failure> {
-    contract_suite::studio::t_api_109_studio_resume::<Headless>()
+    one_replay_at_a_time(contract_suite::studio::t_api_109_studio_resume::<Headless>)
 }
 
 #[test]

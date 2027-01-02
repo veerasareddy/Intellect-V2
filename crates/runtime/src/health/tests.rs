@@ -1,6 +1,8 @@
 //! The invariants on a real journal, each broken once at its source, without the rest of the
 //! engine. No test here starts the thread: it calls each look itself.
 
+mod disk;
+use super::disk::{FreeSpace, Measure};
 use super::latency::tests::trace;
 use super::*;
 use crate::config_authority::InForce;
@@ -17,6 +19,7 @@ use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{OrderPurpose, StandingExits};
 use serde_json::{Value, json, to_value};
 use std::fs;
+use std::path::Path;
 use storage::journal::CHECKPOINT_THRESHOLD;
 use storage::paths::DataDir;
 use storage::sql_for_tests;
@@ -38,7 +41,11 @@ struct Bench {
 }
 
 impl Bench {
+    /// A disk with room.
     fn new(test: &str) -> Self {
+        Self::with(test, Box::new(|_: &Path| Ok(10 << 30)))
+    }
+    fn with(test: &str, disk: Measure) -> Self {
         let name = format!("intellect-health-{}-{test}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         fs::create_dir(&folder).unwrap();
@@ -70,6 +77,7 @@ impl Bench {
         .unwrap();
         let (notify, told) = ToNotify::new();
         let core = ToCore::default();
+        let free_space = FreeSpace::start(disk, folder.clone(), modes.clone()).unwrap();
         let health = Health::new(Parts {
             journal: Arc::clone(&journal),
             reader: Reader::open(&dir).unwrap(),
@@ -84,6 +92,8 @@ impl Bench {
             is_played: false,
             registry,
             data: folder,
+            lock: LockLook::of(&dir),
+            free_space,
         });
         Self {
             dir,
@@ -210,7 +220,6 @@ fn an_engine_with_nothing_wrong_breaks_nothing_and_calls_nothing_healthy_that_it
             ("fill_to_protection_p999", "NOT_MEASURED"),
             ("signal_to_handoff_p999", "NOT_MEASURED"),
             ("journal_commit_p999_ms", "NOT_MEASURED"),
-            ("disk_free_mb", "NOT_MEASURED"),
             ("clock_drift_ms", "NOT_MEASURED"),
         ]
     );
@@ -629,13 +638,7 @@ fn doctor_runs_once_for_a_key_and_its_alerts_end_with_the_next_run_that_passes()
     assert!(!bench.health.may_run(key(2)));
     bench.health.doctor_has_found(Err(StoreError::Locked));
     bench.looks();
-    let states = [
-        "clock_drift",
-        "disk_free",
-        "secret_store",
-        "power",
-        "engine",
-    ];
+    let states = ["clock_drift", "secret_store", "power", "engine"];
     assert_eq!(bench.told(), states);
     assert!(!bench.health.may_run(key(1)), "it was answered");
     assert!(bench.health.may_run(key(3)));
@@ -708,4 +711,66 @@ fn a_record_of_something_else_changes_no_pause() {
     bench.commits(1, event);
     assert_eq!(bench.level(&REPLACE_GAP), "ON_TARGET");
     assert_eq!(bench.health.pauses.read, bench.journal.durable_seq());
+}
+/// 21 §3 (ADR-0056): the look finds the lock file gone. From then on no entry is taken until the next
+/// start, also when a file is put back, and CRITICAL `engine.instance_lock_lost` says so.
+#[test]
+fn t_rel_016_a_lock_file_that_is_taken_away_blocks_entries_and_is_told() {
+    let mut bench = Bench::new("lock-lost");
+    bench.modes.ready();
+    bench.looks();
+    assert!(!bench.told().contains(&"instance_lock_lost".to_owned()));
+    assert_eq!(bench.modes.permits(Action::ManualEntry), Ok(()));
+    fs::remove_file(bench.dir.instance_lock()).unwrap();
+    for _ in 0..2 {
+        bench.looks();
+        let refused = bench.modes.permits(Action::ManualEntry).unwrap_err();
+        assert_eq!(refused.code, ReasonCode::InstanceLockLost);
+        assert_eq!(bench.modes.permits(Action::RiskReducingExit), Ok(()));
+        let told = bench.health.parts.notify.last_checked().unwrap();
+        let lost = told
+            .iter()
+            .find(|it| it.state.as_deref() == Some("instance_lock_lost"));
+        assert_eq!(lost.unwrap().key.name, "engine.instance_lock.lost.v1");
+        fs::write(bench.dir.instance_lock(), "").unwrap();
+    }
+}
+/// 17 §3: a quote that blocks a contract at stake has no alert of its own, so `safety.degraded`
+/// names it, with the contract as its scope. It ends with the block.
+#[test]
+fn a_quote_that_blocks_a_contract_at_stake_is_told_as_degraded() {
+    let mut bench = Bench::new("quote-told");
+    let exposure = ExposureKey {
+        account: "sim:paper:SIM1".parse().unwrap(),
+        holding: Holding::Contract("SPXW:SPX:20270310:5900:C".parse().unwrap()),
+    };
+    let evidence = [
+        (
+            "contract",
+            EvidenceValue::Text("SPXW:SPX:20270310:5900:C".to_owned()),
+        ),
+        ("state", EvidenceValue::Text("STALE_QUOTE".to_owned())),
+        (
+            "cause",
+            EvidenceValue::Text("its bid is too old".to_owned()),
+        ),
+    ];
+    let reason = Reason::new(ReasonCode::QuoteNotQualified, evidence);
+    bench.modes.unqualified(vec![(exposure.clone(), reason)]);
+    bench.looks();
+    let told = bench.health.parts.notify.last_checked().unwrap();
+    let quote = told
+        .iter()
+        .find(|it| it.state.as_deref() == Some("quote_not_qualified"));
+    let quote = quote.unwrap();
+    assert_eq!(quote.key.name, "safety.degraded.v1");
+    assert_eq!(
+        quote.scope,
+        intellect_core::trading_types::AlertScope::Exposure(exposure)
+    );
+    assert!(quote.text.contains("its bid is too old"), "{}", quote.text);
+    bench.modes.unqualified(Vec::new());
+    bench.pass(CALM);
+    bench.looks();
+    assert!(!bench.told().contains(&"quote_not_qualified".to_owned()));
 }

@@ -3,6 +3,7 @@
 
 mod alerts;
 pub(crate) mod bench;
+mod blocks;
 mod exits;
 mod failing;
 mod link;
@@ -436,7 +437,8 @@ fn an_entry_needs_a_live_feed_and_its_contract_in_the_chain_of_this_moment() {
         let decided = bench.hands_over(offer).unwrap();
         bench.lap();
         let decision = decided.try_recv().unwrap();
-        let expected = (Gate::QuoteQualified, ReasonCode::FeedStale);
+        // The block of the feed (16 §7) ends it before its quote is looked at.
+        let expected = (Gate::Mode, ReasonCode::FeedStale);
         assert_eq!(ended_at(&decision), expected, "{feed:?}");
     }
     let offer = bench.offer(CALL);
@@ -1242,7 +1244,7 @@ fn a_turn_comes_back_when_the_journal_has_failed() {
 fn nobody_hears_of_the_end_before_the_platform_is_halted() {
     let setup = Setup::new();
     let (to_core, modes) = (setup.to_core.clone(), setup.parts.modes.clone());
-    let gate = modes.gate(Action::AutomatedEntry).unwrap();
+    let gate = modes.gate(Action::AutomatedEntry, None).unwrap();
     let end = End {
         inbox: Arc::clone(&to_core.0),
         modes: modes.clone(),

@@ -5,7 +5,7 @@ pub(super) mod watch;
 
 use super::entry::Offer;
 use super::manual::{Consent, Order, Placed};
-use super::owner::{LeftOut, Word};
+use super::owner::{LeftOut, NotCancelled, Word};
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use crate::failure::Resumed;
@@ -89,7 +89,7 @@ pub(super) enum Request {
     },
     LeftOut {
         at: TsNs,
-        answer: SyncSender<LeftOut>,
+        answer: SyncSender<(LeftOut, NotCancelled)>,
     },
     Check {
         order: Order,
@@ -109,7 +109,7 @@ pub(super) enum Request {
     },
     CancelAll {
         command: OwnerCommand,
-        answer: SyncSender<Result<(), Refusal>>,
+        answer: SyncSender<Result<NotCancelled, Refusal>>,
     },
     /// What is open at every venue.
     Open(SyncSender<Vec<SeenVenue>>),
@@ -170,8 +170,9 @@ enum Pace {
     Works,
     /// The same, and it has done all that the moment gives.
     Rests,
-    /// It rested and has taken a request since. What that makes is stored and sent before the next
-    /// turn, so the day stands meanwhile (33 §5). A proposal still waits for its turn.
+    /// It rested and has taken a request or a plan, or made a command itself, since. What that makes
+    /// is stored and sent before the next turn, so the day stands meanwhile (33 §5). A proposal still
+    /// waits for its turn.
     Owes,
 }
 
@@ -206,6 +207,15 @@ struct Places {
     unrecorded: Vec<Record>,
     observed: Option<Observed>,
     beats: Beats,
+}
+impl Places {
+    /// The core of a played day rests no more: something of the moment before is still to be stored
+    /// and sent (33 §5). In a normal start nothing changes.
+    fn owes(&mut self) {
+        if self.pace == Pace::Rests {
+            self.pace = Pace::Owes;
+        }
+    }
 }
 
 /// What only the core knows of the invariants of 20. It says so once a second and does nothing
@@ -489,9 +499,7 @@ impl Inbox {
     pub fn request(&self) -> Option<Request> {
         self.make_room(|places| {
             let request = places.requests.pop_front()?;
-            if places.pace == Pace::Rests {
-                places.pace = Pace::Owes;
-            }
+            places.owes();
             Some(request)
         })
     }
@@ -511,6 +519,8 @@ impl Inbox {
             let is_free = kept_by.is_none() && has_turn;
             let is_next = |one: &Planned| is_free || matches!(one, Planned::Plan(..));
             let next = places.planned.iter().position(is_next)?;
+            // At rest only a plan goes, and the entries that it ends leave before the next turn.
+            places.owes();
             places.planned.remove(next)
         })
     }
@@ -612,6 +622,11 @@ impl Inbox {
     /// Whether the core of a played day has still something to do at its moment.
     pub fn works(&self) -> bool {
         self.lock().pace == Pace::Works
+    }
+    /// The core has made a command while it rested: as after a request, the day stands until the
+    /// command is stored and sent.
+    pub fn owes(&self) {
+        self.lock().owes();
     }
 
     fn rested(&self) -> Result<MutexGuard<'_, Places>, Stopped> {

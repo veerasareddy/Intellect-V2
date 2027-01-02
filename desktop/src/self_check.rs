@@ -1383,9 +1383,11 @@ mod tests {
         assert_eq!(code(check_15.finish()), code(ExitCode::SUCCESS));
         let scripts = page.scripts.borrow().join("\n");
         assert!(scripts.contains(r#"request: { section: "Updates & Backups" }"#));
-        // It signs in with the password that the first step kept, and makes no owner.
+        // It signs in with the password that the first step kept, leaves the set-up list, and makes
+        // no owner.
         assert!(scripts.contains(&pages::fill(1, DRAWN)));
         assert!(scripts.contains(&pages::press("sign_in")));
+        assert!(scripts.contains(&pages::press("dashboard")));
         assert!(!scripts.contains(&pages::press("create")) && !scripts.contains(pages::DRAW));
 
         // Without that password, or without the stand-in, nothing is typed.
@@ -1443,6 +1445,7 @@ mod tests {
             filled.clone(),
             pages::press("create"),
             pages::press("written"),
+            pages::press("dashboard"),
             pages::SIGNED_IN.to_owned(),
             pages::press("config"),
             pages::press("section"),

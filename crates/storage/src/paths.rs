@@ -19,7 +19,7 @@ pub fn build_name(build: Option<&str>, commit: Option<&str>) -> Option<String> {
 
 /// The data directory. It exists once `open` has returned it; the entries inside are created by
 /// their writers.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DataDir(PathBuf);
 
 impl DataDir {

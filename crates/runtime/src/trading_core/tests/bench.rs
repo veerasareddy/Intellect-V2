@@ -5,6 +5,7 @@
 use super::super::*;
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
+use crate::mode_controller::blocks::Disk;
 use crate::owner::session::SharedSession;
 use adapters::sim::{Act, SimSettings};
 use api::envelope::CommandEnvelope;
@@ -356,6 +357,8 @@ impl Setup {
             false,
         );
         let modes = modes.unwrap();
+        // The disk has room, unless a test says otherwise.
+        modes.disk(Disk::Passes);
         let run = simulated("RUN1");
         let parts = Parts {
             clock: clock.clone(),
@@ -828,6 +831,7 @@ pub fn option((contract, bid, ask): (&str, &str, &str)) -> OptionState {
         contract: contract.parse().unwrap(),
         quote,
         qualified: is_whole.then_some(()).ok_or(Unqualified::SideMissing),
+        bid_qualified: quote.bid.map(drop).ok_or(Unqualified::SideMissing),
         last: None,
         greeks: Some(timed(Greeks {
             delta: Some("0.30".parse().unwrap()),

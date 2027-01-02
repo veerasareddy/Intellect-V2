@@ -1,7 +1,8 @@
 // The operations of 19 §4 that the Positions page asks and commands, as the bridge carries them.
 import type {
-  Accepted, AllFlattened, AssignExecution, Flatten, FlattenAll, LimitExit, ModifyOrder, NoFields, Order,
+  Accepted, AllCancelled, AllFlattened, AssignExecution, Flatten, FlattenAll, LimitExit, ModifyOrder, NoFields, Order,
   OrderRequest, Orders, OrderTrace, Positions, PositionsChanged, SetPolicy, Venues,
+  OrderPlaced, OrderTicket, PlaceOrder, Preflight,
 } from '@/contract/types'
 
 export const POSITION_CALLS = {
@@ -15,6 +16,8 @@ export const POSITION_CALLS = {
   'positions.flatten_all': 'positions_flatten_all',
   'positions.set_policy': 'positions_set_policy',
   'positions.assign_execution': 'positions_assign_execution',
+  'orders.preflight': 'orders_preflight',
+  'orders.place': 'orders_place',
 } as const
 
 export interface PositionQueries {
@@ -25,12 +28,14 @@ export interface PositionQueries {
 export interface PositionCommands {
   'orders.modify': { body: ModifyOrder; answer: Accepted }
   'orders.cancel': { body: OrderRequest; answer: Accepted }
-  'orders.cancel_all': { body: NoFields; answer: Accepted }
+  'orders.cancel_all': { body: NoFields; answer: AllCancelled }
   'positions.limit_exit': { body: LimitExit; answer: Accepted }
   'positions.flatten': { body: Flatten; answer: Accepted }
   'positions.flatten_all': { body: FlattenAll; answer: AllFlattened }
   'positions.set_policy': { body: SetPolicy; answer: Accepted }
   'positions.assign_execution': { body: AssignExecution; answer: Accepted }
+  'orders.preflight': { body: OrderTicket; answer: Preflight }
+  'orders.place': { body: PlaceOrder; answer: OrderPlaced }
 }
 
 export interface PositionTopics {

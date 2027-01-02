@@ -54,6 +54,7 @@ test('first start: the rule is said first, a short password is refused in the en
   await expect(pages(page)).toHaveCount(0)
   expect(await everything(page)).not.toContain(PASSWORD)
   await page.getByRole('button', { name: 'I have written it down' }).click()
+  await page.getByRole('button', { name: 'Go to the Dashboard' }).click() // the set-up list comes first (25 §2)
   await expect(pages(page)).toBeVisible()
   await expect(code).toHaveCount(0)
   const left = await everything(page)
@@ -138,7 +139,7 @@ test('a call that finds the session over brings the sign-in card, with the engin
 // What no recording can hold.
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
 const status = (answer: unknown) => ({ line: { op: 'system.status', request: {} }, answer, events: [] })
-const ready = (state: string, earlier = false) => status({ data_state: 'READY', owner: { state, earlier_install: earlier } })
+const ready = (state: string, earlier = false) => status({ data_state: 'READY', owner: { state, earlier_install: earlier, setup_due: false } })
 const login = (answer: unknown) => ({ line: { op: 'session.login', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x' } } }, answer, events: [] })
 
 test('the version of the engine stands in the corner', async ({ page, engine }) => {
@@ -251,7 +252,7 @@ test('at the press of Sign out the pages go, before the engine has answered, and
   await page.clock.install()
   const answered = gate()
   await engine.play(
-    { exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), logout({ command_id: 'x' }), version, ready('PRESENT')]) },
+    { exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), ready('PRESENT'), logout({ command_id: 'x' }), version, ready('PRESENT')]) },
     { before: (command) => (command === 'session_logout' ? answered.closed : undefined) },
   )
   await page.goto('/')
@@ -272,7 +273,7 @@ test('at the press of Sign out the pages go, before the engine has answered, and
 test('a sign-out keeps asking until the engine says itself that it is locked, whatever else it refuses', async ({ page, engine }) => {
   await page.clock.install()
   const other = { reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} }
-  const sent = listen(await engine.play({ exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), logout({ unexpected: true }), version, ready('PRESENT'), logout(other), ready('PRESENT'), logout(LOCKED), version, ready('PRESENT')]) }))
+  const sent = listen(await engine.play({ exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), ready('PRESENT'), logout({ unexpected: true }), version, ready('PRESENT'), logout(other), ready('PRESENT'), logout(LOCKED), version, ready('PRESENT')]) }))
   const logouts = () => sent.filter((one) => one.command === 'session_logout').length
   await page.goto('/')
   await page.clock.runFor(500)
@@ -613,7 +614,7 @@ test('an engine that refuses to say its state is shown in its own words, and is 
     if (command !== 'system_status') return reply
     asked += 1
     // The first question is the start screen's, which lets the card show.
-    return asked === 1 ? { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] } : reply
+    return asked === 1 ? { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false, setup_due: false } }, events: [] } : reply
   }
   await page.goto('/')
   await page.clock.runFor(500)

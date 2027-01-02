@@ -13,6 +13,27 @@ use std::time::Duration;
 /// Every setting of this build, in the order of 18.
 pub const MANIFEST: &[Entry] = &[
     Entry {
+        id: "journal.hang_limit_ms",
+        section: "Brokers & Routing",
+        label: "Longest wait for a stored record",
+        help: "Before an order leaves, Intellect writes a record of it to the disk of this \
+               computer. When that takes longer than this, the write counts as failed: new trades \
+               stop until you press Resume, and stops go out by a second way. With a shorter time \
+               a stop gets out sooner when the disk hangs; with a longer one a slow moment of the \
+               computer stops trading less often.",
+        level: Level::Advanced,
+        value_type: ValueType::Ms(Range {
+            min: 1,
+            max: None,
+            default: Shipped::One(1_000),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000)),
+        scope: Scope::Global,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
         id: "md.exec_quote_max_age_ms",
         section: "Instruments",
         label: "Oldest price a new trade may use",
@@ -568,7 +589,7 @@ pub const MANIFEST: &[Entry] = &[
                loss. When it is off, the sell price is not lowered for such a loss, and the other \
                rules decide.",
         level: Level::Advanced,
-        value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", true), ("day", true)])),
+        value_type: ValueType::Flag(Shipped::PerItem(&[("rapid", false), ("day", true)])),
         unit: None,
         factor: None,
         scope: Scope::Global,
@@ -729,10 +750,9 @@ pub const MANIFEST: &[Entry] = &[
         id: "shield.fresh_bid_max_age_s",
         section: "Shields",
         label: "Oldest bid a stop may use",
-        help: "While the bid of an option is older than this, Intellect judges its stops by the \
-               broker's own value of the option, or by the old bid if there is none, and a stop \
-               that sells does so at the market price, without a limit. With a longer time a stop \
-               can go by a bid that is no longer there.",
+        help: "This age decides when a stop judges a breach by the broker's value instead of the \
+               bid. A stop that sells sets a limit only from a bid at most as old as \"Oldest \
+               price a new trade may use\", and otherwise sells at the market price at once.",
         level: Level::Advanced,
         value_type: ValueType::Seconds(Range {
             min: 1,
@@ -1052,6 +1072,24 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "trade.cancel_entry_remainder_on_flat",
+        section: "Risk Rails",
+        label: "Cancel the rest of a buy once the trade is sold",
+        help: "When this is on and a trade has sold everything it bought while part of its buy \
+               order still waits, Intellect cancels the rest of that buy order, so you are not in \
+               the trade again after the move you wanted. Contracts that fill before the broker \
+               confirms the cancel still count and get their own sell. When it is off, the rest of \
+               the buy order works on, and each new fill opens the trade again with its own target \
+               and stop.",
+        level: Level::Advanced,
+        value_type: ValueType::Flag(Shipped::One(true)),
+        unit: None,
+        factor: None,
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Toggle,
+    },
+    Entry {
         id: "sim.slippage_ticks",
         section: "Mode",
         label: "Worse price of a simulated order",
@@ -1268,6 +1306,8 @@ pub const LANE_MAX_CONCURRENT: u32 = 1;
 /// The values of one version of the configuration, each as its type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// `journal.hang_limit_ms`
+    pub journal_hang_limit_ms: Duration,
     /// `md.exec_quote_max_age_ms`
     pub md_exec_quote_max_age_ms: Duration,
     /// `md.history.entry_gate_coverage_pct`
@@ -1346,6 +1386,8 @@ pub struct Settings {
     pub risk_fat_finger_pct: Pct,
     /// `venue.{venue}.account_summary_max_age_s`
     pub venue_account_summary_max_age_s: [(VenueId, Duration); 2],
+    /// `trade.cancel_entry_remainder_on_flat`
+    pub trade_cancel_entry_remainder_on_flat: bool,
     /// `sim.slippage_ticks`
     pub sim_slippage_ticks: u32,
     /// `sim.latency_ms`
@@ -1362,6 +1404,7 @@ impl Settings {
     /// `None` when a value is missing or is not of the type of its setting.
     pub fn of(values: &BTreeMap<String, SettingValue>) -> Option<Self> {
         Some(Self {
+            journal_hang_limit_ms: millis(values, "journal.hang_limit_ms")?,
             md_exec_quote_max_age_ms: millis(values, "md.exec_quote_max_age_ms")?,
             md_history_entry_gate_coverage_pct: percent(
                 values,
@@ -1454,6 +1497,10 @@ impl Settings {
             venue_account_summary_max_age_s: seconds_by_venue(
                 values,
                 "venue.{venue}.account_summary_max_age_s",
+            )?,
+            trade_cancel_entry_remainder_on_flat: flag(
+                values,
+                "trade.cancel_entry_remainder_on_flat",
             )?,
             sim_slippage_ticks: count(values, "sim.slippage_ticks")?,
             sim_latency_ms: millis(values, "sim.latency_ms")?,

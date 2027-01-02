@@ -294,7 +294,7 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `shield.{shield}.time_stop_extension_minutes` | minutes | 2 / 5 | 0–120 | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.extension_loss_enabled` | bool | false / false | — | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.extension_loss_pct` | pct | 0.06 / 0.08 | 0–1 | NEXT_TRADE | REQ-PRT-009 |
-| `shield.{shield}.soft_stop_enabled` | bool | true / true | — | NEXT_TRADE | REQ-PRT-009 |
+| `shield.{shield}.soft_stop_enabled` | bool | false / true | — | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.soft_stop_pct` | pct | 0.25 / 0.30 | 0–1 | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.soft_stop_modify_pct` | pct | 0.20 / 0.25 | 0–1 | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.max_hold_minutes` | minutes | 10 / 60 | 1–390 | NEXT_TRADE | REQ-PRT-009 |

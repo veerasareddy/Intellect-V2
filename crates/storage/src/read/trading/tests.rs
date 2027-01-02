@@ -432,6 +432,20 @@ fn an_order_says_what_the_venue_wrote_when_it_was_cancelled_and_that_nobody_know
     assert_eq!(order.cancel_text, Some(VenueText("too far".to_owned())));
 }
 
+/// 19 §4 (ADR-0060): an order carries the origin of its trade.
+#[test]
+fn an_order_has_the_origin_of_its_trade() {
+    for origin in [
+        TradeOrigin::Strategy,
+        TradeOrigin::Manual,
+        TradeOrigin::External,
+    ] {
+        let db = with_order();
+        change(&db, &format!("UPDATE trades SET origin = '{origin}'"));
+        let order = read(db, |it| it.orders_since(TsNs(0))).pop().unwrap();
+        assert_eq!(order.origin, origin);
+    }
+}
 /// 08 §Order. One that the owner settled with the broker can fill while its watch holds something.
 #[test]
 fn an_order_is_live_until_it_has_ended() {

@@ -337,7 +337,7 @@ The entries added by ADR-0044, each built with its refusal path in the milestone
 | `STOP_NEEDS_CONFIRMATION` | `MODE` | "When Intellect closes, it no longer watches your positions, and only what rests at the broker stays. Check the list of what is open, then confirm, or let Intellect run on" | The list and its token, with the fields of 19 §4 (Stop, restart and kill switch) |
 | `CONFIRMATION_REQUIRED` | `MODE` | "{action} lets new entries start again ({environment}, {auto_orders}, {active_strategies} active strategies). Confirm it, or leave it as it is" | `{action: text, environment: text, auto_orders: text, active_strategies: integer}`. `action` is "Releasing the kill switch" or "Turning live Dry Run off", and `auto_orders` the text of the Auto chip (16 §6) as it will be |
 | `PLATFORM_STOPPING` | `MODE` | "Intellect is stopping, so this is not possible now. If its window asks whether to quit or to keep running, answer there; otherwise there is nothing to do" | `{began_ts_ns: integer}` |
-| `DISK_SPACE_LOW` | `SYSTEM` | "Only {free_mb} MB are free on the disk that holds Intellect's data. At {limit_mb} MB or less no new entry is taken, so that every order can still be recorded; exits go on. Free some disk space" | `{free_mb: integer, limit_mb: integer}` |
+| `DISK_SPACE_LOW` | `SYSTEM` | "{answer}. While {limit_mb} MB or less are free on the disk that holds Intellect's data, or this is not known, no new entry is taken, so that every order can still be recorded; exits go on. Free some disk space, or look at the disk; Doctor in Diagnostics measures it again" | `{free_mb: integer or none, limit_mb: integer, folder: text or none, answer: text}`. `answer` is what the row of Doctor found (25 §9), in words that name the folder: that only so many MB are free on its disk, that the free space cannot be measured, with what the system answered or that it does not answer, or that it has not been measured since Intellect started. `folder` is the data folder of Intellect, missing only while nothing has named it yet. `free_mb` is missing when the system did not answer with a number (25 §9, ADR-0058) |
 | `VENUE_NOT_READY` | `VENUE` | "{venue} is not ready: {state}. No new order goes there, and none is sent anywhere else. Nothing to do while it connects; otherwise connect it in Config, Brokers & Routing" | `{venue: text, state: text}`. `venue` is the broker's name, or "The paper account" when a paper setting needs one (16 §4a). `state` says in plain words where the connection stands, "not linked" and "not enabled" among them |
 
 The entries added by ADR-0045, each built with its refusal path in the milestone that builds the path.
@@ -434,6 +434,7 @@ The entries whose names were reserved, each written by the task that built its r
 | `HALT_CONDITION_UNHEALTHY` | `MODE` | "Intellect stays halted, because what halted it is still wrong. The cause stands beside this. Put it right and press Resume again. If it stays, quit Intellect and open it again. Until then watch your open positions in the app of your broker" | `{conditions: list of text}`, the invariant name of 20 of each cause that is still wrong |
 | `JOURNAL_BUSY` | `SYSTEM` | "This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment" | `{operation: text}` |
 | `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` |
+| `INSTANCE_LOCK_LOST` | `SYSTEM` | "The lock file in {folder} was deleted or replaced, so a second Intellect could be running on the same data. No new entry is taken until Intellect is started again; stops and exits go on. Look whether another Intellect window is open on this data and close it, then quit Intellect and open it again when it suits" | `{folder: text}`, the data folder of Intellect |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
@@ -455,7 +456,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`,
-`SETTING_TAKES_EFFECT`, `INSTANCE_LOCK_LOST`, `SESSION_NOT_LOADED`, `PROPOSAL_TOO_OLD`, `DRAFT_WAITS`,
+`SETTING_TAKES_EFFECT`, `SESSION_NOT_LOADED`, `PROPOSAL_TOO_OLD`, `DRAFT_WAITS`,
 `ALERT_CHANGED`, `UNATTENDED_REQUIREMENTS_UNMET`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.

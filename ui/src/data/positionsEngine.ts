@@ -3,18 +3,21 @@
 // owner. Answers are passed on as the engine sent them.
 import { z } from 'zod'
 import type {
-  Order, Orders, OrderTrace, Positions, PositionsChanged, Venues,
+  AllCancelled, Order, Orders, OrderTrace, Positions, PositionsChanged, Venues,
 } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
 import { AMOUNT } from './statistics'
 import { topicCopies, type TopicCopy } from './topics'
 import { JOURNAL_EVENT } from './tradeRecord'
 import { CONTRACT } from './trades'
+import { VENUES } from './venues'
 
 const text = z.string()
 const word = text.nullable()
 const count = z.number().int().nonnegative()
 const book = z.enum(['LIVE', 'PAPER', 'DRY'])
+/** That of the trade: who placed it (19 §4, ADR-0060). */
+const origin = z.enum(['STRATEGY', 'MANUAL', 'EXTERNAL'])
 const mark = z.enum([
   'FILL_PROTECTION', 'SHIELD_REPRICE', 'SOFT_STOP', 'TIME_STOP_PROFIT_LOCK', 'EXTENSION_LOSS', 'HARD_STOP', 'MAX_HOLD',
   'STALE_SELL_RESCUE', 'LIQUIDATION_WINDOW', 'OWNER_MODIFY', 'OWNER_FLATTEN', 'OWNER_LIMIT_EXIT',
@@ -54,7 +57,7 @@ const exit = z.strictObject({
 })
 
 const position = z.strictObject({
-  trade_id: text, side: z.enum(['LONG', 'SHORT']), route, book, origin: z.enum(['STRATEGY', 'MANUAL', 'EXTERNAL']),
+  trade_id: text, side: z.enum(['LONG', 'SHORT']), route, book, origin,
   strategy: z.strictObject({ id: text, version: count, name: text }).nullable(),
   opened: text, qty: text, avg_cost: word, cost: AMOUNT.nullable(), quote, value: AMOUNT.nullable(), pnl: AMOUNT.nullable(), pnl_pct: word,
   policy: z.enum(['SYSTEM_MANAGED', 'USER_MANAGED', 'PROTECTION_ONLY', 'UNRESOLVED']),
@@ -81,7 +84,7 @@ const POSITIONS_CHANGED = contractSchema<PositionsChanged>()(z.strictObject({
 }))
 
 const orderFields = {
-  order_id: text, trade_id: text, contract: CONTRACT, route, side: z.enum(['BUY', 'SELL']), qty: text, filled_qty: text,
+  order_id: text, trade_id: text, contract: CONTRACT, route, origin, side: z.enum(['BUY', 'SELL']), qty: text, filled_qty: text,
   limit_px: word, avg_px: word, created: text,
   state: z.enum([
     'CREATED', 'NOT_SENT', 'SUBMITTING', 'ACKED', 'PARTIAL', 'FILLED', 'REJECTED', 'CANCEL_PENDING', 'CANCELLED', 'REPLACE_PENDING',
@@ -101,14 +104,11 @@ const trace = contractSchema<OrderTrace>()(z.strictObject({
   order: ORDER, shown: quote.nullable(), checked: quote.nullable(), native_contract: text, marketable: z.boolean().nullable(),
   events: z.array(JOURNAL_EVENT),
 }))
-const venues = contractSchema<Venues>()(z.strictObject({
-  venues: z.array(z.strictObject({
-    id: z.enum(['ibkr', 'tastytrade', 'sim']),
-    state: z.enum(['DISCONNECTED', 'CONNECTING', 'AUTHENTICATED', 'SYNCING', 'PROTECTION_SWEEP', 'READY', 'DEGRADED', 'DOWN']).nullable(),
-    accounts: z.array(z.strictObject({ account: text, shown: text })),
-  })),
-}))
 const flattened = z.strictObject({ command_id: text, left_out: z.array(z.strictObject({ trade_id: text, reason_code: text, message: text })) })
+/** Each order that Cancel all could not cancel, with the refusal `orders.cancel` gives for it (19 §4). */
+const cancelled = contractSchema<AllCancelled>()(z.strictObject({
+  command_id: text, left_out: z.array(z.strictObject({ order_id: text, reason_code: text, message: text })),
+}))
 
 /** Replaces the rows that changed where they stand, adds the new ones at the end. */
 function put<T>(held: readonly T[], changes: readonly T[], id: (one: T) => string): T[] {
@@ -178,14 +178,17 @@ export function positionsEngine(inside: () => boolean = insideApp, transport?: T
   return {
     positions: positionsCopy(transport),
     orders: ordersCopy(transport),
-    venues: (): Promise<Answer<Venues>> => bridge.query('venues.list', {}, venues),
+    venues: (): Promise<Answer<Venues>> => bridge.query('venues.list', {}, VENUES),
     trace: (orderId: string): Promise<Answer<OrderTrace>> => bridge.query('orders.trace', { order_id: orderId }, trace),
     modify: (orderId: string, limit: string, qty: string | null) =>
       bridge.command('orders.modify', { order_id: orderId, limit_px: limit, ...(qty === null ? {} : { qty }) }, ACCEPTED).send(),
     cancel: (orderId: string) => bridge.command('orders.cancel', { order_id: orderId }, ACCEPTED).send(),
-    cancelAll: () => bridge.command('orders.cancel_all', {}, ACCEPTED).send(),
+    cancelAll: () => bridge.command('orders.cancel_all', {}, cancelled).send(),
     limitExit: (tradeId: string, limit: string) =>
       bridge.command('positions.limit_exit', { trade_id: tradeId, price: { limit_px: limit } }, ACCEPTED).send(),
+    /** A limit sell that earns this share over what the position cost; the engine works the price out. */
+    limitExitOverCost: (tradeId: string, share: string) =>
+      bridge.command('positions.limit_exit', { trade_id: tradeId, price: { over_cost_pct: share } }, ACCEPTED).send(),
     flatten: (tradeId: string, unconfirmed: boolean) =>
       bridge.command('positions.flatten', { trade_id: tradeId, ...(unconfirmed ? { position_unconfirmed: true } : {}) }, ACCEPTED).send(),
     flattenAll: (unconfirmed: readonly string[]) =>

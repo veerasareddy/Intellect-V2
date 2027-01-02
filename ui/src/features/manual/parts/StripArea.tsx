@@ -1,21 +1,27 @@
-import type { Positions } from '@/data/positions'
 import { CommandBanner } from '@/shared/CommandBanner'
-import type { StripView } from '../useStripView'
-import type { useStripActions } from '../useStripActions'
+import { listed } from '@/shared/positions/orders'
+import { ActionDialogs } from '@/shared/positions/ActionDialogs'
+import type { Actions } from '@/shared/positions/useActions'
+import type { Book } from '../useBook'
 import { OrdersStrip } from './OrdersStrip'
 import { PositionsStrip } from './PositionsStrip'
 import styles from './StripArea.module.css'
-interface AreaProps { readonly symbol: string; readonly strip: Positions | null; readonly view: StripView; readonly actions: ReturnType<typeof useStripActions> }
-/** The working orders and positions of the instrument on screen. If they could not be loaded the strip says so instead of looking empty. */
-export function StripArea({ symbol, strip, view, actions }: AreaProps) {
+
+interface AreaProps { readonly symbol: string; readonly book: Book; readonly actions: Actions; readonly selected: string | null; readonly onSelect: (tradeId: string) => void }
+
+/** The working orders and positions of the instrument on screen, with the questions they ask before a command. */
+export function StripArea({ symbol, book, actions, selected, onSelect }: AreaProps) {
+  const mine = (row: { contract: { instrument: string } | null }): boolean => row.contract?.instrument === symbol
+  const orders = book.orders === null ? null : listed(book.orders).filter(mine)
+  const rows = book.data === null ? null : book.positions.filter(mine)
   return (
     <>
-      <CommandBanner banner={actions.banner} onClose={actions.clearBanner} />
+      {actions.banners.map((banner) => <CommandBanner key={banner.subject} banner={banner} onClose={() => { actions.clearBanner(banner.subject) }} />)}
       <div className={styles.strip}>
-        <OrdersStrip symbol={symbol} orders={view.orders} busy={actions.busy} onAsk={actions.ask} />
-        <PositionsStrip symbol={symbol} rows={view.positions} selected={view.selected?.trade_id ?? null} busy={actions.busy} onSelect={view.select} onAsk={actions.ask} />
+        <OrdersStrip symbol={symbol} orders={orders} pending={actions.pending} onAsk={actions.ask} />
+        <PositionsStrip symbol={symbol} rows={rows} old={book.old} selected={selected} pending={actions.pending} onSelect={onSelect} onAsk={actions.ask} />
       </div>
-      {strip === null ? <p className={styles.note} role="alert">Positions and orders could not be loaded. Do not rely on this strip.</p> : null}
+      <ActionDialogs actions={actions} seen={book.seen} />
     </>
   )
 }

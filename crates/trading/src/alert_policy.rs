@@ -7,12 +7,14 @@
 
 mod checks;
 mod exits;
+mod safety;
 mod start;
 #[cfg(test)]
 mod tests;
 
 pub use checks::{Checked, is_checked, of_a_check};
 pub use exits::{OpenExit, is_named, of_a_stranger, of_exits, of_gap};
+pub use safety::{halted_by, lock_lost, quote_at_stake};
 pub use start::{UNPLANNED_STOP, did_not_finish, is_repeated, unplanned_stop};
 
 use exits::TAKEN_OVER;
@@ -30,9 +32,8 @@ use intellect_core::reason::{Evidence, EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::Outcome;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    AlertScope, AlertSeverity, CancelCause, ExecutionReport, HaltCause, Management, OrderPurpose,
-    OrderState, ProtectionState, ReceiptStatus, RejectClass, ShieldState, TradeState, UnknownCause,
-    VenueState,
+    AlertScope, AlertSeverity, CancelCause, ExecutionReport, Management, OrderPurpose, OrderState,
+    ProtectionState, ReceiptStatus, RejectClass, ShieldState, TradeState, UnknownCause, VenueState,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -107,6 +108,7 @@ keys! {
     FLUSH_LAG = "engine.journal.flush_lag.v1", Critical, Critical;
     LATENCY = "engine.latency.breach.v1", Warning, Critical;
     DOCTOR = "engine.doctor.warning.v1", Warning, Info;
+    LOCK_LOST = "engine.instance_lock.lost.v1", Critical, Critical;
 }
 
 /// What one record, or one named state of the engine, asks of the inbox.
@@ -632,37 +634,6 @@ fn end_with(key: Key, scope: AlertScope, then: Raise) -> Wish {
         cause,
         scope,
         then,
-    }
-}
-
-/// The platform is halted by this. The engine asks for it also at a start, where no new record says
-/// so.
-pub fn halted_by(cause: HaltCause) -> Raise {
-    let what = match cause {
-        HaltCause::JournalAppendFailures => {
-            "Intellect cannot store what it does. Look whether the disk of this computer is full"
-        }
-        HaltCause::DatabaseIntegrity => {
-            "The stored data of Intellect did not pass a check, so records can be wrong or missing"
-        }
-        HaltCause::EngineHeartbeatAge => {
-            "The part of Intellect that trades stood still or has ended, so stops may not run"
-        }
-        HaltCause::LedgerUnbalancedEntries => {
-            "The books of Intellect did not balance, so its figures can be wrong"
-        }
-    };
-    Raise {
-        state: Some(cause.to_string()),
-        ..raise(
-            HALTED,
-            AlertScope::Platform,
-            format!(
-                "Intellect is halted and opens no new trade. {what}. Compare your positions with \
-                 the app of your broker. It does not end by itself: when you have found the cause, \
-                 press Resume"
-            ),
-        )
     }
 }
 

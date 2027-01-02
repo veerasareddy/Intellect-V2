@@ -28,6 +28,7 @@ mod shield;
 mod tests;
 mod told;
 mod trade;
+mod waits;
 mod window;
 
 pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
@@ -43,6 +44,7 @@ pub use sell_bound::BoundSource;
 pub use shield::{HandBack, MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
 pub use told::{NotClosed, OpenExit};
 pub use trade::{Difference, Lent};
+pub use waits::Waits;
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
 use intellect_core::calendar::SessionDate;
@@ -263,6 +265,9 @@ pub struct Wiring<'a> {
     pub cancels_remainder: &'a dyn Fn(u64) -> bool,
     /// The values of the stop ladder in this version of the configuration.
     pub ladder: &'a dyn Fn(u64) -> LadderSettings,
+    /// The bid of a contract at this moment, when it is qualified by itself and so may price a rung
+    /// (REQ-MD-015, 13 §5). `None` otherwise.
+    pub qualified_bid: &'a dyn Fn(&ContractId, TsNs, MonoNs) -> Option<Px>,
     /// The values of a shield in this version of the configuration.
     pub shield: &'a dyn Fn(u64, ShieldKind) -> ShieldSettings,
     /// For how long the options on an underlying could be traded between two moments: the market
@@ -281,6 +286,8 @@ pub struct Wiring<'a> {
     /// After a Resume the journal takes over what was made while it had failed. No command leaves
     /// then (16 §7).
     pub is_replaying: bool,
+    /// `journal.hang_limit_ms` in force now: for how long a sell in CREATED covers (13 §6).
+    pub hang_limit: Duration,
     pub waits: Waits,
 }
 
@@ -314,23 +321,6 @@ impl Closed {
         ];
         Reason::new(ReasonCode::SessionClosed, evidence)
     }
-}
-
-/// The settings that say how long the account waits.
-#[derive(Clone, Copy, Debug)]
-pub struct Waits {
-    /// `venue.{venue}.ack_timeout_ms`.
-    pub ack_timeout: Duration,
-    /// `protection.replace_gap_max_ms`.
-    pub replace_gap: Duration,
-    /// `mode.fee_final_timeout_min`.
-    pub fee_report: Duration,
-    /// `order.unknown_min_settle_s`.
-    pub unknown_min_settle: Duration,
-    /// `expiry.settlement_report_timeout_h`.
-    pub settlement_report: Duration,
-    /// `venue.reconcile_interval_s`.
-    pub reconcile: Duration,
 }
 
 /// What came out of one input.
@@ -438,8 +428,7 @@ impl Account {
     /// Each order that can still fill, whoever placed it. One whose cancel is on its way is among
     /// them: another order can wait for its end, and only the owner's cancel stops that one too.
     pub fn can_be_cancelled(&self) -> impl Iterator<Item = OrderId> {
-        let orders = self.orders.all();
-        let open = orders.filter(|it| it.keeps_open().is_some());
+        let open = self.orders.all().filter(|it| it.keeps_open().is_some());
         open.map(|order| order.created().order_id)
     }
 

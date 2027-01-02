@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import type { Positions } from '@/contract/types'
 import { positionsEngine, type PositionsEngine } from '@/data/positionsEngine'
+import { BrokerChip } from '@/shared/BrokerChip'
 import { Chip } from '@/shared/Chip'
 import { CommandBanner } from '@/shared/CommandBanner'
 import { etClock, etDate } from '@/shared/etTime'
-import { brokerConnected } from '@/shared/figures'
 import { NeedsApp } from '@/shared/NeedsApp'
 import { PageHeader } from '@/shared/PageHeader'
 import { isOld } from '@/shared/useAsked'
 import { useNow } from '@/shared/useNow'
-import { isWorking, listed } from './logic/orders'
+import { isWorking, listed } from '@/shared/positions/orders'
 import { timeLeft } from './logic/session'
-import { ActionDialogs } from './parts/ActionDialogs'
+import { ActionDialogs } from '@/shared/positions/ActionDialogs'
 import { Hero } from './parts/Hero'
 import { PositionsTable } from './parts/PositionsTable'
 import { ProtectionNotice } from './parts/ProtectionNotice'
@@ -21,8 +21,8 @@ import { SessionPulse } from './parts/SessionPulse'
 import { TargetDistance } from './parts/TargetDistance'
 import { TraceDrawer } from './parts/TraceDrawer'
 import { WorkingOrdersTable } from './parts/WorkingOrdersTable'
-import type { Seen } from './logic/plan'
-import { useActions, type Actions } from './useActions'
+import type { Seen } from '@/shared/positions/plan'
+import { useActions, type Actions } from '@/shared/positions/useActions'
 import { EVERY_MS, useFigures, type Figures } from './useFigures'
 import styles from './PositionsPage.module.css'
 
@@ -54,7 +54,7 @@ function Chips({ figures, old }: { figures: Figures; old: boolean }) {
   const orders = feed(figures, old)
   return (
     <>
-      {venues === null ? null : <Chip tone={brokerConnected(venues) && !old ? 'live' : 'offline'}>{brokerConnected(venues) ? 'Broker Connected' : 'Broker Offline'}</Chip>}
+      {venues === null ? null : <BrokerChip venues={venues} old={old} />}
       <Chip tone={orders.tone}>{orders.text}</Chip>
       <ModeChips mode={figures.mode.data} />
     </>

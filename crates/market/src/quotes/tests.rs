@@ -1,5 +1,5 @@
 use super::*;
-use intellect_core::market_types::{BarSeries, PriceBasis, QuoteSide};
+use intellect_core::market_types::{BarSeries, PriceBasis, QuoteSide, Unqualified};
 use intellect_core::num::Reading;
 use intellect_core::rule::TimeFrame;
 
@@ -143,6 +143,11 @@ impl Hub {
 
     fn call_at(&self, ms: i64) -> Result<(), Unqualified> {
         self.judged(call(), ms)
+    }
+    /// Whether the bid of the call alone may price a rung (REQ-MD-015).
+    fn bid_at(&self, ms: i64) -> Result<(), Unqualified> {
+        let values = self.book.values(&SeriesKey::Contract(call()));
+        qualified_bid(values, self.book.connection(), at(ms), MAX_AGE)
     }
 }
 
@@ -683,6 +688,52 @@ fn t_fsm_157_each_condition_that_fails_has_its_reason() {
     assert_eq!(hub.call_at(1), Err(Unqualified::SideMissing));
 }
 
+/// REQ-MD-015, 13 §5 (ADR-0060): a rung asks of the bid side alone what an entry asks of each side.
+/// The ask is not needed, and a bid above it is still a bid.
+#[test]
+fn a_rung_needs_a_bid_that_qualifies_by_itself() {
+    let mut hub = Hub::connected();
+    hub.gets(0, of_call(now("4.00"), SideChange::Unchanged));
+    assert_eq!(hub.call_at(0), Err(Unqualified::SideMissing));
+    assert_eq!(hub.bid_at(0), Ok(()));
+    assert_eq!(hub.bid_at(2_000), Ok(()));
+    // An ask that comes shows that the feed lives and that the bid has not changed.
+    hub.gets(2_000, of_call(SideChange::Unchanged, now("3.90")));
+    assert_eq!(hub.bid_at(4_000), Ok(()));
+    assert_eq!(hub.bid_at(4_001), Err(Unqualified::Unconfirmed));
+    // The age of the provider counts: as great as the limit is still good, one more is not.
+    for (source, verdict) in [(2_000, Ok(())), (1_999, Err(Unqualified::BidStale))] {
+        let mut hub = Hub::connected();
+        let bid = side("4.00", Some(10), Some(at(source)));
+        hub.gets(4_000, of_call(bid, SideChange::Unchanged));
+        assert_eq!(hub.bid_at(4_000), verdict);
+    }
+    // Quiet, it stays good while the feed says that it lives.
+    let mut hub = Hub::connected();
+    hub.gets(0, of_call(now("4.00"), SideChange::Unchanged));
+    assert_eq!(hub.bid_at(2_001), Err(Unqualified::Unconfirmed));
+    hub.gets(9_000, FeedEvent::Alive);
+    assert_eq!(hub.bid_at(9_000), Ok(()));
+    assert_eq!(hub.bid_at(11_001), Err(Unqualified::Unconfirmed));
+    for (bid, reason) in [
+        (side("4.00", Some(0), None), Unqualified::ZeroSize),
+        (side("4.00", None, None), Unqualified::ZeroSize),
+        (now("0"), Unqualified::SideMissing),
+        (SideChange::Unchanged, Unqualified::SideMissing),
+    ] {
+        let mut hub = Hub::connected();
+        hub.gets(0, of_call(bid, now("4.10")));
+        assert_eq!(hub.bid_at(0), Err(reason));
+    }
+    // A bid of the epoch before does not price a rung.
+    let mut hub = Hub::connected();
+    hub.gets(0, of_call(now("4.00"), now("4.10")));
+    hub.epoch = 2;
+    hub.gets(100, FeedEvent::Connected);
+    assert_eq!(hub.bid_at(100), Err(Unqualified::EpochChanged));
+    hub.gets(101, of_call(now("4.00"), SideChange::Unchanged));
+    assert_eq!(hub.bid_at(101), Ok(()));
+}
 /// Scenario 33: the age of a side is its own.
 #[test]
 fn quote_side_stale_a_fresh_side_beside_an_old_one_does_not_qualify() {

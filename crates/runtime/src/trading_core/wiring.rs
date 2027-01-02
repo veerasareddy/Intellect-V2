@@ -3,6 +3,7 @@
 use super::{Venue, WAITS, World};
 use intellect_core::id::IdSource;
 use trading::account::Wiring;
+use trading::risk::Now;
 
 /// What becomes of the records that a step makes, as the wiring says it to the account.
 #[derive(Clone, Copy)]
@@ -28,9 +29,11 @@ pub(super) fn wired<T>(
         official_close: &|_, _| None,
         session: &|underlying, now| world.session(underlying, now),
         capabilities: &world.capabilities,
-        // `trade.cancel_entry_remainder_on_flat` is not in the manifest yet.
-        cancels_remainder: &|_| false,
+        cancels_remainder: &|version| world.values.cancels_remainder(version),
         ladder: &|version| world.values.ladder(version),
+        qualified_bid: &|contract, ts_ns, mono_ns| {
+            world.qualified_bid(contract, Now { ts_ns, mono_ns })
+        },
         shield: &|version, shield| world.values.shield(version, shield),
         market_time: &|underlying, from, to| world.market_time(underlying, from, to),
         liquidation_offset: &|version| world.values.liquidation_offset(version),
@@ -38,6 +41,7 @@ pub(super) fn wired<T>(
         can_record: records.can_record,
         only_less_risk: records.only_less_risk,
         is_replaying: records.is_replaying,
+        hang_limit: world.in_force.now().settings().journal_hang_limit_ms,
         waits: WAITS,
     })
 }

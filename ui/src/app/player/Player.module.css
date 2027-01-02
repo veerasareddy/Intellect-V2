@@ -22,7 +22,6 @@
 .leave { border-color: var(--amber); color: var(--amber); }
 .button:disabled, .leave:disabled { opacity: 0.45; cursor: default; }
 .link { color: var(--cyan); font-size: 12px; }
-.offer { margin: 0; text-align: center; padding-top: var(--space-2); }
 .note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
 .bad { margin: 0; font-size: 11px; line-height: 1.5; color: var(--red); }
 .label { font: 700 11px var(--font-ui); color: var(--text); }

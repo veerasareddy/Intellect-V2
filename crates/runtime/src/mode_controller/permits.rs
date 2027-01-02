@@ -2,6 +2,7 @@
 
 use super::state::{State, halted_by};
 use super::text;
+use intellect_core::contract::ContractId;
 use intellect_core::enums::SafetyState;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 
@@ -23,6 +24,11 @@ pub enum Action {
     CancelSellAboveLong,
     Flatten,
     CancelClosingBuy,
+    /// The owner takes a position over, USER_MANAGED (13 §6).
+    TakeOver,
+    /// Every other policy of a position, a hand-back included, an assignment, and the owner's word
+    /// on an unclear order.
+    OtherPolicy,
     ConfigApply,
     /// The exception in the row of `ConfigApply`.
     TurnDryRunOn,
@@ -51,6 +57,16 @@ enum Refused {
 }
 
 pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
+    judge_on(action, None, state)
+}
+
+/// The same for an action on this contract. An entry meets the blocks of the platform and those
+/// of its own scope, Go Live and an update every block (16 §7, "in scope").
+pub(super) fn judge_on(
+    action: Action,
+    on: Option<&ContractId>,
+    state: &State,
+) -> Result<(), Reason> {
     let refused = match action {
         Action::AutomatedEntry
         | Action::ManualEntry
@@ -72,6 +88,8 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         | Action::CancelSellAboveLong
         | Action::Flatten
         | Action::CancelClosingBuy
+        | Action::TakeOver
+        | Action::OtherPolicy
         | Action::TurnDryRunOn
         | Action::StudioOther
         | Action::EngageKillSwitch
@@ -93,7 +111,8 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         return Err(state.halted());
     }
     // A block is what makes the platform DEGRADED.
-    let mut blocks = state.blocks().into_iter();
+    let scoped = state.scoped_on(action, on);
+    let mut blocks = state.blocks().into_iter().chain(scoped);
     blocks.next().filter(|_| blocks_too).map_or(Ok(()), Err)
 }
 
@@ -121,10 +140,11 @@ pub(super) fn resume(state: &State) -> Result<(), Reason> {
         let evidence = [("kind", text("halt")), ("id", text("HALTED"))];
         return Err(Reason::new(ReasonCode::UnknownId, evidence));
     }
-    if state.unhealthy.is_empty() {
+    let unhealthy = state.still_unhealthy();
+    if unhealthy.is_empty() {
         return Ok(());
     }
-    let conditions = state.unhealthy.iter().map(ToString::to_string).collect();
+    let conditions = unhealthy.iter().map(ToString::to_string).collect();
     let evidence = [("conditions", EvidenceValue::Texts(conditions))];
     Err(Reason::new(ReasonCode::HaltConditionUnhealthy, evidence))
 }

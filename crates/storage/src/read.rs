@@ -170,6 +170,14 @@ impl Reader {
         let ended = ended.map_err(|error| ReadError(Cause::Owner(error)))?;
         Ok(ended.unwrap_or(false))
     }
+    /// Whether the set-up list comes back at a start (25 §2): no `owner.finish_setup` has said that it
+    /// does not. `false` before there is an owner.
+    pub fn setup_list_shown(&self) -> Result<bool, ReadError> {
+        let sql = "SELECT setup_list_shown FROM owner_profile";
+        let shown = self.0.query_row(sql, [], |row| row.get(0)).optional();
+        let shown = shown.map_err(|error| ReadError(Cause::Owner(error)))?;
+        Ok(shown.unwrap_or(false))
+    }
 
     /// What the ModeController held at its last record.
     pub fn modes(&self) -> Result<StoredModes, ReadError> {
@@ -1119,6 +1127,23 @@ mod tests {
         assert!(error.starts_with(start), "{error}");
     }
 
+    #[test]
+    fn t_api_178_the_set_up_list_comes_back_until_its_row_says_otherwise() {
+        let temp = Temp::new("setup-list");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert!(!reader.setup_list_shown().unwrap());
+        let sql = "INSERT INTO owner_profile VALUES (1, 'x', 1, 1, NULL, 0, 1)";
+        writer.execute(sql, []).unwrap();
+        assert!(reader.setup_list_shown().unwrap());
+        let sql = "UPDATE owner_profile SET setup_list_shown = 0";
+        writer.execute(sql, []).unwrap();
+        assert!(!reader.setup_list_shown().unwrap());
+        writer.execute("DROP TABLE owner_profile", []).unwrap();
+        let error = reader.setup_list_shown().unwrap_err().to_string();
+        let start = "cannot read the table of the owner: ";
+        assert!(error.starts_with(start), "{error}");
+    }
     #[test]
     fn a_row_that_cannot_be_read_is_an_error_with_its_cause() {
         let temp = Temp::new("not-read");

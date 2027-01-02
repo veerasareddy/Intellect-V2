@@ -14,6 +14,7 @@ use super::planned_stop::Planned;
 use super::*;
 use crate::engine::EngineError;
 use crate::failure;
+use crate::mode_controller::blocks::{Disk, disk_space_low};
 use bench::{command, owner_command, venue_of};
 use intellect_core::event::{
     AllocationChanged, ModeChanged, OrderCancelRequested, OrderCreated, OrderNotAccepted,
@@ -24,7 +25,7 @@ use intellect_core::num::Pct;
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
     DurableCommand, LadderState, Management, NativeOrderIdentity, OrderPurpose, OrderTerms,
-    ProtectionState, VenueCommand, VenueOrder,
+    ProtectionState, ReplaceMode, VenueCommand, VenueOrder,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -601,6 +602,24 @@ fn t_fsm_299_t_fsm_300_the_hard_stop_sells_and_a_resume_brings_everything_into_t
     both.nothing_left_without_a_record();
 }
 
+/// T-REL-009, 10 §2, ADR-0058: after a failed journal the condition is healthy again only when the
+/// check of the disk passes. So the Resume is refused before the first answer and at FAIL, and taken
+/// once the disk has room.
+#[test]
+fn t_rel_009_a_resume_after_a_failed_journal_waits_for_a_disk_that_has_room() {
+    let (mut both, _) = Both::with_a_position();
+    both.fails();
+    let modes = both.bench.modes.clone();
+    let full = disk_space_low(None, Some(400), "only 400 MB are free");
+    for disk in [Disk::default(), Disk::Blocks(full)] {
+        modes.disk(disk);
+        let refused = Err("HALT_CONDITION_UNHEALTHY".to_owned());
+        assert_eq!(both.resumes(), refused);
+        assert_eq!(modes.platform_mode(), PlatformMode::Halted);
+    }
+    modes.disk(Disk::Passes);
+    assert_eq!(both.resumes(), Ok(()));
+}
 /// T-FSM-300: between the Resume and READY the broker is asked for everything once more.
 #[test]
 fn t_fsm_300_after_the_resume_no_entry_is_taken_before_the_broker_was_compared() {
@@ -1006,6 +1025,40 @@ fn the_wish_to_end_an_entry_goes_into_the_emergency_log() {
     assert_eq!(wishes.len(), 1);
 }
 
+/// 10 §2, "A cancel that can only be wished" (ADR-0060): the change of the target has not settled,
+/// so the owner's cancel of it is a wish alone. It goes into the emergency log, and a start after
+/// that has it in the journal, so the sell does not work on unwanted.
+#[test]
+fn the_wish_to_end_a_sell_goes_into_the_emergency_log_and_outlives_a_start() {
+    let (mut both, target) = Both::with_a_position();
+    both.bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    both.bench
+        .venue
+        .lock()
+        .broker
+        .fault(Call::Replace, Broken::Unanswered);
+    let own = owner_command(both.next());
+    let terms = (Some(px("4.90")), None);
+    let moved = both
+        .bench
+        .answer(|core| core.modify(own, target.order_id, terms));
+    assert_eq!(moved, Ok(Ok(())));
+    both.goes_on(3);
+    both.fails();
+    let own = owner_command(both.next());
+    let ends = both
+        .bench
+        .answer(|core| core.cancel(own, target.order_id, CancelCause::Owner));
+    assert_eq!(ends, Ok(Ok(())));
+    both.settles();
+    let is_wish = |it: &Record| {
+        matches!(&it.event, Event::OrderCancelRequested(OrderCancelRequested { order_id, is_wish: true, .. })
+            if *order_id == target.order_id)
+    };
+    assert!(both.file().iter().any(is_wish), "{:?}", both.file());
+    let both = both.restarts();
+    assert!(both.records_of_the_core().iter().any(is_wish));
+}
 /// 10 §2 step 4: the Resume fails, nothing of it is in the journal, and the platform is halted as
 /// before. What reduces risk still goes by the emergency log.
 #[test]
@@ -1155,6 +1208,41 @@ fn t_fsm_100_a_planned_stop_ends_with_its_mark_in_the_emergency_log() {
     assert!(is_mark(in_the_journal(&setup.temp.0).last().unwrap()));
 }
 
+/// Scenario 99 (26 §2), its last clause: a stop that is asked in BOOTING, RECONCILING, REPLAYING or
+/// HALTED shows a list that says what is not known (19 §4), and the owner's word begins it from there.
+/// That the latch of HALTED holds after the next start is
+/// `t_fsm_100_a_stop_refuses_new_exposure_and_nothing_that_lowers_it` (`mode_controller/tests/stopping.rs`).
+#[test]
+fn scenario_99_a_stop_asked_before_the_start_has_finished_says_what_is_not_known() {
+    let asks = |both: &mut Both, mode: PlatformMode| {
+        assert_eq!(both.bench.modes.platform_mode(), mode);
+        let list = Planned::of(&both.bench).begins(&mut both.bench);
+        assert_eq!(list["state_known"], false, "{mode:?}: {list}");
+        list
+    };
+    for (is_loaded, mode) in [
+        (false, PlatformMode::Booting),
+        (true, PlatformMode::Reconciling),
+    ] {
+        let mut both = Both::new();
+        both.bench.modes.begin_stop(false);
+        both.bench.modes.keep_running(is_loaded);
+        let list = asks(&mut both, mode);
+        assert_eq!(list["venues_not_ready"], json!([]), "{mode:?}: {list}");
+    }
+    // The latch is named in both, until the Resume has committed its records and released it.
+    let mut both = Both::new();
+    both.fails();
+    let (_, list) = both.in_the_middle_of_a_resume(|both| asks(both, PlatformMode::Replaying));
+    assert_eq!(list["halt"], "journal_append_failures", "{list}");
+    // What 19 §4 calls not known is the start or a venue, so in HALTED the venue is the one that is lost.
+    let mut both = Both::new();
+    both.fails();
+    both.bench.loses_the_venue();
+    let list = asks(&mut both, PlatformMode::Halted);
+    assert_eq!(list["venues_not_ready"], json!(["sim"]), "{list}");
+    assert_eq!(list["halt"], "journal_append_failures", "{list}");
+}
 /// A second call of the same Resume gets the same answer, and a second failure is one like the first.
 #[test]
 fn a_resume_counts_once_and_the_journal_can_fail_again_after_it() {
@@ -1222,6 +1310,8 @@ fn req_prt_013_the_net_does_not_count_the_time_of_a_resume() {
         let account = both.bench.core.seats[0].account();
         account.longest_without_cover()
     };
+    // The sell in CREATED is believed for `journal.hang_limit_ms`, 1 s.
+    both.goes_on(10);
     let bare = without_cover(&both);
     both.goes_on(1);
     assert_eq!(without_cover(&both), bare + TICK);

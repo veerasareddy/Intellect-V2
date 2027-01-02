@@ -10,7 +10,9 @@ use super::{
 use crate::boot::Linked;
 use crate::boot::failed::{self, Failed};
 use crate::config_authority::InForce;
+use crate::health::disk::FreeSpace;
 use crate::health::{self, Health, ToHealth};
+use crate::integrity::Integrity;
 use crate::log;
 use crate::market_loop::day::{self, Scratch};
 use crate::market_loop::{self, Market, Played, Threads};
@@ -40,7 +42,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use storage::instance::InstanceLock;
+use storage::disk;
+use storage::instance::{InstanceLock, LockLook};
 use storage::journal::{JournalError, JournalWriter};
 use storage::paths::{BUILD, COMMIT, DataDir, build_name};
 use storage::read::{Broken, Fault, Reader};
@@ -294,6 +297,7 @@ impl Opened {
         let trades = trades::start(of_trades).map_err(StartError::Thread)?;
         let notify = notify.start(ways.to_do).map_err(StartError::Thread)?;
         let health = shared.start_health(self.parts.tables, market.0.clone(), in_doubt)?;
+        let integrity = shared.start_integrity()?;
         let running = AllThreads {
             core: (shared.core.clone(), thread),
             notify: (shared.notify.clone(), notify),
@@ -301,6 +305,7 @@ impl Opened {
             market,
             trades,
             health,
+            integrity,
             trading,
             held: self.held,
         };
@@ -375,6 +380,7 @@ impl Shared<'_> {
             owner: OwnerStatus {
                 state,
                 earlier_install: false,
+                setup_due: true,
             },
             session: self.session.clone(),
             config: Publisher::new(Topic::Config.to_string()),
@@ -414,6 +420,11 @@ impl Shared<'_> {
         in_doubt: Vec<Fault>,
     ) -> Result<(ToHealth, JoinHandle<()>), StartError> {
         let (to_health, jobs) = health::way();
+        let free_space = FreeSpace::start(
+            Box::new(disk::free_bytes),
+            self.dir.path().to_owned(),
+            self.modes.clone(),
+        );
         let health = Health::new(health::Parts {
             journal: Arc::clone(&self.journal),
             reader,
@@ -428,9 +439,19 @@ impl Shared<'_> {
             is_played: !self.is_own,
             registry: Arc::clone(&self.registry),
             data: self.dir.path().to_owned(),
+            lock: LockLook::of(self.dir),
+            free_space: free_space.map_err(StartError::Thread)?,
         });
         let thread = health.start(jobs).map_err(StartError::Thread)?;
         Ok((to_health, thread))
+    }
+    /// The hourly check of the owner's data alone: a played session has a folder of its own, and a
+    /// start that failed has halted already.
+    fn start_integrity(&self) -> Result<Option<Integrity>, StartError> {
+        let integrity = self
+            .is_own
+            .then(|| Integrity::start(self.dir.clone(), self.modes.clone()));
+        integrity.transpose().map_err(StartError::Thread)
     }
 
     fn engine(
@@ -474,6 +495,7 @@ struct AllThreads {
     market: (ToThread<Market>, Threads),
     trades: (ToThread<Trades>, JoinHandle<()>),
     health: (ToHealth, JoinHandle<()>),
+    integrity: Option<Integrity>,
     trading: Option<Running>,
     held: Option<(Arc<Scratch>, InstanceLock)>,
 }
@@ -488,6 +510,8 @@ impl AllThreads {
         // The same holds for this one. It has nothing in its hands that must be kept.
         self.health.0.end();
         let _ = self.health.1.join();
+        // Its check reads the file, so it ends before the journal.
+        drop(self.integrity);
         // Its reader closes before the journal, and it waits for neither of the two.
         let _ = self.trades.0.0.send(None);
         let _ = self.trades.1.join();

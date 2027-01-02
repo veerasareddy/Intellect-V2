@@ -1,46 +1,53 @@
-import { useEffect, useMemo, useReducer } from 'react'
-import type { Manual, OptionView } from '@/data/manual'
-import type { Positions } from '@/data/positions'
-import { buyState } from './logic/buyButton'
-import { neighbourStrike, optionAt, pickByDelta } from './logic/chain'
-import { followOrder } from './logic/follow'
-import { buildRequest } from './logic/request'
-import { initialTicket, ticketReducer, type Right } from './logic/ticket'
+// The ticket in one place: the choice, whether it can be built, its check, and the order flow after BUY.
+import { useReducer } from 'react'
+import type { OptionChain } from '@/contract/types'
+import type { TicketEngine } from '@/data/ticketEngine'
 import { useLocks } from '@/shared/locks'
+import { useNow } from '@/shared/useNow'
+import { usePageActive } from '@/shared/usePageActive'
+import { buyState } from './logic/buyButton'
+import { neighbourStrike, pickByDelta } from './logic/chain'
+import { atStrike, type Contract } from './logic/market'
+import { buildTicket, type Built } from './logic/request'
+import type { Route } from './logic/route'
+import { INITIAL_TICKET, ticketReducer, type Right } from './logic/ticket'
+import type { Entry } from './useEntry'
 import { useOrderFlow } from './useOrderFlow'
-import { usePreflight } from './usePreflight'
-/** What the owner has chosen and the contract it loads. The first strike is picked from the configured delta; after that only the owner changes it. */
-function useChoice(data: Manual) {
-  const [ticket, dispatch] = useReducer(ticketReducer, data.defaults, initialTicket)
-  const rows = useMemo(() => data.chain?.rows ?? [], [data.chain])
-  const option = optionAt(rows, ticket.strike, ticket.right)
-  useEffect(() => {
-    if (ticket.strike !== null || rows.length === 0) return
-    const strike = pickByDelta(rows, ticket.right, ticket.delta)
-    if (strike !== null) dispatch({ kind: 'strike', strike })
-  }, [rows, ticket.strike, ticket.right, ticket.delta])
-  const pick = (delta: number, right: Right = ticket.right): void => { dispatch({ kind: 'delta', delta, strike: pickByDelta(rows, right, delta) }) }
-  const move = (step: 1 | -1): void => { const strike = neighbourStrike(rows, ticket.strike, step); if (strike !== null) dispatch({ kind: 'strike', strike }) }
-  return { ticket, dispatch, option, pick, move }
+import { STALE_MS, usePreflight } from './usePreflight'
+
+interface Deps {
+  readonly symbol: string
+  /** Null while there is no chain to choose from, or the figures' source is not known. */
+  readonly chain: OptionChain | null
+  readonly engine: TicketEngine
+  readonly route: Route
+  readonly entry: Entry
 }
-interface Facts { readonly bid: number | null; readonly quoteKey: string; readonly tick: number | null; readonly label: string | null; readonly contractId: string | null }
-/** What the flow and the button need to know about the loaded contract, or nothing for each when none is loaded. */
-function factsOf(option: OptionView | null): Facts {
-  if (option === null) return { bid: null, quoteKey: 'none', tick: null, label: null, contractId: null }
-  return { bid: option.bid, quoteKey: `${String(option.bid)}|${String(option.ask)}`, tick: option.tick, label: option.label, contractId: option.contract_id }
+
+/** The check of the ticket as it stands, and whether it is older than a check counts for. */
+function useChecked(engine: TicketEngine, built: Built, contract: Contract | null, busy: boolean) {
+  const quote = `${contract?.option.bid ?? ''}|${contract?.option.ask ?? ''}`
+  const checker = usePreflight(engine, built.ok ? built.ticket : null, quote, usePageActive() && !busy)
+  const now = useNow(1000).getTime()
+  return { checker, old: checker.state.status === 'ready' && now - checker.state.at > STALE_MS }
 }
-/** The ticket in one place: the choice, whether it can be built, its pre-flight, and the order flow after BUY. */
-export function useTicketSession(data: Manual, strip: Positions | null, onPlaced: () => void) {
-  const { ticket, dispatch, option, pick, move } = useChoice(data)
-  const facts = factsOf(option)
-  const built = buildRequest(ticket, option, data.route.venue_id)
-  const request = built.ok ? built.request : null
-  const preflight = usePreflight(request, facts.quoteKey)
-  const tick = preflight.state.status === 'ready' ? preflight.state.result.quote.tick : facts.tick
-  const lock = useLocks().opening(data.instruments.find((i) => i.selected)?.symbol ?? '')
-  const flow = useOrderFlow({ lock, request,choices: built.ok ? built.choices : null, preflight, bid: facts.bid, tick, quick: ticket.quick && !data.route.real_money, armWindowS: data.defaults.arm_window_s, summary: `BUY ${facts.label ?? ''}`, onPlaced })
-  const buy = buyState({ built, state: preflight.state, contract: facts.label, busy: flow.busy, bid: facts.bid })
-  const followed = flow.placed && strip ? followOrder(flow.placed, strip.orders, strip.positions) : null
-  return { ticket, dispatch, option, contractId: facts.contractId, built, preflight, flow, buy, followed, pick, move }
+
+export function useTicketSession({ symbol, chain, engine, route, entry }: Deps) {
+  const [ticket, dispatch] = useReducer(ticketReducer, INITIAL_TICKET)
+  const contract = atStrike(chain, ticket.strike, ticket.right)
+  const built = buildTicket(ticket, contract?.option ?? null, route.account)
+  const { checker, old } = useChecked(engine, built, contract, entry.busy)
+  const lock = useLocks().opening(symbol) ?? route.problem ?? entry.lock
+  const label = contract?.label ?? null
+  const flow = useOrderFlow({
+    ticket: built.ok ? built.ticket : null, choices: built.ok ? built.choices : null, check: checker.check, bid: contract?.option.bid ?? null,
+    quick: ticket.quick && !route.real, lock, busy: entry.busy,
+    send: (order, how) => { checker.drop(); entry.send(order, how, `BUY ${label ?? ''}`) },
+  })
+  const buy = buyState({ built, state: checker.state, old, contract: label, busy: entry.busy })
+  const pick = (delta: number, right: Right = ticket.right): void => { dispatch({ kind: 'delta', delta, strike: pickByDelta(chain, right, delta) }) }
+  const move = (step: 1 | -1): void => { const strike = neighbourStrike(chain, ticket.strike, step); if (strike !== null) dispatch({ kind: 'strike', strike }) }
+  return { ticket, dispatch, contract, built, check: checker.state, old, lock, flow, buy, pick, move }
 }
+
 export type TicketSession = ReturnType<typeof useTicketSession>

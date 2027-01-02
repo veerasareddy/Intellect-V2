@@ -65,8 +65,14 @@ const VERSION: &str = r#"{"op":"system.version","request":{}}"#;
 #[derive(Clone, Copy, PartialEq)]
 enum Before {
     NoOwner,
-    /// The owner exists, their code is confirmed and nobody is signed in.
+    /// The owner exists, their code is confirmed, they left the set-up list with "Do not show this
+    /// again" ticked, and nobody is signed in.
     SignedOut,
+    /// As `SignedOut`, but the owner has not left the set-up list yet: it is due at the sign-in.
+    SetupDue,
+    /// The owner chose a password and the app was closed before the recovery code was confirmed.
+    /// It is opened again and nobody is signed in.
+    CodeNotConfirmed,
     /// The same, and the sample day (33 §5) is played from its first moment on.
     Playing,
     /// The same as `Playing`, but the day stands still in its first second. The venue has answered.
@@ -290,7 +296,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 36] = [
+const RECORDINGS: [(&str, Before, Script); 41] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -524,6 +530,25 @@ const RECORDINGS: [(&str, Before, Script); 36] = [
             engine.send(STUDIO[1]);
         },
     ),
+    // From an empty list to a scanner and a strategy that run: each is made blank, built in the
+    // builder, saved, checked, previewed and applied, as the page sends it.
+    ("studio-builder.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.config_opened();
+        engine.send_all(&[STUDIO[0], DEFINITIONS]);
+        let scanner = engine.builds(r#"{"kind":"SCANNER","name":"My scanner"}"#, |body| {
+            body["instrument"] = "SPX".into();
+            body["direction"] = "CALL".into();
+            body["condition"] = serde_json::json!({"group": "ALL", "members": [{
+                "type": "ema_cross", "look_at": "SPX", "time_frame": "2m",
+                "fast": 9, "slow": 21, "direction": "above",
+            }]});
+        });
+        engine.builds(r#"{"kind":"STRATEGY","name":"My strategy"}"#, |body| {
+            body["scanner_ids"] = serde_json::json!([scanner]);
+            body["strike_from_signal"] = true.into();
+        });
+    }),
     // What runs is edited, paused, resumed, archived and brought back.
     (
         "studio-in-force-first-records-by-the-test.json",
@@ -623,8 +648,73 @@ const RECORDINGS: [(&str, Before, Script); 36] = [
         let body = format!(r#"{{"recovery_code":{code}}}"#);
         engine.command("owner.confirm_recovery_code", &body);
         engine.send(STATUS);
+        engine.setup_list(true);
         engine.pages_open();
     }),
+    // A fresh install with no broker (scenario 103, 28 F1a): the owner is made, and every page is
+    // shown before anything is set up.
+    ("fresh-install.json", Before::NoOwner, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        let code = engine.create(PASSWORD, PASSWORD)["recovery_code"].clone();
+        engine.send(STATUS);
+        let body = format!(r#"{{"recovery_code":{code}}}"#);
+        engine.command("owner.confirm_recovery_code", &body);
+        engine.send(STATUS);
+        engine.setup_list(true);
+        engine.pages_open();
+        engine.send_all(&POSITIONS_TOPICS[2..]);
+        engine.send_all(&DASHBOARD);
+        engine.send_all(&MARKET);
+        engine.send_all(&WITHOUT_OPTIONS);
+        engine.send_all(&PRICE_TOPICS);
+        engine.send(MARKET_TOPICS);
+        engine.send_all(&STORY);
+        engine.send(STORY_TOPICS[1]);
+        engine.send_all(&FIGURES);
+        engine.send_all(&FIGURES_OF_THE_DAY);
+        engine.send_all(&PORTFOLIO);
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+        engine.config_opened();
+        engine.send_all(&STUDIO);
+    }),
+    // The next start of an owner who has not ticked "Do not show this again": the list comes after
+    // the sign-in, and this time it is ticked.
+    ("setup-list-ticked.json", Before::SetupDue, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        engine.login(PASSWORD);
+        engine.send(STATUS);
+        engine.setup_list(false);
+        engine.pages_open();
+    }),
+    // The owner opens the session player from a line of the list: nothing is sent to leave the list.
+    ("setup-list-line.json", Before::SetupDue, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        engine.login(PASSWORD);
+        engine.send(STATUS);
+        engine.setup_list_shown();
+        engine.pages_open();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+    }),
+    // Scenario 103: the app was closed after the password, before the code was confirmed. The sign-in
+    // gives a new code, and the list comes after it.
+    (
+        "first-run-reopened.json",
+        Before::CodeNotConfirmed,
+        |engine| {
+            engine.send(VERSION);
+            engine.send(STATUS);
+            let code = engine.login(PASSWORD)["recovery_code"].clone();
+            engine.send(STATUS);
+            let body = format!(r#"{{"recovery_code":{code}}}"#);
+            engine.command("owner.confirm_recovery_code", &body);
+            engine.send(STATUS);
+            engine.setup_list(true);
+            engine.pages_open();
+        },
+    ),
     ("sign-in-wrong-and-wait.json", Before::SignedOut, |engine| {
         engine.send(VERSION);
         engine.send(STATUS);
@@ -833,6 +923,25 @@ impl Recorder {
         self.login(PASSWORD);
         self.send(STATUS);
         self.pages_open();
+    }
+
+    /// What the set-up list (25 §2) reads when it is shown.
+    fn setup_list_shown(&mut self) {
+        self.send_all(&[DEFINITIONS, STUDIO[2]]);
+        self.send_all(&POSITIONS_TOPICS[..2]);
+    }
+
+    /// The set-up list: what it reads, the owner's choice, and the answer after it.
+    fn setup_list(&mut self, show_again: bool) {
+        self.setup_list_shown();
+        self.command(
+            "owner.finish_setup",
+            &format!(r#"{{"show_again":{show_again}}}"#),
+        );
+        self.send(STATUS);
+        // The top bar follows the mode from the first page on, and the route of the paper account is
+        // the simulator now, since the list ended the first run.
+        self.send_all(&POSITIONS_TOPICS[..2]);
     }
 
     /// The banner stands on every page, so the pages ask which day is played. A page subscribes,
@@ -1095,6 +1204,34 @@ impl Recorder {
         self.command(op, &format!(r#"{{"id":"{id}"}}"#))
     }
 
+    /// What the Studio reads after a command while one definition is open: the list, and the
+    /// definition with its history.
+    fn reads(&mut self, id: &str) -> Value {
+        self.send(DEFINITIONS);
+        self.about("studio.definition", id)
+    }
+    /// A blank definition made in the dialog, opened in the builder, changed by `edit` and taken
+    /// through save, check, preview and apply. Gives its id.
+    fn builds(&mut self, blank: &str, edit: impl FnOnce(&mut Value)) -> String {
+        self.send(STUDIO[2]);
+        let made = self.command("studio.create", blank);
+        let id = made["id"].as_str().unwrap().to_owned();
+        let mut body = self.reads(&id)["body"].clone();
+        self.send(STUDIO[3]);
+        edit(&mut body);
+        let draft = format!(r#"{{"id":"{id}","base_version":null,"body":{body}}}"#);
+        self.command("studio.save_draft", &draft);
+        let draft = self.reads(&id)["draft_version"].as_u64().unwrap();
+        self.validate(&id, u32::try_from(draft).unwrap());
+        self.reads(&id);
+        let hash = self.of_it("studio.preview", &id)["draft_hash"].clone();
+        assert!(hash.is_string(), "{id} was not previewed");
+        self.reads(&id);
+        let apply = format!(r#"{{"id":"{id}","draft_hash":{hash},"base_version":null}}"#);
+        self.command("studio.apply", &apply);
+        self.reads(&id);
+        id
+    }
     /// A query about one definition.
     fn about(&mut self, op: &str, id: &str) -> Value {
         self.send(&format!(r#"{{"op":"{op}","request":{{"id":"{id}"}}}}"#))
@@ -1276,14 +1413,22 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
         let created = recorder.create(PASSWORD, PASSWORD);
         let code = created["recovery_code"].clone();
         assert!(code.is_string(), "{created}");
-        let body = format!(r#"{{"recovery_code":{code}}}"#);
-        recorder.command("owner.confirm_recovery_code", &body);
+        let confirms = before != Before::CodeNotConfirmed;
+        if confirms {
+            let body = format!(r#"{{"recovery_code":{code}}}"#);
+            recorder.command("owner.confirm_recovery_code", &body);
+        }
         let capital = match before {
             Before::Playing | Before::Loaded => Some("25000"),
             Before::LoadedForATrade => Some("50000"),
             Before::Holding | Before::Ordered(..) => Some("200000"),
             _ => None,
         };
+        // A loaded day leaves the list not due by itself, and the records of its recording keep their
+        // order. Every other owner has left the list, unless the recording starts at it.
+        if capital.is_none() && confirms && before != Before::SetupDue {
+            recorder.command("owner.finish_setup", r#"{"show_again":false}"#);
+        }
         if let Some(capital) = capital {
             recorder.confirmed(&load_of(capital));
             let restart = recorder.engine.shutdown_for_restart();
@@ -1337,7 +1482,12 @@ fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Ve
             recorder.engine = start(Restart::Normal);
             recorder.login(PASSWORD);
         }
-        recorder.command("session.logout", "{}");
+        if confirms {
+            recorder.command("session.logout", "{}");
+        } else {
+            recorder.engine.shutdown().unwrap();
+            recorder.engine = start(Restart::Normal);
+        }
         // What came before the recording is not in the file.
         recorder.exchanges.clear();
         recorder.commands = 0;

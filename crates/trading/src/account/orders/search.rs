@@ -825,6 +825,8 @@ impl Node {
             // No order here is of a strategy.
             time_to_fill: _,
             left_at: _,
+            // It says only what an answer of an earlier time was.
+            ended_beside_its_watch: _,
         } = self.order();
         assert!(new_ids.is_empty() && ended_at.is_none());
         // Every later question has a higher number than all of these. So of a number only this

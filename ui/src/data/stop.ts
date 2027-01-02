@@ -19,7 +19,7 @@ const order = z.strictObject({
 })
 type Halt = NonNullable<StopList['halt']>
 const condition = z.strictObject({ invariant: word<Halt['cause']>(), healthy: z.boolean() })
-const list: z.ZodType<StopList> = z.strictObject({
+export const STOP_LIST: z.ZodType<StopList> = z.strictObject({
   token: z.string(),
   in_session_window: z.boolean(),
   state_known: z.boolean(),
@@ -31,4 +31,4 @@ const list: z.ZodType<StopList> = z.strictObject({
 })
 
 /** Null for a list this page cannot read whole: then there is no way on from it. */
-export const stopListOf = (evidence: unknown): StopList | null => list.safeParse(evidence).data ?? null
+export const stopListOf = (evidence: unknown): StopList | null => STOP_LIST.safeParse(evidence).data ?? null

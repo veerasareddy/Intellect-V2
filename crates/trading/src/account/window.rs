@@ -13,11 +13,11 @@ use super::sell_bound::Bound;
 use super::shield::HandBack;
 use super::trade::Trades;
 use intellect_core::contract::{Deliverable, ExposureKey, OptionSeries};
-use intellect_core::id::{IdError, OrderId};
+use intellect_core::id::{IdError, OrderId, TradeId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::StrategyRef;
-use intellect_core::trading_types::{CancelCause, Management, OrderMark, StopExit};
-use std::collections::HashSet;
+use intellect_core::trading_types::{CancelCause, LadderState, Management, OrderMark, StopExit};
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(Clone))]
@@ -25,6 +25,9 @@ pub(super) struct Window {
     /// The contracts whose window has opened, each with the version of the configuration that says
     /// when. It stays open when the clock is set back.
     opened: HashSet<(ExposureKey, u64)>,
+    /// The trades whose exit has run while their window was open. One of them that has ended since
+    /// ended inside the window, and the window does not start it again (08 T-FSM-288).
+    ran_in_it: BTreeSet<TradeId>,
 }
 
 /// What the window asks about a position, or about one that an entry would open.
@@ -94,14 +97,27 @@ impl Window {
                 }
             }
             if is_sold {
-                let stop = StopExit::LiquidationWindow;
-                ladder.starts(trade_id, stop, None, orders, trades, turn);
-                decides = true;
+                if !self.has_ended_in_it(ladder, trade_id) {
+                    let stop = StopExit::LiquidationWindow;
+                    ladder.starts(trade_id, stop, None, orders, trades, turn);
+                    decides = true;
+                }
             } else if let Some(exit) = ladder.running(trade_id) {
                 exit.stands_on(StopExit::LiquidationWindow, false, None);
             }
+            let state = ladder.running(trade_id).map(|exit| exit.state());
+            if has_opened && state.is_some_and(|state| state != LadderState::Ended) {
+                self.ran_in_it.insert(trade_id);
+            }
         }
         Ok(decides)
+    }
+
+    /// Whether its exit ran while the window was open and has ended since: the window does not
+    /// start it again (08 T-FSM-288).
+    fn has_ended_in_it(&self, ladder: &Ladder, trade_id: TradeId) -> bool {
+        let state = ladder.exit(trade_id).map(|exit| exit.state());
+        self.ran_in_it.contains(&trade_id) && state == Some(LadderState::Ended)
     }
 
     fn has_opened(&self, share: &Allocation, version: u64) -> bool {
@@ -114,14 +130,17 @@ impl Window {
         is_open && !closes_by_itself(&share.management)
     }
 
-    /// What the window would do to a position of the owner's that the engine managed.
+    /// What the window would do to a position of the owner's that the engine managed. Nothing is
+    /// said of one whose exit ended inside it, which it does not start again.
     pub(super) fn would_sell(
         &self,
         share: &Allocation,
         held: &Held,
+        ladder: &Ladder,
         turn: &Turn,
     ) -> Option<HandBack> {
         let is_open = self.has_opened(share, held.version) && !is_closed(share, turn);
+        let is_open = is_open && !self.has_ended_in_it(ladder, share.id.trade_id);
         let due = OrderMark::LiquidationWindow;
         (is_open && !held.is_held_to_settlement(turn)).then_some(HandBack { due: Some(due) })
     }

@@ -16,6 +16,7 @@
 //!
 //! The core ends before the journal: one that was shut down says nothing more, and it would wait.
 
+mod blocks;
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod by_hand;
 mod entry;
@@ -61,7 +62,7 @@ use intellect_core::event::{
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{EventId, IdError, IdSource, IdempotencyKey, OrderId};
 use intellect_core::market_types::{MarketSnapshot, OptionState, Unqualified};
-use intellect_core::num::{CurrencyCode, Money, Px};
+use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{Stage, StrategyRef};
@@ -505,7 +506,8 @@ impl Core {
         }
     }
 
-    /// For the invariants of 20, once a second. It changes nothing here, whatever it finds.
+    /// For the invariants of 20 and the blocks of 16 §7 that only the core judges, once a second.
+    /// It changes nothing here, whatever it finds.
     fn observe(&mut self, now: MonoNs) {
         if now.0 < self.observes_at.0 {
             return;
@@ -517,12 +519,7 @@ impl Core {
         let kept_open = accounts.flat_map(Account::not_flat);
         let late_fills = kept_open.filter(|it| matches!(it.why, Why::LateFill(_)));
         let late_fills = u64::try_from(late_fills.count()).unwrap_or(u64::MAX);
-        let cap = self.world.in_force.now().settings().risk_capital_cap;
-        let over = self.world.lend(Action::AutomatedEntry, |sources| {
-            RiskAuthority.over_capital(cap, &self.seats, sources)
-        });
-        let none = Money::from_micros(0, CurrencyCode::Usd);
-        let over_capital = over.map_or(Some(none), |over| over.by);
+        let over_capital = self.judge_the_blocks();
         self.inbox.observes(Observed {
             at: now,
             late_fills,
@@ -879,7 +876,7 @@ impl Core {
             if market.is_day_over && !self.world.market.is_day_over {
                 self.settle_the_day(&market);
             }
-            self.world.market = market;
+            self.world.sees(market);
         }
         for state in &quotes {
             self.show(state, now)?;
@@ -1032,7 +1029,7 @@ impl Core {
             self.inbox.traced(trace);
         }
         let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
-        self.waiting.extend(held);
+        self.hold(held);
         self.unwritten.push_back(records);
         self.hand_over();
     }

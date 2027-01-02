@@ -3,8 +3,8 @@ import { etClock } from '@/shared/etTime'
 import { useCommandLock } from '@/shared/locks'
 import { orderStatus } from '@/shared/orderStatus'
 import { TradeLink } from '@/shared/TradeLink'
-import { canCancel, isRefused, isWorking, listed, noModify, orderNotes } from '../logic/orders'
-import { contractName, orderKind, percent, price, routeText } from '../logic/words'
+import { canCancel, isRefused, isWorking, listed, noModify, orderNotes } from '@/shared/positions/orders'
+import { contractName, orderKind, percent, placedBy, price, routeText } from '@/shared/positions/words'
 import styles from './WorkingOrdersTable.module.css'
 
 const HEAD = ['Trade', 'Contract', 'Action', 'Type', 'Qty', 'Entry', 'Limit', 'Target', 'Bid', 'Ask', 'Status', 'Route', 'Change'] as const
@@ -42,7 +42,7 @@ function OrderRow({ o, hasPosition, ...handlers }: { o: Order; hasPosition: bool
   return (
     <>
       <tr className={styles.row}>
-        <td><TradeLink id={o.trade_id} />{hasPosition || o.role !== 'ENTRY' || !isWorking(o) ? null : <div className={styles.note}>no position yet</div>}</td>
+        <td><TradeLink id={o.trade_id} />{hasPosition || o.role !== 'ENTRY' || !isWorking(o) ? null : <div className={styles.note}>no position yet · {placedBy(o)}</div>}</td>
         <td className={styles.contract}>{contractName({ contract: o.contract, other_contract: null })}</td>
         <td className={styles.action} data-side={o.side}>{o.side}<span className={styles.kind}>{orderKind(o)}</span></td>
         <td>{o.limit_px === null ? 'MKT' : 'LMT'}</td>

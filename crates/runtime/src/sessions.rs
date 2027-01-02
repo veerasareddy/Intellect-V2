@@ -176,6 +176,21 @@ mod tests {
         }
     }
 
+    /// Scenario 40: on the day before Christmas, which ends at 13:00, the window of the stop
+    /// confirmation ends 15 minutes after that, and not at the time of a normal day.
+    #[test]
+    fn scenario_40_the_window_of_a_stop_moves_with_an_early_close() {
+        for (moment, inside) in [
+            ("2026-12-24T08:44", false),
+            ("2026-12-24T08:45", true),
+            ("2026-12-24T13:14", true),
+            ("2026-12-24T13:15", false),
+            ("2026-12-24T16:14", false),
+        ] {
+            assert_eq!(is_inside(moment), inside, "{moment}");
+        }
+    }
+
     #[test]
     fn t_api_143_the_sessions_say_what_the_calendar_says() {
         let day = |state, reason, open, close, next: &str| {

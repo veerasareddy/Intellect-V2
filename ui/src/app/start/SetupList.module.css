@@ -1,0 +1,29 @@
+/* The set-up list: one quiet card in the middle of the window, in the colours of the start screen. */
+.asking { margin: 0; padding: var(--space-4); color: var(--text-muted); }
+.screen {
+  min-height: 100%; display: flex; flex-direction: column; align-items: stretch; justify-content: center;
+  gap: var(--space-3); max-width: 640px; margin: 0 auto; padding: var(--space-4); color: var(--text);
+}
+.heading { margin: 0; font-size: 20px; }
+.heading:focus { outline: none; }
+.lede { margin: 0; color: var(--text-muted); }
+.lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.line {
+  display: grid; grid-template-columns: 1fr auto; gap: var(--space-1) var(--space-3); padding: var(--space-3) var(--space-4);
+  background: var(--bg-panel-flat); border: 1px solid var(--border); border-radius: var(--radius-card);
+}
+.name { font-weight: 600; }
+.what { grid-column: 1; color: var(--text-muted); }
+.state { grid-column: 2; grid-row: 1; font-family: var(--font-mono); color: var(--text-muted); }
+.link { grid-column: 1; color: var(--cyan); }
+.facts { margin: 0; display: flex; gap: var(--space-4); color: var(--text-muted); }
+.facts dt { display: inline; }
+.facts dt::after { content: ': '; }
+.facts dd { display: inline; margin: 0; font-family: var(--font-mono); color: var(--text); }
+.tick { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+.problem { margin: 0; color: var(--tone-bad); }
+.go {
+  align-self: flex-start; padding: var(--space-2) var(--space-4); cursor: pointer; color: var(--text);
+  background: var(--bg-panel-flat); border: 1px solid var(--border-strong); border-radius: var(--radius-card);
+}
+.go:disabled { cursor: default; color: var(--text-muted); }

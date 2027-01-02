@@ -1,0 +1,6 @@
+/* A quiet line under the bar's place: a fact and a link, in no warning colour. */
+.step {
+  margin: 0; padding: var(--space-2) var(--space-4); background: var(--bg-panel-flat);
+  border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.5; color: var(--text);
+}
+.link { color: var(--cyan); }

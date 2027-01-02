@@ -966,6 +966,7 @@ fn with_wiring<T>(
             rung_interval: Duration::from_secs(1),
             reprices: 3,
         },
+        qualified_bid: &|_, _, _| None,
         shield: &|_, _| ShieldSettings {
             hard_stop: Pct::from_micros(600_000),
             last_valid_hard_stop: None,
@@ -986,6 +987,7 @@ fn with_wiring<T>(
         can_record: true,
         only_less_risk: false,
         is_replaying: false,
+        hang_limit: Duration::ZERO,
         waits: Waits {
             ack_timeout: world.ack_timeout,
             replace_gap: hour,

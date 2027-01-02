@@ -357,7 +357,7 @@ impl Seen<'_> {
             return held_in(share);
         }
         let first = self.rows.orders_of(row.trade_id).first();
-        first.map_or(HeldContract::none(), |order| {
+        first.map_or_else(HeldContract::default, |order| {
             HeldContract::option(order.contract.clone())
         })
     }

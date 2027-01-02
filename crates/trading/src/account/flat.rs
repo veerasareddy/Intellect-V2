@@ -2,7 +2,7 @@
 
 use super::Account;
 use super::ledger::Allocation;
-use intellect_core::contract::{AllocationId, Holding};
+use intellect_core::contract::{AllocationId, ExposureKey, Holding};
 use intellect_core::id::OrderId;
 use intellect_core::scope::{AccountRef, UnderlyingId};
 use intellect_core::trading_types::{ReportedContract, ReportedIds};
@@ -75,6 +75,28 @@ impl Account {
             why,
         };
         all.map(entry).collect()
+    }
+
+    /// Each contract that holds something or that an order can still fill on, once: what a quote
+    /// that is not good enough makes DEGRADED (16 §7, ADR-0044).
+    pub fn at_stake(&self) -> Vec<ExposureKey> {
+        let open = self.trades.ledger.all().filter(|share| self.is_open(share));
+        let open = open.map(|share| share.id.exposure.clone());
+        let orders = self
+            .orders
+            .all()
+            .filter(|order| order.keeps_open().is_some());
+        let orders = orders.map(|order| ExposureKey {
+            account: self.account.clone(),
+            holding: Holding::Contract(order.contract().clone()),
+        });
+        let mut all: Vec<ExposureKey> = Vec::new();
+        for key in open.chain(orders) {
+            if !all.contains(&key) {
+                all.push(key);
+            }
+        }
+        all
     }
 
     fn is_open(&self, share: &Allocation) -> bool {

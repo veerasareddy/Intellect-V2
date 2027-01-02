@@ -7,7 +7,7 @@ use crate::market_loop::Reader;
 use crate::mode_controller::ModeController;
 use crate::signals::{self, Signals, Waits};
 use crate::trading_core::{self, Stopped, ToCore};
-use crate::watchdog::{HANG_LIMIT, Watchdog, Watched};
+use crate::watchdog::{Watchdog, Watched};
 use adapters::sim::{SimBroker, SimSettings};
 use intellect_core::enums::Environment;
 use intellect_core::id::{RandomIds, SeededIds};
@@ -145,9 +145,9 @@ impl Trading {
             to_core: self.to_core.clone(),
             journal: Arc::clone(&self.parts.journal),
             modes: self.parts.modes.clone(),
+            in_force: self.parts.in_force.clone(),
             clock: Arc::clone(&self.parts.clock),
             ids: Box::new(SeededIds::new(SEED + 4)),
-            hang_limit: HANG_LIMIT,
         }
     }
 
@@ -185,10 +185,10 @@ impl Running {
             to_core: to_core.clone(),
             journal: Arc::clone(&parts.journal),
             modes: parts.modes.clone(),
+            in_force: parts.in_force.clone(),
             clock: Arc::clone(&parts.clock),
             // Its own source: nobody else ever waits for it.
             ids: Box::new(RandomIds),
-            hang_limit: HANG_LIMIT,
         };
         let watchdog = Watchdog::start(watched)?;
         let core = Some(trading_core::start(&to_core, parts)?);

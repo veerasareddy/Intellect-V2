@@ -5,15 +5,18 @@
 //! A time that lies after `now` counts by its distance too. A value whose receipt lies after `now`
 //! was received before the clock was set back, and is forgotten.
 
+mod qualify;
 #[cfg(test)]
 mod tests;
+use qualify::both_sides;
+pub use qualify::{qualified, qualified_bid};
 
 use FeedQuality::{Down, Live, Recovering, Stale, Warming};
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
 use intellect_core::market_types::{
     FeedEpoch, FeedEvent, FeedMessage, FeedQualityChanged, Greeks, LastPrice, Provider, Quote,
-    QuoteSide, SeriesKey, SideChange, Timed, Unqualified,
+    QuoteSide, SeriesKey, SideChange, Timed,
 };
 use intellect_core::num::{Carried, Px, Qty, fraction};
 use intellect_core::scope::{InstrumentId, UnderlyingId};
@@ -54,75 +57,6 @@ pub struct Values {
     /// another price or size with an earlier time. Nobody can tell which of the two is newer, so
     /// silence confirms neither.
     contradicted: [bool; 2],
-}
-
-/// Whether a quote is good enough to act on (08, Quote qualification). There is no other test: an
-/// entry, a bar and a simulated fill all ask this one.
-///
-/// Each side needs evidence of its own. Its age counts from the time of the provider, or from the
-/// receipt when that was earlier or there is no other. A side that is fresh never makes up for one
-/// that is not. Only when neither has come for longer than `max_age` is the quote quiet, and then
-/// it stays as good as it was when it came, as long as the feed shows that it lives and nothing has
-/// contradicted it.
-pub fn qualified(
-    values: &Values,
-    connection: &Connection,
-    now: TsNs,
-    max_age: Duration,
-) -> Result<(), Unqualified> {
-    let quote = values.quote.as_ref().ok_or(Unqualified::Warming)?;
-    let sides = both_sides(quote, connection.epoch)?;
-    let sized = |side: &Timed<QuoteSide>| side.value.size.is_some_and(|size| size.get() > 0);
-    if !sides.iter().all(sized) {
-        return Err(Unqualified::ZeroSize);
-    }
-    if connection.stands != Some(true) {
-        return Err(Unqualified::Unconfirmed);
-    }
-    let recent = |time: TsNs| distance(time, now) <= max_age;
-    let [bid, ask] = &sides;
-    let quiet = !recent(bid.recv_ts) && !recent(ask.recv_ts);
-    let [bid_contradicted, ask_contradicted] = values.contradicted;
-    for (side, contradicted, stale) in [
-        (bid, bid_contradicted, Unqualified::BidStale),
-        (ask, ask_contradicted, Unqualified::AskStale),
-    ] {
-        let old = if quiet {
-            // As it was at its receipt. A time of the provider long before that shows a feed that
-            // lags, and one long after it a clock that is wrong.
-            let source = side.source_ts.unwrap_or(side.recv_ts);
-            distance(source, side.recv_ts)
-        } else {
-            age(side, now)
-        };
-        if old > max_age || quiet && contradicted {
-            return Err(stale);
-        }
-    }
-    if quiet && !connection.confirmed.is_some_and(recent) {
-        return Err(Unqualified::Unconfirmed);
-    }
-    Ok(())
-}
-
-/// Bid and ask, when both stand in this epoch and do not cross. A price that is not above zero is
-/// an offer of nobody.
-fn both_sides(
-    quote: &Quote,
-    epoch: Option<FeedEpoch>,
-) -> Result<[Timed<QuoteSide>; 2], Unqualified> {
-    let offered = |side: Option<Timed<QuoteSide>>| {
-        side.filter(|side| above_zero(side.value.price))
-            .ok_or(Unqualified::SideMissing)
-    };
-    let sides @ [bid, ask] = [offered(quote.bid)?, offered(quote.ask)?];
-    if sides.iter().any(|side| Some(side.epoch) != epoch) {
-        return Err(Unqualified::EpochChanged);
-    }
-    if bid.value.price > ask.value.price {
-        return Err(Unqualified::Crossed);
-    }
-    Ok(sides)
 }
 
 fn above_zero(price: Px) -> bool {

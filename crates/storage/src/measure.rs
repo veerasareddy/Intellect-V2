@@ -19,6 +19,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Transaction, params};
 use serde::ser::{Serialize, SerializeTuple, Serializer};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+pub mod year;
 
 /// The stream of every record. Its parts are the scope of a row in `stand_in_executions`.
 const STREAM: &str = "acct:ibkr:DU1234567:paper";
@@ -34,16 +35,17 @@ const ID: usize = 36;
 const EXEC_ID: usize = 20;
 const INTEGER: usize = 8;
 
-/// The keys of 10 §3, and one more column that fills a row to its declared size.
+/// The keys of 10 §3, and one more column that fills a row to its declared size. A file that has
+/// them already keeps its rows (`year`).
 const TABLES: &str = "
-CREATE TABLE stand_in_orders (order_id TEXT PRIMARY KEY, filler BLOB NOT NULL);
-CREATE TABLE stand_in_executions (
+CREATE TABLE IF NOT EXISTS stand_in_orders (order_id TEXT PRIMARY KEY, filler BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS stand_in_executions (
   venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
   native_exec_id TEXT NOT NULL, correction_seq INTEGER NOT NULL, filler BLOB NOT NULL,
   PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
-CREATE TABLE stand_in_ledger_entries (
+CREATE TABLE IF NOT EXISTS stand_in_ledger_entries (
   entry_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, filler BLOB NOT NULL);
-CREATE TABLE stand_in_ledger_lines (
+CREATE TABLE IF NOT EXISTS stand_in_ledger_lines (
   entry_id TEXT NOT NULL, line_no INTEGER NOT NULL, filler BLOB NOT NULL,
   PRIMARY KEY (entry_id, line_no));
 ";
@@ -348,8 +350,8 @@ pub struct StandInJournal {
 }
 
 impl StandInJournal {
-    /// Starts it on the new directory `dir`. No more than `records` records are handed over
-    /// between two calls of `take_seen`.
+    /// Starts it on the directory `dir`, a new one or one that it has written. No more than
+    /// `records` records are handed over between two calls of `take_seen`.
     pub fn start(
         dir: &DataDir,
         checkpoint_threshold: u32,

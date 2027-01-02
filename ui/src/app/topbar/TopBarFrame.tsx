@@ -1,7 +1,8 @@
 // The top bar, the lines under it and the page below them. It tells the pages what may not be done
 // and why (`shared/locks`); only the lost link turns every command off (REQ-UI-007).
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { usePlayer } from '@/app/player/context'
+import type { ShellQuit } from '@/app/stop/shellQuit'
 import type { ControlEngine } from '@/data/controls'
 import { LocksContext } from '@/shared/locks'
 import { Lines, Notices } from './Lines'
@@ -23,6 +24,10 @@ interface TopBarFrameProps {
   readonly signOut: () => void
   /** What stays in sight with the bar, such as the loaded day. */
   readonly banner?: ReactNode
+  /** The alert bell, which stands in the bar. */
+  readonly bell?: ReactNode
+  /** A Quit that the shell has asked for: the engine's list is asked as if Shutdown had been pressed. */
+  readonly quit?: ShellQuit | undefined
   readonly children: ReactNode
 }
 
@@ -44,7 +49,7 @@ function barHolds(hasEngine: boolean, state: EngineState, waiting: string | null
   }
 }
 
-export function TopBarFrame({ engine, username, signOut, banner, children }: TopBarFrameProps) {
+export function TopBarFrame({ engine, username, signOut, banner, bell, quit, children }: TopBarFrameProps) {
   const state = useEngineState(engine)
   const commands = useCommands(engine)
   const playedDay = Boolean(usePlayer()?.loaded)
@@ -53,6 +58,13 @@ export function TopBarFrame({ engine, username, signOut, banner, children }: Top
   const lost = state.lost !== null
   const hasEngine = engine !== null
   const locks = useMemo(() => locksOf(hasEngine, state), [hasEngine, state])
+  // A Quit waits for the answer to the command before it, and for a link that is back.
+  const { end, waiting: busy } = commands
+  useEffect(() => {
+    if (quit?.asked !== true || engine === null || lost || busy !== null) return
+    quit.done()
+    void end('shutdown', null)
+  }, [quit, engine, lost, busy, end])
   // A halt that ends, and a lost link, take the question away for good.
   if (resuming && (lost || !state.safety?.halt)) setResuming(false)
   // A button that waits for its answer is off and cannot take the focus until then.
@@ -64,7 +76,7 @@ export function TopBarFrame({ engine, username, signOut, banner, children }: Top
         {banner}
         <div className={styles.inset}>
           <TopBar hasEngine={hasEngine} state={state} commands={commands} dryHold={dryHold} stopHold={stopHold} killHold={killHold} username={username}
-            signOut={signOut} onShutdown={() => { setShutting(true) }} />
+            signOut={signOut} bell={bell} onShutdown={() => { setShutting(true) }} />
           <Notices state={state} commands={commands} hold={notice} />
         </div>
       </div>

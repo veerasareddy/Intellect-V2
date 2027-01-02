@@ -662,7 +662,7 @@ mod tests {
     }
 
     /// The database that this schema left, made by its own migrations: the same rows, without what
-    /// later ones hold.
+    /// later ones hold. Before the seventh an exit that buys reserved as `EXIT_SELL` (ADR-0060).
     fn as_schema(version: usize, db: &Db) -> Connection {
         let mut old = Connection::open_in_memory().unwrap();
         let migrations = Migrations::from_slice(&MAIN);
@@ -678,7 +678,12 @@ mod tests {
             let mut query = db.db.prepare(&sql).unwrap();
             let mut rows = query.query([]).unwrap();
             while let Some(row) = rows.next().unwrap() {
-                let values = (0..count).map(|it| row.get::<_, Value>(it).unwrap());
+                let values = (0..count).map(|it| match row.get::<_, Value>(it).unwrap() {
+                    Value::Text(kind) if kind == "EXIT_BUY" && version < 7 => {
+                        Value::Text("EXIT_SELL".to_owned())
+                    }
+                    value => value,
+                });
                 let sql = format!("INSERT INTO {table} ({columns}) VALUES ({places})");
                 old.execute(&sql, params_from_iter(values)).unwrap();
             }
@@ -724,10 +729,15 @@ mod tests {
                 db.apply(event).unwrap();
             }
             let expected = all(&db.db);
-            // The fifth one builds the orders again, and their new columns come after it.
-            for version in [4, 5] {
+            // The fifth one builds the orders again, and their new columns come after it. The
+            // seventh builds the reservations again.
+            for version in [4, 5, 6] {
                 let mut old = as_schema(version, &db);
-                assert!(all(&old) != expected);
+                // The seventh changes only the reservation of the exit above, which buys: it has the
+                // terms of an entry.
+                if version < 6 || !with_a_decision {
+                    assert!(all(&old) != expected, "{version}, {with_a_decision}");
+                }
                 Migrations::from_slice(&MAIN).to_latest(&mut old).unwrap();
                 assert_eq!(all(&old), expected, "{version}, {with_a_decision}");
                 assert_eq!(rows(&old, "pragma_foreign_key_check"), [""; 0]);

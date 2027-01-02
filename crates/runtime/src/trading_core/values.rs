@@ -48,7 +48,8 @@ impl Values {
 
     /// The first ones under a number stay the right ones. A value that waits comes into force later
     /// under the same number, but none that is read here waits: each `shield.*` and `ladder.*` is
-    /// `NEXT_TRADE`, and so is `expiry.liquidation_offset_min` (18 §Activation).
+    /// `NEXT_TRADE`, and so are `expiry.liquidation_offset_min` and
+    /// `trade.cancel_entry_remainder_on_flat` (18 §Activation).
     pub fn keep(&mut self, version: u64, settings: &Settings) {
         let kept = self.of.entry(version);
         kept.or_insert_with(|| settings.clone());
@@ -83,6 +84,10 @@ impl Values {
         }
     }
 
+    /// `trade.cancel_entry_remainder_on_flat` of the version under which the trade was planned.
+    pub fn cancels_remainder(&self, version: u64) -> bool {
+        self.at(version).trade_cancel_entry_remainder_on_flat
+    }
     /// How long before the last close of a contract the window opens in which it is sold.
     pub fn liquidation_offset(&self, version: u64) -> Duration {
         self.at(version).expiry_liquidation_offset_min

@@ -5,6 +5,7 @@ import type { Growth, Portfolio, Trade, TradesRequest, Venues } from '@/contract
 import { contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
 import { AMOUNT } from './statistics'
 import { TRADES } from './trades'
+import { VENUES } from './venues'
 
 const text = z.string()
 const word = text.nullable()
@@ -19,13 +20,6 @@ const portfolio = contractSchema<Portfolio>()(z.strictObject({ cards: z.array(z.
 const point = z.strictObject({ trade_id: text, closed_ts_ns: z.number(), closed: text, total: text })
 const growth = contractSchema<Growth>()(z.strictObject({
   curves: z.array(z.strictObject({ account: text, currency: text, points: z.array(point) })),
-}))
-const venues = contractSchema<Venues>()(z.strictObject({
-  venues: z.array(z.strictObject({
-    id: venue,
-    state: z.enum(['DISCONNECTED', 'CONNECTING', 'AUTHENTICATED', 'SYNCING', 'PROTECTION_SWEEP', 'READY', 'DEGRADED', 'DOWN']).nullable(),
-    accounts: z.array(z.strictObject({ account: text, shown: text })),
-  })),
 }))
 
 const EVERY: TradesRequest = { day: null, book: null, side: null, strategy: null, scanner: null, result: null, before: null }
@@ -60,7 +54,7 @@ export function portfolioEngine(inside: () => boolean = insideApp, transport?: T
   return {
     summary: () => bridge.query('portfolio.summary', {}, portfolio),
     growth: () => bridge.query('portfolio.growth', {}, growth),
-    venues: () => bridge.query('venues.list', {}, venues),
+    venues: () => bridge.query('venues.list', {}, VENUES),
     closed,
   }
 }

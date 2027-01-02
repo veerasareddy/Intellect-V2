@@ -9,6 +9,7 @@ use super::*;
 use crate::engine::{Parts, Records, Starting};
 use crate::market_loop::RunEnded;
 use crate::market_loop::tests::until;
+use crate::mode_controller::blocks::Disk;
 use crate::player::desk::{OfRun, Trading};
 use crate::player::tests::trades::{
     ONE, SETTLED, played_by_the_player, receipts, story, until_then, usd,
@@ -174,6 +175,8 @@ fn dry_run(session: Session, until: i64) -> RunResult {
     );
     let records = records.unwrap();
     let mut parts = Parts::start(&records, &dir, &clock, &clock, &registry, false).unwrap();
+    // Nothing measures the disk here.
+    parts.modes.disk(Disk::Passes);
     parts.definitions.run_the_shipped().unwrap();
     parts.session.renew();
     parts.modes.set_dry_run(turns_it_on()).unwrap();

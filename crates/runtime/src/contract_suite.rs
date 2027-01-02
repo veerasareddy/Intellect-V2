@@ -197,7 +197,8 @@ pub fn t_api_003_session_logout<T: Transport>() -> Result<(), Failure> {
 pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-005")?;
     let status = |state: &str| {
-        let owner = json!({"state": state, "earlier_install": false});
+        let due = state == "PRESENT";
+        let owner = json!({"state": state, "earlier_install": false, "setup_due": due});
         json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0})
     };
     same(&page.status()?, status("NONE"))?;
@@ -344,6 +345,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     };
     // In the order of 18, with the limits and the defaults of its tables.
     let mut expected = vec![
+        field(
+            "journal.hang_limit_ms",
+            "Brokers & Routing",
+            "ms",
+            [json!(1), Value::Null, json!(1_000)],
+            ["0.001", "global", "HOT"],
+        ),
         field(
             "md.exec_quote_max_age_ms",
             feed,
@@ -528,7 +536,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             up_to("1.00"),
             json!(["0.06", "0.08"]),
         ),
-        ("soft_stop_enabled", "bool", none(), json!([true, true])),
+        ("soft_stop_enabled", "bool", none(), json!([false, true])),
         (
             "soft_stop_pct",
             "pct",
@@ -709,6 +717,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         ),
         of_venue("ibkr", 200),
         of_venue("tastytrade", 30),
+        field(
+            "trade.cancel_entry_remainder_on_flat",
+            rails,
+            "bool",
+            [Value::Null, Value::Null, json!(true)],
+            ["", "global", "NEXT_TRADE"],
+        ),
         // Neither has a greatest value.
         field(
             "sim.slippage_ticks",
@@ -1014,7 +1029,10 @@ pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
     same(&data, modes(false, false))?;
     let finish = |n: u32, show_again: bool| command(n, json!({"show_again": show_again}));
     let name = "owner.finish_setup";
+    // The list is due until it is left in this start (ADR-0063).
+    same(part(&page.status()?, "/owner/setup_due"), true.into())?;
     same(&page.request(name, finish(11, true))?, accepted(11))?;
+    same(part(&page.status()?, "/owner/setup_due"), false.into())?;
     // No paper account is linked, so paper goes on without one.
     let mut on_the_simulator = modes(true, false);
     if let Some(route) = on_the_simulator.pointer_mut("/manual_route/paper") {
@@ -1024,6 +1042,7 @@ pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
     is_event(&found, "mode", "delta", seq + 1, on_the_simulator.clone())?;
     // The list can come back at every start, and leaving it again changes no mode.
     same(&page.request(name, finish(12, false))?, accepted(12))?;
+    same(part(&page.status()?, "/owner/setup_due"), false.into())?;
     same(&page.request("mode.get", json!({}))?, on_the_simulator)?;
     let found = page.request("safety.state", json!({}))?;
     same(&found, degraded(&[ReasonCode::PlatformNotReady]))
@@ -1247,7 +1266,8 @@ fn is_summary(found: &Value) -> Result<(), Failure> {
     are_invariants(part(found, "/invariants"))
 }
 
-/// Each has its limits, and one that nothing measures says so and has no value.
+/// Each has its limits, and one that nothing measures says so and has no value. The free disk space
+/// is that of the computer that runs the test, so only its form is known (25 §9).
 fn are_invariants(found: &Value) -> Result<(), Failure> {
     let rows = found.as_array().filter(|rows| !rows.is_empty());
     let rows = rows.ok_or_else(|| different("the invariants", found))?;
@@ -1261,7 +1281,19 @@ fn are_invariants(found: &Value) -> Result<(), Failure> {
         let reading = row.map_or(&Value::Null, |row| part(row, "/reading"));
         same(reading, json!({"level": "NOT_MEASURED"}))
     };
-    unmeasured("disk_free_mb")?;
+    let disk = rows
+        .iter()
+        .find(|row| part(row, "/invariant") == "disk_free_mb");
+    let disk = disk.map_or(&Value::Null, |row| part(row, "/reading"));
+    if part(disk, "/level") != "NOT_MEASURED" {
+        let levels = ["ON_TARGET", "WARNING", "CRITICAL"];
+        let level = is_text(part(disk, "/level"))?;
+        is_text(part(disk, "/value"))?;
+        levels
+            .contains(&level)
+            .then_some(())
+            .ok_or_else(|| different("the level of the free disk space", disk))?;
+    }
     unmeasured("clock_drift_ms")
 }
 
@@ -1302,12 +1334,15 @@ pub fn t_api_083_doctor_report<T: Transport>() -> Result<(), Failure> {
     is_report(&page.doctor_has_run()?)
 }
 
-/// The rows of 25 §9 that need no broker. What this build cannot measure has not passed.
+/// The rows of 25 §9 that need no broker. What this build cannot measure has not passed. The free
+/// disk space is that of the computer that runs the test, which has room for it.
 fn is_report(found: &Value) -> Result<(), Failure> {
     is_text(part(found, "/ran"))?;
+    let disk = part(found, "/checks/1/result");
+    let room = if disk == "WARN" { "WARN" } else { "PASS" };
     let rows = [
         ("CLOCK_DRIFT", "FAIL"),
-        ("DISK_FREE", "FAIL"),
+        ("DISK_FREE", room),
         ("SECRET_STORE", "PASS"),
         ("POWER", "FAIL"),
     ];
@@ -1365,13 +1400,21 @@ fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
     })
 }
 
-/// The safety state while these block the whole platform.
+/// The safety state while these block the whole platform. No feed is live while no day is played,
+/// so the entries on each traded instrument are blocked too (16 §7).
 fn degraded(codes: &[ReasonCode]) -> Value {
     let blocks = codes.iter().map(|code| {
         let message = code.entry().text;
         json!({"scope": "PLATFORM", "reason_code": code.to_string(), "message": message})
     });
-    let blocks: Vec<_> = blocks.collect();
+    let feeds = ["SPX", "SPY", "QQQ"].map(|key| {
+        let message = ReasonCode::FeedStale.entry().text;
+        let message = message.replace("{instrument}", key);
+        let message = message.replace("{feed}", "DOWN");
+        let code = ReasonCode::FeedStale.to_string();
+        json!({"scope": "INSTRUMENT", "key": key, "reason_code": code, "message": message})
+    });
+    let blocks: Vec<_> = blocks.chain(feeds).collect();
     json!({"state": "DEGRADED", "blocks": blocks, "halt": null})
 }
 
@@ -1848,9 +1891,10 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
     page.change(11, 15)?;
 
     // The locked page shows the session and the way out of it (33 §5, point 4).
-    let owner = json!({"state": "PRESENT", "earlier_install": false});
-    let normal = json!({"data_state": "READY", "owner": owner, "alerts_waiting": 0});
-    let mut played = normal.clone();
+    let owner = |due: bool| json!({"state": "PRESENT", "earlier_install": false, "setup_due": due});
+    let normal = json!({"data_state": "READY", "owner": owner(true), "alerts_waiting": 0});
+    // While it is played the set-up list is not due (ADR-0063).
+    let mut played = json!({"data_state": "READY", "owner": owner(false), "alerts_waiting": 0});
     if let Some(status) = played.as_object_mut() {
         let session = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC"});
         status.insert("session".to_owned(), session);

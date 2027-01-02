@@ -65,7 +65,7 @@ fn flat_with_entry_working(run: &mut Harness) {
 
 #[test]
 fn scenario_2_buy_partial_fill_protect() {
-    let mut run = Harness::new(1);
+    let mut run = Harness::keeping_the_rest(1, None);
     buy_partial_fill_protect(&mut run);
     // Every fill leads to its protection in the same step: their records are one item.
     let fills = run.items_with("ExecutionConfirmed");
@@ -95,9 +95,28 @@ fn scenario_3_target_hit() {
 
 #[test]
 fn scenario_27_flat_with_entry_working() {
-    flat_with_entry_working(&mut Harness::new(1));
+    flat_with_entry_working(&mut Harness::keeping_the_rest(1, None));
 }
 
+/// T-FSM-137 in the core (D-85): `trade.cancel_entry_remainder_on_flat` ships on, so once the
+/// target has sold all that was bought, the rest of the entry is cancelled. What fills before the
+/// broker confirms the cancel still counts and gets its own sell.
+#[test]
+fn t_fsm_137_once_the_trade_is_flat_the_rest_of_its_entry_is_cancelled() {
+    let mut run = Harness::new(1);
+    let entry = run.buy(&ENTRY);
+    run.fill(entry, 200, "4.00");
+    run.settle();
+    run.fault(Call::Cancel, Fault::Delayed(2 * SECOND));
+    run.fill(run.newest(Side::Sell), 200, "5.00");
+    run.wait(SECOND);
+    assert_eq!(run.state(entry), Some(OrderState::CancelPending));
+    run.fill(entry, 100, "4.00");
+    run.settle();
+    assert_eq!(run.state(entry), Some(OrderState::Cancelled));
+    assert_eq!(run.resting(Side::Buy), []);
+    assert_eq!(run.resting(Side::Sell), at_target(100));
+}
 /// T-FSM-147 and T-FSM-148: the entry goes on filling while the sell of the first part works, so
 /// each fill leads to a larger sell in its place. `Harness::watch` sees that none ever works beside
 /// it.
@@ -126,7 +145,7 @@ fn t_fsm_147_a_larger_sell_takes_the_place_of_the_one_that_works() {
 fn the_same_seed_gives_the_same_journal() {
     for scenario in [buy_partial_fill_protect, flat_with_entry_working] {
         let file = |seed| {
-            let mut run = Harness::new(seed);
+            let mut run = Harness::keeping_the_rest(seed, None);
             scenario(&mut run);
             run.file()
         };
@@ -298,7 +317,7 @@ fn holds_after_an_end_at_any_record(begins: Begins, scenario: fn(&mut Harness)) 
 
 #[test]
 fn scenario_2_holds_after_an_end_at_any_record() {
-    holds_after_an_end_at_any_record(Harness::with_crash, buy_partial_fill_protect);
+    holds_after_an_end_at_any_record(Harness::keeping_the_rest, buy_partial_fill_protect);
 }
 
 #[test]

@@ -10,7 +10,7 @@ import { withPages } from './replay/withPages'
 const SCRIPT = fileURLToPath(new URL('../../desktop/src/self_check/pages.js', import.meta.url))
 
 const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
-const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false, setup_due: false } }, events: [] })
 const command = (op: string, body: unknown, answer: unknown) => ({ line: { op, request: { command_id: 'x', idempotency_key: 'x', body } }, answer, events: [] })
 /** What the page Config reads: the manifest of this one setting, its section and the state of the engine. */
 const field = {
@@ -61,6 +61,18 @@ test('the first step: it types, presses each button once and sees the pages and 
   expect(await ask(page, 'window.__selfCheck?.errors ?? null')).toEqual([])
 })
 
+test('where the set-up list is due, the pages open only once its button is pressed', async ({ page, engine }) => {
+  await engine.play('fresh-install')
+  await open(page)
+  await until(page, 'window.__selfCheck.fill(2, "a password of this test")')
+  await until(page, 'window.__selfCheck.press("create")')
+  await until(page, 'window.__selfCheck.press("written")')
+  await expect(page.getByRole('region', { name: 'Set up Intellect' })).toBeVisible()
+  expect(await ask(page, 'window.__selfCheck.signedIn()')).toBeNull()
+  await until(page, 'window.__selfCheck.press("dashboard")')
+  await until(page, 'window.__selfCheck.signedIn()')
+  expect(await ask(page, 'window.__selfCheck?.errors ?? null')).toEqual([])
+})
 test('the second step signs in, and another value or one half of the page is not the setting', async ({ page, engine }) => {
   await engine.play({ exchanges: withPages([version, ready('PRESENT'), command('session.login', { password: 'x' }, { command_id: 'x' }), ...config(14)]) })
   await open(page)

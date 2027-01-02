@@ -9,27 +9,28 @@ use crate::watchdog::{Rounds, Watchdog, Watched};
 use std::cell::Cell;
 use storage::sql_for_tests::Held as Lock;
 
-/// A figure of these tests alone. The owner's is open (18).
-pub(super) const LIMIT_OF_THE_TEST: Duration = Duration::from_millis(300);
+/// The rounds in which the owner's limit of 1 s goes by (decision D-83): the first one sees what was
+/// asked, and ten more of 100 ms are the second.
+const PAST_THE_LIMIT: u32 = 11;
 
-fn watched(parts: &Parts, to_core: &ToCore, hang_limit: Option<Duration>) -> Watched {
+fn watched(parts: &Parts, to_core: &ToCore) -> Watched {
     Watched {
         to_core: to_core.clone(),
         journal: Arc::clone(&parts.journal),
         modes: parts.modes.clone(),
+        in_force: parts.in_force.clone(),
         clock: Arc::clone(&parts.clock),
         ids: Box::new(SeededIds::new(77)),
-        hang_limit,
     }
 }
 
-pub(super) fn beside(hang_limit: Option<Duration>) -> (Both, Rounds) {
-    Both::with(|setup| Rounds::new(watched(&setup.parts, &setup.to_core, hang_limit)))
+pub(super) fn beside() -> (Both, Rounds) {
+    Both::with(|setup| Rounds::new(watched(&setup.parts, &setup.to_core)))
 }
 
 /// The limit goes by, and the core hears of it.
 pub(super) fn waits_too_long(both: &mut Both, rounds: &mut Rounds) {
-    for _ in 0..4 {
+    for _ in 0..PAST_THE_LIMIT {
         rounds.next();
     }
     for _ in 0..3 {
@@ -59,7 +60,7 @@ pub(super) fn comes_back(both: &Both, lock: Lock) {
 /// The core stands while it has the state of the modes, which is the worst place for that.
 #[test]
 fn scenario_91_a_core_that_stands_still_is_halted_and_finds_the_latch_before_anything_else() {
-    let (mut both, mut rounds) = beside(None);
+    let (mut both, mut rounds) = beside();
     let target = both.buys();
     let alerts = Inbox::start(&both.bench);
     let modes = both.bench.modes.clone();
@@ -72,7 +73,7 @@ fn scenario_91_a_core_that_stands_still_is_halted_and_finds_the_latch_before_any
     let offer = both.bench.offer(OTHER);
     let decided = both.bench.hands_over(offer).unwrap();
     let before = both.bench.sent().len();
-    let gate = modes.gate(Action::AutomatedEntry).unwrap();
+    let gate = modes.gate(Action::AutomatedEntry, None).unwrap();
     for _ in 1..STILL {
         rounds.next();
     }
@@ -121,7 +122,7 @@ fn scenario_91_the_core_and_the_watchdog_each_find_that_the_other_one_stands_sti
         tries.set(tries.get() + 1);
         resumes(&modes, tries.get())
     };
-    let watchdog = Watchdog::start(watched(&setup.parts, &to_core, None)).unwrap();
+    let watchdog = Watchdog::start(watched(&setup.parts, &to_core)).unwrap();
     let core = start(&to_core, setup.parts).unwrap();
     until(|| matches!(to_core.observed(), Ok(Some(_))));
     let held = venue.lock();
@@ -156,7 +157,7 @@ fn scenario_91_the_core_and_the_watchdog_each_find_that_the_other_one_stands_sti
 /// 10 §2, 04 §7a: the latch of a hung commit is set by nobody but the watchdog.
 #[test]
 fn scenario_85_with_a_write_that_hangs_the_hard_stop_leaves_and_the_late_commit_frees_nothing() {
-    let (mut both, mut rounds) = beside(Some(LIMIT_OF_THE_TEST));
+    let (mut both, mut rounds) = beside();
     let target = both.buys();
     let (lock, entry) = hung(&mut both);
     let before = both.bench.sent().len();
@@ -191,7 +192,7 @@ fn scenario_85_with_a_write_that_hangs_the_hard_stop_leaves_and_the_late_commit_
 /// and once the log answers again the exit is decided again.
 #[test]
 fn scenario_85_an_emergency_log_that_hangs_too_holds_nobody_and_lets_nothing_leave() {
-    let (mut both, mut rounds) = beside(Some(LIMIT_OF_THE_TEST));
+    let (mut both, mut rounds) = beside();
     let target = both.buys();
     let (lock, _) = hung(&mut both);
     let answers = Arc::clone(&both.answers);
@@ -223,7 +224,7 @@ fn scenario_85_an_emergency_log_that_hangs_too_holds_nobody_and_lets_nothing_lea
 /// The journal can have the Resume although it was refused, and the next start still halts.
 #[test]
 fn t_fsm_096_a_resume_whose_replay_hangs_is_refused_and_latched_anew() {
-    let (mut both, mut rounds) = beside(Some(LIMIT_OF_THE_TEST));
+    let (mut both, mut rounds) = beside();
     both.fails();
     let modes = both.bench.modes.clone();
     let own = owner_command(both.next());
@@ -251,16 +252,25 @@ fn t_fsm_096_a_resume_whose_replay_hangs_is_refused_and_latched_anew() {
     assert_eq!(both.resumes(), Ok(()));
 }
 
-/// 18, "Open figures": nobody has a guess in the place of the owner's figure.
+/// The owner's figure (decision D-83), and the next one without a restart.
 #[test]
-fn without_the_owners_figure_no_log_is_called_silent() {
-    let (mut both, mut rounds) = beside(crate::watchdog::HANG_LIMIT);
+fn t_cfg_002_the_limit_of_a_hung_write_is_the_one_that_is_in_force() {
+    let (mut both, mut rounds) = beside();
     let (lock, _) = hung(&mut both);
-    for _ in 0..1_000 {
-        rounds.next();
-    }
-    both.bench.lap();
-    assert!(!both.bench.core.has_failed);
+    let mut has_failed_after = |rounds_of: u32, both: &mut Both| {
+        (0..rounds_of).for_each(|_| rounds.next());
+        both.bench.lap();
+        both.bench.core.has_failed
+    };
+    let not_yet = has_failed_after(PAST_THE_LIMIT - 1, &mut both);
+    assert!(!not_yet, "a second has not gone by");
+    let in_force = &both.bench.core.world.in_force;
+    in_force.set("journal.hang_limit_ms", SettingValue::Int(1_500));
+    assert!(
+        !has_failed_after(5, &mut both),
+        "the limit in force is 1.5 s"
+    );
+    assert!(has_failed_after(1, &mut both));
     comes_back(&both, lock);
 }
 
@@ -270,8 +280,7 @@ fn a_turn_with_a_waiting_order_comes_back_from_a_commit_that_hangs() {
     let setup = Setup::wired();
     let (to_core, venue, clock) = (setup.to_core, setup.venue, setup.clock);
     let (modes, dir) = (setup.parts.modes.clone(), setup.temp);
-    let limit = Some(LIMIT_OF_THE_TEST);
-    let _watchdog = Watchdog::start(watched(&setup.parts, &to_core, limit)).unwrap();
+    let _watchdog = Watchdog::start(watched(&setup.parts, &to_core)).unwrap();
     let at = Now {
         ts_ns: clock.ts_ns(),
         mono_ns: clock.mono_ns(),

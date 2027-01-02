@@ -60,7 +60,7 @@ use intellect_core::event::{BrokerFact, OrderFill, RiskReservationReleased};
 use intellect_core::event::{ExecutionConfirmed, OrderAcked, OrderSubmitted, OrderUnknown};
 use intellect_core::event::{OrderCancelRequested, OrderCreated, OrderOwnerAcknowledged};
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
-use intellect_core::market_types::{OptionFigures, Quote};
+use intellect_core::market_types::{OptionFigures, Quote, QuoteSide, Timed};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue};
 use intellect_core::scope::{ExecKey, UnderlyingId};
@@ -71,6 +71,7 @@ use intellect_core::trading_types::{
     ReportedStatus, ReportedTerms, UnknownCause, VenueOrder, WorkingState,
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 
 /// The start of a test on the clock of the wall. The other clock starts at zero.
 const START: i64 = 1_800_000_000_000_000_000;
@@ -79,6 +80,8 @@ pub(super) const MS: i64 = 1_000_000;
 const APPROVED_FOR: i64 = 2_000 * MS;
 const ACK_TIMEOUT: i64 = 3_000 * MS;
 const RUNG_INTERVAL: i64 = 1_000 * MS;
+/// `md.exec_quote_max_age_ms` (18): how old a bid may be that prices a rung (REQ-MD-015).
+pub(super) const EXEC: i64 = 2_000 * MS;
 /// The stop ladder as it is shipped (18).
 const SHIPPED: LadderSettings = LadderSettings {
     fresh_bid_max_age: Duration::from_secs(15),
@@ -241,6 +244,8 @@ struct Desk {
     identity: Option<NativeOrderIdentity>,
     capabilities: VenueCapabilities,
     replace_gap: i64,
+    /// `journal.hang_limit_ms`. Only the tests of the net give a sell in CREATED any time.
+    hang_limit: i64,
     fee_report: i64,
     /// The fee table of the broker for the underlying of `contract`, when a test needs one.
     fees: Option<FeeSchedule>,
@@ -256,6 +261,10 @@ struct Desk {
     cancels_remainder: Option<u64>,
     /// The stop ladder in each version of the configuration.
     ladder: fn(u64) -> LadderSettings,
+    /// The last bid of each contract. It stands for the verdict of the market thread, which has
+    /// tests of its own (`market::quotes::qualified_bid`): here it is qualified while it is at most
+    /// `EXEC` old and offers something.
+    bids: HashMap<ContractId, Timed<QuoteSide>>,
     /// Each shield in each version of the configuration.
     shield: fn(u64, ShieldKind) -> ShieldSettings,
     /// The market time between two moments. The session of a test is open all the time.
@@ -357,6 +366,7 @@ impl Desk {
                 ],
             },
             replace_gap: 2_000 * MS,
+            hang_limit: 0,
             fee_report: FEE_REPORT,
             fees: None,
             official_close: None,
@@ -365,6 +375,7 @@ impl Desk {
             sessions_asked: Cell::default(),
             cancels_remainder: None,
             ladder: |_| SHIPPED,
+            bids: HashMap::new(),
             shield: |_, kind| shield::shipped(kind),
             market_time: |from, to| Some(ns(to.0 - from.0)),
             // Then it is over as soon as it opens, so only the tests of the window have one.
@@ -394,6 +405,7 @@ impl Desk {
             sessions_asked: Cell::default(),
             timeouts: self.timeouts.clone(),
             open: self.open.clone(),
+            bids: self.bids.clone(),
             ..*self
         }
     }
@@ -494,6 +506,12 @@ impl Desk {
             capabilities: &self.capabilities,
             cancels_remainder: &|version| self.cancels_remainder == Some(version),
             ladder: &self.ladder,
+            qualified_bid: &|contract, now, _| {
+                let bid = self.bids.get(contract)?;
+                let offers = bid.value.size.is_none_or(|size| size.get() > 0);
+                let is_young = super::ladder::age(bid, now) <= ns(EXEC);
+                (offers && is_young).then_some(bid.value.price)
+            },
             shield: &self.shield,
             market_time: &|_, from, to| (self.market_time)(from, to),
             liquidation_offset: &|version| ns((self.window)(version)),
@@ -501,6 +519,7 @@ impl Desk {
             can_record: self.can_record,
             only_less_risk: self.only_less_risk,
             is_replaying: self.is_replaying,
+            hang_limit: ns(self.hang_limit),
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),
@@ -517,6 +536,12 @@ impl Desk {
     fn step(&mut self, mut what: What) -> Step {
         if let What::Report(report) = &mut what {
             self.answers(report);
+        }
+        if let What::Quote { contract, quote } = &what {
+            match quote.bid {
+                Some(bid) => self.bids.insert(contract.clone(), bid),
+                None => self.bids.remove(contract),
+            };
         }
         let input = Input {
             ts_ns: TsNs(START + self.now + self.set_by),

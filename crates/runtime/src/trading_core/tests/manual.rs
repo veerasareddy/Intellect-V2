@@ -8,6 +8,8 @@ use crate::owner_commands::OwnerCommands;
 use crate::trading_core::manual::{Consent, Order as Ticket, Placed};
 use crate::trading_core::owner::{Settlement, Word};
 use api::envelope::{CommandEnvelope, ShownReason};
+use api::types::identity::Id;
+use api::types::text::NoFields;
 use api::types::trading::{CheckResult, PlaceOrder, Preflight};
 use intellect_core::event::OwnerProfileChanged;
 use intellect_core::id::InstallId;
@@ -458,6 +460,19 @@ fn t_api_030_no_market_order_opens_a_position() {
     bench.goes_on(3);
     assert!(bench.sent().is_empty());
 }
+/// T-SAF-003: the block of a feed that is STALE or DOWN refuses the owner's entry on its instrument
+/// with its reason (16 §7), and nothing leaves.
+#[test]
+fn t_saf_003_no_entry_of_the_owner_is_placed_on_an_instrument_whose_feed_is_not_live() {
+    for feed in [FeedQuality::Stale, FeedQuality::Down] {
+        let mut bench = Bench::new();
+        show_changed(&mut bench, |state| state.feed = feed);
+        let refused = place(&mut bench, 1, &ticket(), Consent::Quick).unwrap_err();
+        assert_eq!(refused.code, ReasonCode::FeedStale, "{feed}");
+        bench.goes_on(3);
+        assert!(bench.sent().is_empty(), "{feed}");
+    }
+}
 
 #[test]
 fn t_api_032_the_owner_cancels_an_entry_that_works() {
@@ -523,7 +538,7 @@ fn starts_again(before: &Bench) -> Bench {
 fn cancels_all(bench: &mut Bench, n: u32) {
     let command = bench::owner_command(n);
     let done = bench.answer(|core| core.cancel_all(command));
-    done.unwrap().unwrap();
+    assert_eq!(done.unwrap(), Ok(Vec::new()));
 }
 
 /// The new price of a target is a cancel and then another order. That one never comes when the owner
@@ -582,11 +597,9 @@ fn t_api_033_the_orders_of_every_account_are_cancelled() {
     assert!(bench.sent().is_empty());
 }
 
-/// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
-/// after it is cancelled all the same.
-#[test]
-fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
-    let mut bench = Bench::new();
+/// Two orders in two contracts. The first has ended beside its watch, so it can still bring a fill
+/// and takes no cancel. The venue is away.
+fn one_takes_no_cancel(bench: &mut Bench) -> (Placed, Placed) {
     let at = |contract: &str, limit: &str| Ticket {
         contract: contract.parse().unwrap(),
         price: OrderPrice::Limit(px(limit)),
@@ -596,12 +609,12 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         let broker = &mut bench.venue.lock().broker;
         broker.fault(Call::Place, Broken::Unanswered);
     };
-    unanswered(&bench);
+    unanswered(bench);
     let order = at(CALL, "3.70");
-    let first = place(&mut bench, 1, &order, Consent::Quick).unwrap();
+    let first = place(bench, 1, &order, Consent::Quick).unwrap();
     bench.goes_on(3);
     let order = at(OTHER, "3.70");
-    let next = place(&mut bench, 2, &order, Consent::Quick).unwrap();
+    let next = place(bench, 2, &order, Consent::Quick).unwrap();
     bench.goes_on(3);
     bench.loses_the_venue();
     let is_unknown = |bench: &Bench| {
@@ -609,7 +622,7 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         matches!(state, Some(OrderState::Unknown(_)))
     };
     for _ in 0..2_000 {
-        if is_unknown(&bench) {
+        if is_unknown(bench) {
             break;
         }
         bench.goes_on(1);
@@ -641,18 +654,53 @@ fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
         }));
         bench.core.heard(told).unwrap();
     }
-
+    (first, next)
+}
+/// An order that has ended beside its watch can still bring a fill, and it takes no cancel. The one
+/// after it is cancelled all the same, and the answer names the first with the refusal that
+/// `orders.cancel` gives for it (19 §4, ADR-0060).
+#[test]
+fn t_api_033_an_order_that_takes_no_cancel_holds_no_other_up() {
+    let mut bench = Bench::new();
+    let (first, next) = one_takes_no_cancel(&mut bench);
     let open = bench.core.seats[0].account().can_be_cancelled();
     let open: Vec<_> = open.collect();
     assert_eq!(open, [first.order_id, next.order_id]);
-    bench.cancel(4, first.order_id).unwrap_err();
-    cancels_all(&mut bench, 5);
+    let refused = bench.cancel(4, first.order_id).unwrap_err();
+    let command = bench::owner_command(5);
+    let left_out = bench.answer(|core| core.cancel_all(command)).unwrap();
+    assert_eq!(left_out, Ok(vec![(first.order_id, refused)]));
     bench.finds_the_venue();
     bench.goes_on(20);
     let state = bench.state(next.order_id);
     assert_eq!(state, Some(OrderState::Cancelled));
 }
 
+/// REQ-A-017: a resend of Cancel all after a restart gets its first answer again, with the order
+/// that it left out and the refusal of it (19 §4, ADR-0060), and it has no second effect.
+#[test]
+fn t_a_017_a_cancel_of_all_names_after_a_restart_what_it_left_out() {
+    let all = |n| CommandEnvelope {
+        command_id: bench::owner_command(n).id,
+        idempotency_key: bench::owner_command(5).key,
+        body: NoFields {},
+    };
+    let mut before = Bench::new();
+    let (first, _) = one_takes_no_cancel(&mut before);
+    let commands = OwnerCommands::new(Some(before.to_core.clone()), before.modes.clone());
+    let answer = before.answer(|_| commands.cancel_all(all(5))).unwrap();
+    let expected = serde_json::to_value(answer).unwrap();
+    let left_out = expected["left_out"].as_array().unwrap();
+    let named: Vec<_> = left_out.iter().map(|it| &it["order_id"]).collect();
+    assert_eq!(named, [&serde_json::to_value(Id(first.order_id)).unwrap()]);
+    before.goes_on(3);
+    let mut bench = starts_again(&before);
+    let known = bench.written();
+    let later = OwnerCommands::new(Some(bench.to_core.clone()), bench.modes.clone());
+    let again = bench.answer(|_| later.cancel_all(all(6))).unwrap();
+    assert_eq!(serde_json::to_value(again).unwrap(), expected);
+    assert_eq!(bench.written(), known);
+}
 /// A venue that has told more than the core has read can have filled or ended anything meanwhile.
 #[test]
 fn t_api_030_no_order_is_taken_while_the_venue_has_told_more_than_was_read() {
@@ -916,4 +964,36 @@ fn t_a_017_an_order_that_was_recorded_and_not_sent_is_never_sent_after_a_restart
     assert_eq!(created.count(), 1);
     let state = bench.state(placed.order_id.0);
     assert!(matches!(state, Some(OrderState::Unknown(_))), "{state:?}");
+}
+/// 12 §5 (ADR-0060): the gate `intent_valid` of a manual order holds `consent`, `TOKEN` or `QUICK`
+/// and no other value. That of an automated entry holds none.
+#[test]
+fn the_consent_of_a_manual_order_is_token_or_quick_and_an_automated_entry_has_none() {
+    // Each approved Decision in its order, with the value of its gate `intent_valid`.
+    let consents = |bench: &Bench| {
+        let records = bench.records().into_iter();
+        let decided = records.filter_map(|record| match record.event {
+            Event::DecisionRecorded(it) if it.outcome == Outcome::Approved => Some(it),
+            _ => None,
+        });
+        let intent = decided.map(|it| {
+            let mut gates = it
+                .gates
+                .into_iter()
+                .filter(|it| it.gate == Gate::IntentValid);
+            let gate = gates.next().unwrap();
+            assert!(gates.next().is_none());
+            gate.values.get("consent").cloned()
+        });
+        intent.collect::<Vec<_>>()
+    };
+    let mut bench = Bench::new();
+    let token = token(&mut bench, &ticket());
+    place(&mut bench, 1, &ticket(), token).unwrap();
+    bench.goes_on(3);
+    place(&mut bench, 2, &ticket(), Consent::Quick).unwrap();
+    bench.goes_on(3);
+    bench.approved(OTHER);
+    let text = |it: &str| Some(EvidenceValue::Text(it.to_owned()));
+    assert_eq!(consents(&bench), [text("TOKEN"), text("QUICK"), None]);
 }

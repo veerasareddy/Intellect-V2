@@ -88,6 +88,7 @@ impl Desk {
                 rung_interval: wait,
                 reprices: 3,
             },
+            qualified_bid: &|_, _, _| None,
             shield: &|_, _| panic!("the owner watches over these trades"),
             market_time: &|_, _, _| None,
             liquidation_offset: &|_| Duration::ZERO,
@@ -95,6 +96,7 @@ impl Desk {
             can_record: true,
             only_less_risk: false,
             is_replaying: false,
+            hang_limit: Duration::ZERO,
             waits: Waits {
                 ack_timeout: wait,
                 replace_gap: wait,

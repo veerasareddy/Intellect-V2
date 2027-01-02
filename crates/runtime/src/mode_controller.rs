@@ -12,6 +12,7 @@
 //! It is called on the threads of the callers, never through the core, which can wait for the
 //! journal. Nobody waits while the state is locked.
 
+pub(crate) mod blocks;
 mod failing;
 mod gate;
 mod latch;
@@ -123,7 +124,7 @@ impl ModeController {
             true => Modes::of_a_played_session(),
             false => Modes::of(reader.modes()?, reader.first_run_ended()?),
         };
-        let mut state = State::new(modes, journal, ids);
+        let mut state = State::new(modes, journal, ids).played(is_played);
         state.shown = state.in_words(&registry);
         Ok(Self(Arc::new(Shared {
             clock,
@@ -202,11 +203,6 @@ impl ModeController {
 
     pub fn platform_mode(&self) -> PlatformMode {
         self.settled().platform_mode()
-    }
-
-    /// What the table of 16 §7 says now, or the reason for its "Refused".
-    pub fn permits(&self, action: Action) -> Result<(), Reason> {
-        permits::judge(action, &self.settled())
     }
 
     /// The one in force.

@@ -791,6 +791,7 @@ mod tests {
             .map(|field| (field.id, field.default))
             .collect();
         let settings = Settings {
+            journal_hang_limit_ms: Duration::from_secs(1),
             md_exec_quote_max_age_ms: Duration::from_secs(2),
             md_history_entry_gate_coverage_pct: pct(10_000),
             market_feed_stale_s: Duration::from_secs(15),
@@ -805,7 +806,7 @@ mod tests {
             shield_time_stop_extension_minutes: each(minutes(2), minutes(5)),
             shield_extension_loss_enabled: each(false, false),
             shield_extension_loss_pct: each(pct(6), pct(8)),
-            shield_soft_stop_enabled: each(true, true),
+            shield_soft_stop_enabled: each(false, true),
             shield_soft_stop_pct: each(pct(25), pct(30)),
             shield_soft_stop_modify_pct: each(pct(20), pct(25)),
             shield_max_hold_minutes: each(minutes(10), minutes(60)),
@@ -833,6 +834,7 @@ mod tests {
                 (VenueId::Ibkr, Duration::from_secs(200)),
                 (VenueId::Tastytrade, Duration::from_secs(30)),
             ],
+            trade_cancel_entry_remainder_on_flat: true,
             sim_slippage_ticks: 1,
             sim_latency_ms: Duration::from_millis(250),
             backups_keep: 14,

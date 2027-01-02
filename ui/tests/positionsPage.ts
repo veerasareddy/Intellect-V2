@@ -1,11 +1,11 @@
 // The Positions page on the engine's own recordings (`openRecorded`), and TEST MESSAGES for what a
 // played day never brings: a gap, a stuck exit, a short, a refusal by the broker, a lost answer.
-// Those are built on the contract types (`features/positions/testData.ts`).
+// Those are built on the contract types (`shared/positions/testData.ts`).
 import { readFileSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import type { Order, Positions, Venue } from '../src/contract/types'
 import { CONTRACT_VERSION } from '../src/contract/version'
-import { held, order, position, sale, totals } from '../src/features/positions/testData'
+import { held, order, position, sale, totals } from '../src/shared/positions/testData'
 import type { test } from './replay/engine'
 import { followed, PAPER } from './replay/withBar'
 import { withPages } from './replay/withPages'
@@ -14,7 +14,7 @@ type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
 const NOW = '2027-03-10T10:00:00-05:00'
 const session = (id: string) => ({ id, state: 'OPEN', reason: null, open: '2027-03-10T09:30:00-05:00', close: '2027-03-10T16:00:00-05:00', next_open: null })
-const owner = { state: 'PRESENT', earlier_install: false }
+const owner = { state: 'PRESENT', earlier_install: false, setup_due: false }
 const read = (op: string, request: object, answer: object) => ({ line: { op, request }, answer, events: [] })
 const ID = { command_id: 'recorded-id', idempotency_key: 'recorded-key' }
 /** A command the page is expected to send, what it answers, and the messages that follow it. */
@@ -77,7 +77,7 @@ export async function openRecorded(page: Page, engine: Engine, name: string) {
   const { exchanges } = JSON.parse(recorded) as { exchanges: { events: { topic: string; data: Stands['positions'] & Pick<Stands, 'orders'> }[] }[] }
   const first = (topic: string) => exchanges.flatMap((one) => one.events).find((one) => one.topic === topic)?.data
   const strategy = first('positions')?.positions.find((one) => one.origin === 'STRATEGY')?.trade_id ?? 'not recorded'
-  const manual = first('orders')?.orders.find((one) => one.trade_id !== strategy)?.trade_id ?? 'not recorded'
+  const manual = first('orders')?.orders.find((one) => one.origin === 'MANUAL')?.trade_id ?? 'not recorded'
   const replay = await engine.play(name)
   await signIn(page)
   return { replay, strategy, manual }
@@ -87,7 +87,7 @@ const LIVE = { manual_route: 'ACCOUNT', destination: 'IBKR ••••4567', re
 
 /** An entry has no reason at all, so the key is left out. */
 export const ENTRY = JSON.parse(JSON.stringify({
-  ...order({ order_id: 'o-2', trade_id: 'T-N', side: 'BUY', limit_px: '4.50', over_entry_pct: null, entry_px: null }), role: 'ENTRY', reason: undefined,
+  ...order({ order_id: 'o-2', trade_id: 'T-N', origin: 'MANUAL', side: 'BUY', limit_px: '4.50', over_entry_pct: null, entry_px: null }), role: 'ENTRY', reason: undefined,
 })) as Order
 
 /** A full page: a covered position, one with a stuck exit, a short, a refused order, an entry with no position and a sale in no trade. */

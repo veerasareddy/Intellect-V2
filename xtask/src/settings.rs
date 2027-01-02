@@ -96,9 +96,11 @@ const BUILD: Build<'_> = Build {
         "venue.{venue}.account_summary_max_age_s",
         "sim.slippage_ticks",
         "sim.latency_ms",
+        "journal.hang_limit_ms",
         "backups.keep",
         "owner.session_hours",
         "manual.preflight_token_ttl_s",
+        "trade.cancel_entry_remainder_on_flat",
     ],
     remarks: &[
         ("scanner.{scanner}.cooldown_seconds", "; kept per contract"),
