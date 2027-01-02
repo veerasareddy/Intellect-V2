@@ -32,10 +32,15 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
-use tauri::{App, AppHandle, Manager, RunEvent, Runtime, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    App, AppHandle, Manager, RunEvent, Runtime, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 /// How often the running app looks for the request of a second start.
 const LOOK: Duration = Duration::from_millis(200);
+/// How often, and how often at most, a raised window is looked at before its focus is asked for.
+const FOCUS_LOOK: Duration = Duration::from_millis(50);
+const FOCUS_LOOKS: u32 = 40;
 
 const SHOW: &str = "show";
 const QUIT: &str = "quit";
@@ -554,12 +559,29 @@ fn tray<R: Runtime>(app: &AppHandle<R>, title: &str, started: &Started) -> tauri
 fn raise<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     app.show()?;
-    for window in app.webview_windows().values() {
+    for window in app.webview_windows().into_values() {
         window.show()?;
         window.unminimize()?;
-        window.set_focus()?;
+        // The toolkit only queues the two requests above, and `set_focus` does nothing while it
+        // still reads the window as hidden or minimized. So the focus is asked for once the window
+        // has come back, and not from the handler that asked it to.
+        thread::spawn(move || focus_when_back(&window));
     }
     Ok(())
+}
+
+/// Asks for the focus of a window that has been shown and unminimized, for as long as it takes
+/// the toolkit to have done both.
+fn focus_when_back<R: Runtime>(window: &WebviewWindow<R>) {
+    for _ in 0..FOCUS_LOOKS {
+        let is_back =
+            matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false));
+        if is_back {
+            break;
+        }
+        thread::sleep(FOCUS_LOOK);
+    }
+    let _ = window.set_focus();
 }
 
 /// Answers the request that a second start leaves (21 §3), as long as this process keeps the lock: an
