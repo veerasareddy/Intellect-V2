@@ -279,4 +279,34 @@ mod tests {
             assert_eq!(ask(app.handle(), &started, entry), Asked::Ends);
         }
     }
+    /// The window of the mock is always visible, so this one runs the real runtime on a display.
+    #[test]
+    fn a_quit_asked_while_the_window_is_hidden_shows_it() {
+        let builder = tauri::Builder::<tauri::Wry>::new().any_thread();
+        let app = builder.build(mock_context(noop_assets())).unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default());
+        window.build().unwrap().hide().unwrap();
+        let (seen, visible) = channel();
+        let started = Started::default();
+        app.run_return(move |app, event| {
+            if let tauri::RunEvent::Ready = event {
+                let (app, seen, started) = (app.clone(), seen.clone(), started.clone());
+                std::thread::spawn(move || {
+                    assert_eq!(ask(&app, &started, Entry::Tray), Asked::Pages(1));
+                    let window = app.get_webview_window("main").unwrap();
+                    let mut shown = false;
+                    for _ in 0..50 {
+                        shown = window.is_visible().unwrap();
+                        if shown {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    seen.send((shown, window.is_minimized().unwrap())).unwrap();
+                    app.exit(0);
+                });
+            }
+        });
+        assert_eq!(visible.recv().unwrap(), (true, false));
+    }
 }
