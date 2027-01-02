@@ -55,9 +55,10 @@ a row's text is written and frozen, the frozen specification stands, and no code
 that row.** The author of a task list reads those sections first.
 
 **Fable is not used until the owner says so again (decisions D-57, D-63 and D-72).** Where §4 names
-Fable as the reviewer, a separate session of Claude Opus 5.6 that did not write the change reviews it;
-what §4 gives Fable to write, Opus writes and another model reads. The one read of everything at the
-end, at the latest before the first order with real money, is done by such a session too.
+Fable as the reviewer, a separate session of Claude Opus 5.6, and while that model is not available
+Claude Opus 5.5 (ADR-0064, D-93), that did not write the change reviews it; what §4 gives Fable to
+write, Opus writes and another model reads. The one read of everything at the end, at the latest
+before the first order with real money, is done by such a session too.
 
 The Rust workspace stands; `research` is still empty, and `adapters` holds only the simulator and
 the replay of recorded days. The pages that M1 has moved read the engine; the others run on a frozen
