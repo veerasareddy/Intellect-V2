@@ -371,6 +371,30 @@ fn t_fsm_069_a_bid_that_judges_a_breach_is_too_old_for_a_rung() {
     trade.leaves();
     assert_eq!(trade.is_cancelled(2, 0), ["sell 10 at the market", "MKT"]);
 }
+/// 11 §3a: a qualified quote has "sizes > 0". A bid for no contracts is no bid: it judges no breach
+/// and takes the place of the bid before it, so no price is left. One for one contract is a bid, and
+/// so is one whose size the feed does not send. The stop price is the one reader of the bids that the
+/// ladder keeps; a rung is priced from the market's qualified bid (`t_fsm_069` in `ladder`).
+#[test]
+fn t_l_013_a_bid_for_no_contracts_is_no_bid() {
+    for (size, is_bid) in [(Some(0), false), (Some(1), true), (None, true)] {
+        let mut trade = guarded(day);
+        bids_at(&mut trade, SECOND, 100);
+        let now = TsNs(START + trade.desk.now);
+        let mut quote = bid_of(48, Some(now), now);
+        quote.bid.as_mut().unwrap().value.size = size.map(Qty::new);
+        let said = trade.quotes(quote);
+        if is_bid {
+            assert_eq!(said, ["cancel 2 STOP_LADDER", "CLEARING RUNG0"], "{size:?}");
+            let fresh = Some((px(48), StopPriceSource::FreshBid));
+            assert_eq!(judged_at(&trade), fresh, "{size:?}");
+        } else {
+            assert_eq!(said, NOTHING, "{size:?}");
+            assert_eq!(exit(&trade), None);
+            assert!(missing(&trade).price);
+        }
+    }
+}
 /// A mark from before the entry says nothing about the trade, and neither does one that is gone.
 #[test]
 fn t_l_013_a_mark_counts_only_from_after_the_entry() {
